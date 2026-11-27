@@ -120,6 +120,7 @@ mod formula_result_publication;
 mod gcd_caller_coordinates;
 mod imported_qualified_names;
 mod io_biff_limits;
+mod io_corpus;
 mod io_export_options;
 mod io_fresh_package;
 mod io_lossless_text;

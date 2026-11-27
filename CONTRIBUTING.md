@@ -31,6 +31,22 @@ causes. Avoid generic message variants and dynamic error erasure; spreadsheet
 errors remain ordinary values. The [error checker](tools/test_error_patterns.py)
 documents the detailed rules and the exception for dependencies exposing only text.
 
+## Testing workbook I/O
+
+For changes to XLSX import or export, run the opt-in corpus outside the checkout.
+It uses 1,034 pinned XlsxWriter comparison files with their upstream license.
+
+```sh
+python3 tools/fetch_io_corpus.py /tmp/poirot-xlsx-corpus
+POIROT_IO_CORPUS=/tmp/poirot-xlsx-corpus cargo test --test integration \
+    xlsx_corpus_roundtrip -- --ignored --nocapture
+```
+
+Fetch into a new directory and reuse it for subsequent runs. The test compares
+modeled workbook records after import, export and reopen. Review changes to
+[known gaps](tests/io_corpus/known-gaps.tsv) before updating them. Use focused
+tests to verify expected spreadsheet values and Excel-specific behavior.
+
 ## Submitting a PR
 
 Run these checks before submitting:
