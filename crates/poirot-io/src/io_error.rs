@@ -30,6 +30,9 @@ pub enum IoError {
     /// Package topology violates its contract.
     #[error("OPC validation failed")]
     Opc(#[source] crate::opc::OpcError),
+    /// Delimited input or output violates its representation contract.
+    #[error("delimited workbook codec failed")]
+    Delimited(#[from] crate::delimited::DelimitedError),
     /// Compound file admission failed.
     #[error("workbook preflight failed")]
     BiffPreflight(#[from] PreflightError),

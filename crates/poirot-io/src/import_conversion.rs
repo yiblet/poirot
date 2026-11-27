@@ -7,7 +7,8 @@ use crate::{FileFormat, FileMetadata, ImportDiagnostic, ImportDiagnosticKind};
 use crate::{IoError, ModelError, PreflightError, ReadIntoError, ReadOptions, StyleContext, ooxml};
 use std::{fs, path::Path};
 
-fn read_bytes(path: &Path, options: ReadOptions) -> Result<Vec<u8>, IoError> {
+/// Read file bytes under the selected input limit.
+pub(crate) fn read_bytes(path: &Path, options: ReadOptions) -> Result<Vec<u8>, IoError> {
     use std::io::Read;
     let claimed = fs::metadata(path)?.len();
     if claimed > options.max_input_bytes {
@@ -86,16 +87,7 @@ pub fn read_workbook_bytes_into<S: WorkbookSink>(
     options: ReadOptions,
     sink: &mut S,
 ) -> Result<(), ReadIntoError<S::Error>> {
-    if bytes.len() as u64 > options.max_input_bytes {
-        return Err(IoError::quota(
-            crate::IoResource::InputBytes,
-            options.max_input_bytes,
-            0,
-            bytes.len() as u64,
-            crate::IoOperation::InputBuffer,
-        )
-        .into());
-    }
+    admit_input_buffer(bytes, options)?;
     if bytes.starts_with(b"PK\x03\x04") {
         read_xlsx(bytes, options, sink)
     } else if bytes.starts_with(&[0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]) {
@@ -103,6 +95,20 @@ pub fn read_workbook_bytes_into<S: WorkbookSink>(
     } else {
         Err(IoError::Unsupported(crate::WorkbookFeatureError::UnsupportedFileSignature).into())
     }
+}
+
+/// Check the input byte limit before any codec reads a caller-provided buffer.
+pub(crate) fn admit_input_buffer(bytes: &[u8], options: ReadOptions) -> Result<(), IoError> {
+    if bytes.len() as u64 > options.max_input_bytes {
+        return Err(IoError::quota(
+            crate::IoResource::InputBytes,
+            options.max_input_bytes,
+            0,
+            bytes.len() as u64,
+            crate::IoOperation::InputBuffer,
+        ));
+    }
+    Ok(())
 }
 
 fn read_xlsx<S: WorkbookSink>(

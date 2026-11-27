@@ -186,8 +186,9 @@ remains unverified.
 
 ## File support and preservation
 
-Poirot detects XLSX and XLS from file contents. Saving creates a new XLSX package
-with the supported content below; original XML and unmodeled features are omitted.
+Poirot detects XLSX and XLS from file contents. XLSX export creates a fresh
+package from supported content. Use `poirot::files::delimited` to select CSV or
+TSV explicitly.
 
 | Format | Read | Write | Limits |
 | --- | --- | --- | --- |
@@ -195,11 +196,18 @@ with the supported content below; original XML and unmodeled features are omitte
 | XLS (BIFF8, Excel 97–2003) | Yes | No | Reads scalar values, supported formula tokens and saved results; styles and number formats are not decoded. |
 | XLS (BIFF5/7 or earlier) | No | No | Import refuses the file. |
 | Encrypted XLS/XLSX | No | No | No decryption support. |
+| CSV and TSV (UTF-8) | Yes | Yes | One sheet of text on import and stored scalar values on export. |
 | Native snapshot | Yes | Yes | Poirot-only state; not an Excel interchange format. |
 
 Reading and saving use stored formula results without recalculating them. Call
 `Workbook::recalculate()` before saving when you need current results throughout
 the workbook; calculating selected outputs leaves other saved results unchanged.
+
+CSV and TSV import literal fields as text, including numbers, leading zeroes and
+formula-like strings. Quoted empty fields become empty text. Unquoted empty
+fields leave cells absent, while blank lines retain row presence. The writer
+exports one selected sheet and uses the saved result of each formula. Styles,
+formulas and workbook metadata are outside the delimited file contract.
 
 XLSX imports and exports preserve cell fonts, pattern fills, four-sided borders,
 common alignment and number-format strings, including styled blanks. Theme and
@@ -259,7 +267,7 @@ encryption failures have a `BiffRepresentationError` source. Encrypted XLSX uses
 | XLS from Excel 5.0/95 (BIFF5/7) or earlier | Refuses the file. | `BiffRepresentationError::UnsupportedBiffVersion` |
 | Encrypted XLS (XOR, RC4 or CryptoAPI), including files encrypted with Excel's default password | Refuses the file; Poirot does not decrypt. | `BiffRepresentationError::EncryptedXls` |
 | Password-protected (encrypted) XLSX | Refuses the file; Poirot does not decrypt. | `PreflightError::EncryptedXlsx` |
-| Saving as XLS | Not available; every save writes XLSX. | No XLS save API |
+| Saving as XLS | Legacy XLS is input-only. | No XLS save API |
 | XLS worksheet layout | Omits freeze panes, dimensions and merged ranges. | Warning: `XLS charts, macros, drawings, rich styles, ...` |
 | XLS styles and number formats | Not decoded; cells import with the default style. | Warning: `XLS raw number formats are not retained; ...` |
 | XLS formula tokens Poirot cannot decode, including legacy array formulas entered with Ctrl+Shift+Enter | Keeps the saved value without a formula. | Warning: `Unsupported BIFF formula tokens on sheet N at <cell>` (`N` counts from 0) |

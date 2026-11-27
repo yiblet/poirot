@@ -166,3 +166,38 @@ fn importing_into_a_populated_poirot_workbook_preserves_its_records() {
         CellValue::Number(12.)
     );
 }
+
+#[test]
+fn delimited_interchange_accepts_foreign_source_and_sink() {
+    use poirot_io::WriteOptions;
+    use poirot_io::delimited::{DelimitedFormat, read_bytes_into, write_to_buffer};
+
+    let book = ExternalBook(ExternalSheet {
+        labels: vec!["007".into(), "north, south".into()],
+        layout: None,
+    });
+    let bytes = write_to_buffer(&book, 0, DelimitedFormat::Csv, WriteOptions::default()).unwrap();
+    assert_eq!(bytes, b"007\r\n\"north, south\"\r\n");
+    let mut sink = LabelSink {
+        prefix: "row: ",
+        max_cells: 1,
+        labels: Vec::new(),
+        format: None,
+        layout: None,
+    };
+    assert!(matches!(
+        read_bytes_into(&bytes, DelimitedFormat::Csv, ReadOptions::default(), &mut sink),
+        Err(ReadIntoError::Sink(address)) if address == "A2".parse().unwrap()
+    ));
+    sink.max_cells = 2;
+    sink.labels.clear();
+    read_bytes_into(
+        &bytes,
+        DelimitedFormat::Csv,
+        ReadOptions::default(),
+        &mut sink,
+    )
+    .unwrap();
+    assert_eq!(sink.labels, ["row: 007", "row: north, south"]);
+    assert_eq!(sink.format, Some(FileFormat::Csv));
+}

@@ -85,9 +85,10 @@ fn spreadsheet_file_and_buffer_paths_share_format_detection_and_options() {
         ),
     ] {
         let path = dir.0.join(name);
-        match format {
-            FileFormat::Xlsx => book.save_xlsx().write_file(&path).unwrap(),
-            FileFormat::Xls => std::fs::write(&path, &bytes).unwrap(),
+        if format == FileFormat::Xlsx {
+            book.save_xlsx().write_file(&path).unwrap();
+        } else {
+            std::fs::write(&path, &bytes).unwrap();
         }
         let from_file = Workbook::open(&path).unwrap();
         let from_bytes = Workbook::load()

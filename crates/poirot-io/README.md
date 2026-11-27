@@ -1,7 +1,8 @@
 # poirot-io
 
 Read XLSX and BIFF8 XLS into caller-selected storage, and write fresh XLSX
-packages from borrowed records. Most applications should use
+packages from borrowed records. The `delimited` module reads and writes
+single-sheet UTF-8 CSV and TSV. Most applications should use
 [poirot](https://docs.rs/poirot), which provides these operations with an editable
 workbook, calculation and scenarios. This crate supplies file records and codecs;
 it does not calculate formulas.
@@ -47,7 +48,8 @@ fn count(bytes: &[u8]) -> Result<usize, ReadIntoError<Infallible>> {
 | Detect and import a file or byte buffer | `read_workbook`, `read_workbook_bytes` |
 | Decode into a supplied sink | `read_workbook_into`, `read_workbook_bytes_into` |
 | Configure admission, external relationships and quotas | `ReadOptions`, `opc::OpcImportPolicy`, `ResourceBudget`; `read_workbook_with_options`, `read_workbook_bytes_with_options` |
-| Export to a file or byte buffer | `write_xlsx`, `write_xlsx_to_buffer` |
+| Export XLSX to a file or byte buffer | `write_xlsx`, `write_xlsx_to_buffer` |
+| Exchange single-sheet text | `delimited::read_into`, `delimited::read_bytes_into`, `delimited::write`, `delimited::write_to_buffer` |
 | Configure output quotas or inspect an export before execution | `WriteOptions`, `plan_xlsx_export` |
 | Inspect fidelity and resource failures | `IoError`, `ImportDiagnostic`, `IoQuotaError` |
 | Supply file records and presentation | `data`, `cell`, `styles`, `file_metadata` |
@@ -58,8 +60,8 @@ Imports retain saved formula values and report unsupported or altered content in
 workbook metadata. Imported shared formulas become independent complete strings;
 original group IDs and anchors are not retained. Import does not separately
 validate malformed shared ranges or duplicate masters. Optional manually supplied
-shared provenance is checked before export. Saving writes stored results without
-recalculation and always authors a fresh package; untouched results may be stale.
+shared provenance is checked before export. XLSX export writes stored results
+without recalculation and authors a fresh package.
 
 XLSX supports exact Excel UTF-16 text, names, date systems, saved cache kinds,
 fixed array and dynamic spill ownership, sparse rows and ordinary cell presentation:

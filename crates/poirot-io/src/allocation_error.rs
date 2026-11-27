@@ -8,6 +8,9 @@ pub enum AllocationError {
         #[source]
         source: std::io::Error,
     },
+    /// A delimited text buffer could not be reserved.
+    #[error("delimited text buffer allocation refused")]
+    DelimitedBuffer(#[source] std::collections::TryReserveError),
     /// Export style identities could not be reserved.
     #[error("export style identity allocation refused")]
     ExportStyles(#[source] std::collections::TryReserveError),

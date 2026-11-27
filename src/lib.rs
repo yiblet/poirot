@@ -30,8 +30,9 @@
 //!
 //! [`Workbook::open`] detects XLSX or XLS from the file contents.
 //! [`Workbook::from_bytes`] reads the same formats from memory. Use
-//! [`files::XlsxSaveBuilder::to_buffer`] when you need bytes instead of a file. Saves
-//! produce XLSX; legacy XLS is supported as input only.
+//! [`files::XlsxSaveBuilder::to_buffer`] when you need bytes instead of a file.
+//! Legacy XLS is supported as input only. Use [`files::delimited`] for
+//! single-sheet UTF-8 CSV or TSV.
 //!
 //! Poirot decodes XLSX and BIFF8 XLS input and writes fresh XLSX packages
 //! from modeled workbook records. Review import warnings for

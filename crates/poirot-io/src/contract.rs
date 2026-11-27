@@ -43,7 +43,7 @@ impl Default for ReadOptions {
         }
     }
 }
-/// Size limits for writing XLSX files.
+/// Size limits for exporting workbook files.
 ///
 /// Expanded parts are measured before compression.
 /// The compressed size is checked after producing the ZIP. These limits do not
@@ -62,7 +62,7 @@ impl Default for ReadOptions {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WriteOptions {
-    /// Maximum final compressed XLSX package bytes (default 32 MiB).
+    /// Maximum final output bytes, measured after XLSX compression (default 32 MiB).
     pub max_output_bytes: u64,
     /// Maximum expanded bytes in one generated ZIP entry (default 32 MiB).
     pub max_zip_entry_bytes: u64,

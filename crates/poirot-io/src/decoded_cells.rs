@@ -36,6 +36,7 @@ pub(super) fn fidelity_warnings(format: crate::FileFormat) -> Vec<ImportDiagnost
         crate::FileFormat::Xls => {
             "XLS charts, macros, drawings, rich styles, validations, links, merge layout and opaque records are not preserved"
         }
+        crate::FileFormat::Csv | crate::FileFormat::Tsv => return Vec::new(),
     };
     vec![ImportDiagnostic {
         kind: ImportDiagnosticKind::OmittedFeatures,
