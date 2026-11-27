@@ -4,9 +4,6 @@ pub enum WorkbookFeatureError {
     /// Input is neither an XLSX ZIP nor an XLS compound file.
     #[error("input is neither an XLSX ZIP nor an XLS compound file")]
     UnsupportedFileSignature,
-    /// Export formula spellings do not match sheets.
-    #[error("export formula spellings do not match sheets")]
-    FormulaSheetInventory,
     /// Cannot export workbook without worksheets.
     #[error("cannot export workbook without worksheets")]
     MissingWorksheets,
@@ -16,9 +13,6 @@ pub enum WorkbookFeatureError {
     /// Cannot export workbook without a visible worksheet.
     #[error("cannot export workbook without a visible worksheet")]
     MissingVisibleWorksheet,
-    /// Column exceeds XLSX grid.
-    #[error("column exceeds XLSX grid")]
-    ColumnExceedsXlsxGrid,
     /// Spill formula export size overflow.
     #[error("spill formula export size overflow")]
     SpillFormulaExportSizeOverflow,

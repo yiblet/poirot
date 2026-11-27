@@ -68,7 +68,7 @@ fn independent_xml_and_reload_preserve_first_hidden_very_hidden_and_rgb() {
             .clone(),
     )
     .unwrap();
-    assert!(xml.contains("<tabColor rgb=\"FF1234AB\">"), "{xml}");
+    assert!(xml.contains("<tabColor rgb=\"FF1234AB\""), "{xml}");
     let report = read_workbook_bytes::<poirot::model::Workbook>(&bytes).unwrap();
     assert_eq!(
         report

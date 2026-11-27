@@ -391,7 +391,6 @@ dependencies = [
  "poirot-functions",
  "poirot-parsing",
  "quick-xml",
- "rust_xlsxwriter",
  "serde",
  "serde_bytes",
  "thiserror",
@@ -530,15 +529,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9da7f59328b09405b181fee1018925fad50f157afb43c0c0f5c522c256dd5907"
 dependencies = [
  "memchr",
-]
-
-[[package]]
-name = "rust_xlsxwriter"
-version = "0.104.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ee612c64af12d945f0431952837e0a9fa3693a23d982f1862e975ffff7b24828"
-dependencies = [
- "zip",
 ]
 
 [[package]]

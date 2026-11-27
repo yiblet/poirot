@@ -1,5 +1,5 @@
-//! Sparse row and typed cell-cache projection into streaming worksheet XML.
-use super::xml::{attr, element, events, write_event, xml};
+//! Write sparse worksheet records and typed saved values to SpreadsheetML.
+use super::xml::{MAIN_NS, element, empty, write_event, xml_writer};
 use crate::IoError;
 use crate::data::SheetSource;
 use crate::{CellAddress, CellValue};
@@ -7,20 +7,16 @@ use quick_xml::{
     Writer,
     events::{BytesEnd, BytesStart, BytesText, Event},
 };
-use std::{collections::BTreeMap, io::Write};
+use std::{borrow::Cow, collections::BTreeMap, io::Write};
 
-/// Borrowed worksheet XML and canonical cells used to restore typed saved values.
-pub(super) struct SheetPatch<'a, S: SheetSource> {
-    /// Original backend-generated worksheet XML.
-    pub(super) bytes: &'a [u8],
-    /// Canonical source sheet supplying formulas, caches, and metadata.
-    pub(super) sheet: &'a S,
-    /// Canonical source style identities registered by the fresh writer.
-    pub(super) styles: &'a super::StyleExport<'a>,
-    /// Shared-source equivalence proof reused for sizing and actual serialization.
-    pub(super) shared: &'a super::shared::SharedExport,
-    /// Storage spellings that differ from source formula text, by cell.
-    pub(super) stored_formulas: &'a BTreeMap<CellAddress, String>,
+/// A worksheet and its prepared formula and range metadata for XML authoring.
+pub(super) struct WorksheetExport<'a, S: SheetSource> {
+    sheet: &'a S,
+    shared: super::shared::SharedExport,
+    spills: BTreeMap<CellAddress, CellAddress>,
+    stored_formulas: BTreeMap<CellAddress, String>,
+    dimension: String,
+    active: bool,
 }
 
 /// Resolved OOXML type and payload for one canonical source cell.
@@ -55,31 +51,14 @@ impl CellEncoding {
     }
 }
 
-fn style_map(bytes: &[u8], key: &str) -> Result<BTreeMap<CellAddress, String>, IoError> {
-    let mut result = BTreeMap::new();
-    let mut reader = events(bytes);
-    loop {
-        match reader.read_event().map_err(xml)? {
-            Event::Start(e) if e.local_name().as_ref() == "c" => {
-                if let (Some(r), Some(s)) = (attr(&e, "r")?, attr(&e, key)?) {
-                    result.insert(r.parse()?, s);
-                }
-            }
-            Event::Eof => break,
-            _ => {}
-        }
-    }
-    Ok(result)
-}
-fn write_cells<W: Write>(
-    writer: &mut Writer<W>,
+fn write_cells(
+    writer: &mut Writer<impl Write>,
     sheet: &impl SheetSource,
-    styles: &super::StyleExport<'_>,
-    metadata: &BTreeMap<CellAddress, String>,
+    styles: &super::styles::StyleExport<'_>,
     shared: &super::shared::SharedExport,
+    spills: &BTreeMap<CellAddress, CellAddress>,
     stored_formulas: &BTreeMap<CellAddress, String>,
 ) -> Result<(), IoError> {
-    let spills = super::spill::bounds(sheet)?;
     for index in sheet.row_indices() {
         CellAddress::new(index, 0)?;
         let mut start = BytesStart::new("row");
@@ -114,8 +93,6 @@ fn write_cells<W: Write>(
             }
             if spills.contains_key(address) {
                 start.push_attribute(("cm", "1"));
-            } else if let Some(index) = metadata.get(address) {
-                start.push_attribute(("cm", index.as_str()));
             }
             let CellEncoding { kind, value } =
                 CellEncoding::new(&cell.value, cell.formula.is_some())?;
@@ -181,40 +158,84 @@ fn write_cells<W: Write>(
     }
     Ok(())
 }
-impl<S: SheetSource> SheetPatch<'_, S> {
-    /// Rewrite worksheet XML using canonical cell types and saved results.
-    pub(super) fn execute<W: Write>(&self, output: W) -> Result<W, IoError> {
-        let Self {
-            bytes,
-            sheet,
-            shared,
-            styles,
-            stored_formulas,
-        } = *self;
-        let metadata = style_map(bytes, "cm")?;
-        let mut reader = events(bytes);
-        let mut writer = Writer::new(output);
-        loop {
-            let event = reader.read_event().map_err(xml)?;
-            match event {
-                Event::Start(e) if e.local_name().as_ref() == "sheetData" => {
-                    write_event(&mut writer, Event::Start(e.clone().into_owned()))?;
-                    reader.read_to_end(e.name()).map_err(xml)?;
-                    write_cells(
-                        &mut writer,
-                        sheet,
-                        styles,
-                        &metadata,
-                        shared,
-                        stored_formulas,
-                    )?;
-                    write_event(&mut writer, Event::End(BytesEnd::new("sheetData")))?;
-                }
-                Event::Eof => break,
-                _ => write_event(&mut writer, event.into_owned())?,
+impl<'a, S: SheetSource> WorksheetExport<'a, S> {
+    /// Prepare checked range and formula metadata for both XML passes.
+    pub(super) fn new(sheet: &'a S, active: bool) -> Result<Self, IoError> {
+        let mut bounds: Option<(CellAddress, CellAddress)> = None;
+        let mut stored_formulas = BTreeMap::new();
+        for (address, cell) in sheet.cells() {
+            address.validate()?;
+            if let Some(formula) = &cell.formula
+                && let Cow::Owned(rewritten) = super::formula::stored_formula(formula)?
+            {
+                stored_formulas.insert(*address, rewritten);
             }
+            bounds = Some(bounds.map_or((*address, *address), |(first, last)| {
+                (
+                    CellAddress {
+                        row: first.row.min(address.row),
+                        col: first.col.min(address.col),
+                    },
+                    CellAddress {
+                        row: last.row.max(address.row),
+                        col: last.col.max(address.col),
+                    },
+                )
+            }));
         }
-        Ok(writer.into_inner())
+        let dimension = match bounds {
+            Some((first, last)) if first != last => format!("{first}:{last}"),
+            Some((first, _)) => first.to_string(),
+            None => "A1".into(),
+        };
+        Ok(Self {
+            sheet,
+            shared: super::shared::SharedExport::new(sheet)?,
+            spills: super::spill::bounds(sheet)?,
+            stored_formulas,
+            dimension,
+            active,
+        })
+    }
+
+    /// Emit the worksheet and its canonical saved cells.
+    pub(super) fn write(
+        &self,
+        output: impl Write,
+        styles: &super::styles::StyleExport<'_>,
+    ) -> Result<(), IoError> {
+        let mut writer = xml_writer(output)?;
+        let mut root = BytesStart::new("worksheet");
+        root.push_attribute(("xmlns", MAIN_NS));
+        write_event(&mut writer, Event::Start(root))?;
+
+        if let Some([r, g, b]) = self.sheet.presentation().tab_color {
+            write_event(&mut writer, Event::Start(BytesStart::new("sheetPr")))?;
+            let color = format!("FF{r:02X}{g:02X}{b:02X}");
+            empty(&mut writer, "tabColor", &[("rgb", &color)])?;
+            write_event(&mut writer, Event::End(BytesEnd::new("sheetPr")))?;
+        }
+        empty(&mut writer, "dimension", &[("ref", &self.dimension)])?;
+        write_event(&mut writer, Event::Start(BytesStart::new("sheetViews")))?;
+        let mut view = BytesStart::new("sheetView");
+        view.push_attribute(("workbookViewId", "0"));
+        if self.active {
+            view.push_attribute(("tabSelected", "1"));
+        }
+        write_event(&mut writer, Event::Empty(view))?;
+        write_event(&mut writer, Event::End(BytesEnd::new("sheetViews")))?;
+        empty(&mut writer, "sheetFormatPr", &[("defaultRowHeight", "15")])?;
+        write_event(&mut writer, Event::Start(BytesStart::new("sheetData")))?;
+        write_cells(
+            &mut writer,
+            self.sheet,
+            styles,
+            &self.shared,
+            &self.spills,
+            &self.stored_formulas,
+        )?;
+        write_event(&mut writer, Event::End(BytesEnd::new("sheetData")))?;
+        write_event(&mut writer, Event::End(BytesEnd::new("worksheet")))
     }
 }
 
@@ -229,15 +250,15 @@ mod custom_row_tests {
             let mut source = Worksheet::new("Data").unwrap();
             source.rows.insert(row);
             let context = crate::StyleContext::default();
-            let styles = super::super::StyleExport::new(&context).unwrap();
+            let styles = super::super::styles::StyleExport::new(&context).unwrap();
             let shared = super::super::shared::SharedExport::new(&source).unwrap();
             let mut writer = Writer::new(Vec::new());
             let result = write_cells(
                 &mut writer,
                 &source,
                 &styles,
-                &BTreeMap::new(),
                 &shared,
+                &BTreeMap::new(),
                 &BTreeMap::new(),
             );
             assert!(matches!(result, Err(IoError::Model(_))), "row={row}");

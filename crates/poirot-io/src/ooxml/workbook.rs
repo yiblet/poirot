@@ -1,85 +1,80 @@
-//! Borrowed workbook metadata projection and XML execution.
-use super::xml::{events, write_event, xml};
-use crate::DateSystem;
-use crate::IoError;
-use crate::data::WorkbookSource;
-use quick_xml::{
-    Writer,
-    events::{BytesEnd, BytesStart, BytesText, Event},
-};
+//! Authoring for the canonical SpreadsheetML workbook part.
+use super::xml::{MAIN_NS, OFFICE_REL_NS, empty, write_event, xml_writer};
+use crate::data::{SheetSource, WorkbookSource};
+use crate::{DateSystem, IoError, SheetVisibility};
+use quick_xml::events::{BytesEnd, BytesStart, BytesText, Event};
 use std::io::Write;
 
-/// Borrowed backend workbook XML plus canonical source metadata to restore.
-pub(super) struct WorkbookPatch<'a, B: WorkbookSource> {
-    /// Original backend-generated workbook XML.
-    pub(super) bytes: &'a [u8],
-    /// Canonical source supplying names and workbook metadata.
-    pub(super) workbook: &'a B,
+/// Write the workbook's views, sheets, and defined names in SpreadsheetML order.
+pub(super) fn write_workbook(
+    output: impl Write,
+    workbook: &impl WorkbookSource,
+    active: usize,
+) -> Result<(), IoError> {
+    let mut writer = xml_writer(output)?;
+    let mut root = BytesStart::new("workbook");
+    root.push_attribute(("xmlns", MAIN_NS));
+    root.push_attribute(("xmlns:r", OFFICE_REL_NS));
+    write_event(&mut writer, Event::Start(root))?;
+
+    let date_1904 = if workbook.date_system() == DateSystem::Excel1904 {
+        "1"
+    } else {
+        "0"
+    };
+    empty(&mut writer, "workbookPr", &[("date1904", date_1904)])?;
+    write_event(&mut writer, Event::Start(BytesStart::new("bookViews")))?;
+    let active = active.to_string();
+    empty(
+        &mut writer,
+        "workbookView",
+        &[("firstSheet", &active), ("activeTab", &active)],
+    )?;
+    write_event(&mut writer, Event::End(BytesEnd::new("bookViews")))?;
+
+    write_event(&mut writer, Event::Start(BytesStart::new("sheets")))?;
+    for (index, sheet) in workbook.sheets().iter().enumerate() {
+        // SAFETY: The index is strictly less than the length of the sheet slice.
+        let number = index + 1;
+        let mut start = BytesStart::new("sheet");
+        start.push_attribute(("name", sheet.name()));
+        let sheet_id = number.to_string();
+        start.push_attribute(("sheetId", sheet_id.as_str()));
+        match sheet.presentation().visibility {
+            SheetVisibility::Visible => {}
+            SheetVisibility::Hidden => start.push_attribute(("state", "hidden")),
+            SheetVisibility::VeryHidden => start.push_attribute(("state", "veryHidden")),
+        }
+        let relationship = sheet_relationship(number);
+        start.push_attribute(("r:id", relationship.as_str()));
+        write_event(&mut writer, Event::Empty(start))?;
+    }
+    write_event(&mut writer, Event::End(BytesEnd::new("sheets")))?;
+
+    if !workbook.named_ranges().is_empty() {
+        write_event(&mut writer, Event::Start(BytesStart::new("definedNames")))?;
+        for name in workbook.named_ranges() {
+            let mut start = BytesStart::new("definedName");
+            start.push_attribute(("name", name.name.as_str()));
+            let scope = name.sheet_scope.map(|i| i.to_string());
+            if let Some(scope) = &scope {
+                start.push_attribute(("localSheetId", scope.as_str()));
+            }
+            write_event(&mut writer, Event::Start(start))?;
+            write_event(&mut writer, Event::Text(BytesText::new(&name.formula)))?;
+            write_event(&mut writer, Event::End(BytesEnd::new("definedName")))?;
+        }
+        write_event(&mut writer, Event::End(BytesEnd::new("definedNames")))?;
+    }
+    empty(
+        &mut writer,
+        "calcPr",
+        &[("calcId", "124519"), ("fullCalcOnLoad", "1")],
+    )?;
+    write_event(&mut writer, Event::End(BytesEnd::new("workbook")))
 }
 
-fn write_names<W: Write>(
-    writer: &mut Writer<W>,
-    workbook: &impl WorkbookSource,
-) -> Result<(), IoError> {
-    if workbook.named_ranges().is_empty() {
-        return Ok(());
-    }
-    write_event(writer, Event::Start(BytesStart::new("definedNames")))?;
-    for name in workbook.named_ranges() {
-        let mut start = BytesStart::new("definedName");
-        start.push_attribute(("name", name.name.as_str()));
-        let scope = name.sheet_scope.map(|i| i.to_string());
-        if let Some(scope) = &scope {
-            start.push_attribute(("localSheetId", scope.as_str()));
-        }
-        write_event(writer, Event::Start(start))?;
-        write_event(writer, Event::Text(BytesText::new(&name.formula)))?;
-        write_event(writer, Event::End(BytesEnd::new("definedName")))?;
-    }
-    write_event(writer, Event::End(BytesEnd::new("definedNames")))
-}
-impl<B: WorkbookSource> WorkbookPatch<'_, B> {
-    /// Rewrite workbook XML with the canonical metadata selected for export.
-    pub(super) fn execute<W: Write>(&self, output: W) -> Result<W, IoError> {
-        let Self { bytes, workbook } = *self;
-        let mut reader = events(bytes);
-        let mut writer = Writer::new(output);
-        let mut names = false;
-        loop {
-            let event = reader.read_event().map_err(xml)?;
-            match &event {
-                Event::Start(e) if e.local_name().as_ref() == "workbookPr" => {
-                    let mut start = BytesStart::new(e.name().as_ref().to_owned());
-                    for a in e.attributes() {
-                        let a = a.map_err(xml)?;
-                        if a.key.as_ref() != "date1904" {
-                            start.push_attribute(a);
-                        }
-                    }
-                    start.push_attribute((
-                        "date1904",
-                        if workbook.date_system() == DateSystem::Excel1904 {
-                            "1"
-                        } else {
-                            "0"
-                        },
-                    ));
-                    write_event(&mut writer, Event::Start(start))?;
-                    continue;
-                }
-                Event::Start(e) if e.local_name().as_ref() == "calcPr" && !names => {
-                    write_names(&mut writer, workbook)?;
-                    names = true;
-                }
-                Event::End(e) if e.local_name().as_ref() == "workbook" && !names => {
-                    write_names(&mut writer, workbook)?;
-                    names = true;
-                }
-                Event::Eof => break,
-                _ => {}
-            }
-            write_event(&mut writer, event.into_owned())?;
-        }
-        Ok(writer.into_inner())
-    }
+/// Workbook-local relationship ID for a one-based worksheet number.
+pub(super) fn sheet_relationship(number: usize) -> String {
+    format!("rId{number}")
 }

@@ -24,9 +24,6 @@ pub enum IoError {
     /// Dependency failed to decode an XLSX workbook.
     #[error("XLSX backend import failed")]
     Xlsx(#[source] calamine::XlsxError),
-    /// Backend failed to encode XLSX.
-    #[error("XLSX export failed")]
-    Write(#[from] rust_xlsxwriter::XlsxError),
     /// Source values cannot be represented in the model.
     #[error("workbook model rejected input")]
     Model(#[from] ModelError),

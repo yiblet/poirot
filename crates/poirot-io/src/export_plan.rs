@@ -1,7 +1,7 @@
 //! Immutable source inspection and borrowed XLSX export plans.
 use crate::CellValue;
 use crate::data::{SheetSource, WorkbookSource};
-use crate::export_execution::serialize_xlsx;
+use crate::ooxml::write_package;
 use crate::{IoError, WriteOptions};
 
 /// Container produced by the XLSX export adapter.
@@ -101,7 +101,7 @@ impl<'a, W: WorkbookSource> ExportPlan<'a, W> {
     }
     /// Serialize the validated source without mutating or recalculating it.
     pub fn execute(&self) -> Result<Vec<u8>, IoError> {
-        serialize_xlsx(self.workbook, self.options)
+        write_package(self.workbook, self.options)
     }
 }
 /// Validate source features and resource claims before XLSX serialization.

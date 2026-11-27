@@ -69,9 +69,6 @@ pub enum ExportLimitError {
         /// Configured ceiling.
         limit: u64,
     },
-    /// Generated package exceeds import admission ceilings.
-    #[error("generated package exceeds quota")]
-    GeneratedQuota(#[source] crate::IoQuotaError),
     /// Export package entry count exceeds the configured ceiling.
     #[error("export package entries {requested} exceeds limit {limit}")]
     EntryCount {

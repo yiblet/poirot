@@ -45,9 +45,10 @@ impl Default for ReadOptions {
 }
 /// Size limits for writing XLSX files.
 ///
-/// Package sizes are checked after the backend constructs the workbook and ZIP,
-/// so these limits do not bound peak memory use. [`Self::max_source_bytes`] can
-/// reject oversized source data before serializer cell structures are built.
+/// Expanded parts are measured before compression.
+/// The compressed size is checked after producing the ZIP. These limits do not
+/// bound peak memory use. [`Self::max_source_bytes`] also limits the source
+/// payload admitted for serialization.
 ///
 /// ```rust
 /// use poirot_io::{IoError, WriteOptions, plan_xlsx_export};

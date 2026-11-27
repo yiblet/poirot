@@ -1,4 +1,5 @@
-//! Streaming XML codecs shared by import and patch execution.
+//! Shared XML primitives for reading and writing OOXML parts.
+#[cfg(test)]
 use super::package::Package;
 use crate::IoError;
 use quick_xml::{
@@ -33,6 +34,7 @@ pub(super) fn events(bytes: &[u8]) -> Reader<&[u8]> {
     r
 }
 /// Borrow a required package part or report its absence.
+#[cfg(test)]
 pub(super) fn part<'a>(p: &'a Package, name: &str) -> Result<&'a [u8], IoError> {
     p.get(name)
         .map(Vec::as_slice)
@@ -64,4 +66,38 @@ pub(super) fn element<W: Write>(
     write_event(writer, Event::Start(BytesStart::new(name)))?;
     write_event(writer, Event::Text(BytesText::new(value)))?;
     write_event(writer, Event::End(BytesEnd::new(name)))
+}
+
+/// Transitional SpreadsheetML element namespace.
+pub(super) const MAIN_NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+
+/// Transitional office document relationship namespace.
+pub(super) const OFFICE_REL_NS: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+
+/// Open an XML part with a UTF-8 declaration.
+pub(super) fn xml_writer<W: Write>(output: W) -> Result<Writer<W>, IoError> {
+    let mut writer = Writer::new(output);
+    write_event(
+        &mut writer,
+        Event::Decl(quick_xml::events::BytesDecl::new(
+            "1.0",
+            Some("UTF-8"),
+            Some("yes"),
+        )),
+    )?;
+    Ok(writer)
+}
+
+/// Write an empty element whose attributes are escaped by quick-xml.
+pub(super) fn empty(
+    writer: &mut Writer<impl Write>,
+    tag: &str,
+    attributes: &[(&str, &str)],
+) -> Result<(), IoError> {
+    let mut element = BytesStart::new(tag);
+    for &attribute in attributes {
+        element.push_attribute(attribute);
+    }
+    write_event(writer, Event::Empty(element))
 }

@@ -33,10 +33,9 @@
 //! [`files::XlsxSaveBuilder::to_buffer`] when you need bytes instead of a file. Saves
 //! produce XLSX; legacy XLS is supported as input only.
 //!
-//! Calamine streams XLSX input, Poirot decodes BIFF8 XLS input, and rust_xlsxwriter
-//! authors XLSX packages. Saves encode the modeled calculation
-//! data; charts, drawings, macros, rich styling and other unmodeled features are
-//! omitted. Review import warnings before relying on an exported copy.
+//! Calamine streams XLSX input. Poirot decodes BIFF8 XLS input and writes fresh
+//! XLSX packages from modeled workbook records. Review import warnings for
+//! omitted content such as charts, drawings, macros and unsupported styles.
 //!
 //! Imported shared formulas become complete, independent [`Cell::formula`] strings.
 //! Replacing the original anchor leaves followers independent. Optional manually

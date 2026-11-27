@@ -1,18 +1,11 @@
-//! Canonical style identities registered during the existing backend traversal.
-use super::{
-    codec::{Token, valid},
-    validate_theme,
-};
-use crate::ooxml::{
-    budget::{SizeCounter, next_total},
-    package::Package,
-    xml::{events, write_event, xml},
-};
+//! Canonical style identities and SpreadsheetML stylesheet authoring.
+use super::codec::{Token, valid};
+use crate::IoError;
+use crate::ooxml::xml::write_event;
 use crate::{
     Alignment, Borders, CellStyle, ColorSource, FontStyle, PatternFill, PatternType, StyleColor,
     StyleContext, TextRotation,
 };
-use crate::{IoError, WriteOptions};
 use quick_xml::{
     Writer,
     events::{BytesEnd, BytesStart, Event},
@@ -36,7 +29,7 @@ impl<'a> StyleExport<'a> {
         out.register(context.default_style())?;
         Ok(out)
     }
-    /// Intern one source style during the existing cell writing traversal.
+    /// Intern one source cell style before writing worksheets.
     pub(crate) fn register(&mut self, style: &'a CellStyle) -> Result<(), IoError> {
         if self.ids.contains_key(style)
             || (style == &CellStyle::default() && !self.styles.is_empty())
@@ -406,97 +399,4 @@ fn alignment<W: Write>(w: &mut Writer<W>, a: &Alignment) -> Result<(), IoError> 
         ));
     }
     empty(w, "alignment", &attrs)
-}
-/// Add theme declarations through the same count-first package replacement contract.
-pub(crate) fn install_theme(
-    package: &mut Package,
-    workbook_part: &str,
-    existing: Option<&str>,
-    context: &StyleContext,
-    options: WriteOptions,
-    total: &mut u64,
-) -> Result<(), IoError> {
-    let Some(theme) = context.theme() else {
-        return Ok(());
-    };
-    validate_theme(theme)?;
-    if let Some(path) = existing {
-        *total = next_total(
-            theme.len() as u64,
-            package.get(path).map_or(0, Vec::len) as u64,
-            *total,
-            options,
-        )?;
-        package.insert(path.into(), theme.to_vec());
-        return Ok(());
-    }
-    let path = "xl/theme/poirot.xml";
-    *total = next_total(
-        theme.len() as u64,
-        package.get(path).map_or(0, |v| v.len()) as u64,
-        *total,
-        options,
-    )?;
-    for (path, root, tag, attrs) in [
-        (
-            "[Content_Types].xml".to_string(),
-            "Types",
-            "Override",
-            vec![
-                ("PartName", "/xl/theme/poirot.xml".into()),
-                (
-                    "ContentType",
-                    "application/vnd.openxmlformats-officedocument.theme+xml".into(),
-                ),
-            ],
-        ),
-        (
-            crate::opc::relationship_part(workbook_part),
-            "Relationships",
-            "Relationship",
-            vec![
-                ("Id", "poirotTheme".into()),
-                (
-                    "Type",
-                    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme"
-                        .into(),
-                ),
-                ("Target", "/xl/theme/poirot.xml".into()),
-            ],
-        ),
-    ] {
-        let source = package.get(&path).ok_or_else(|| {
-            IoError::Xml(crate::XmlCodecError::MissingGeneratedPart { path: path.clone() })
-        })?;
-        let size = declaration(source, root, tag, &attrs, SizeCounter::default())?.0;
-        *total = next_total(size, source.len() as u64, *total, options)?;
-        let output = declaration(source, root, tag, &attrs, Vec::new())?;
-        package.insert(path, output);
-    }
-    package.insert(path.into(), theme.to_vec());
-    Ok(())
-}
-/// Project one package declaration using either a counter or output sink.
-fn declaration<W: Write>(
-    bytes: &[u8],
-    root: &str,
-    name: &str,
-    attrs: &[(&str, String)],
-    output: W,
-) -> Result<W, IoError> {
-    let mut r = events(bytes);
-    let mut w = Writer::new(output);
-    loop {
-        let e = r.read_event().map_err(xml)?;
-        if let Event::End(end) = &e
-            && end.local_name().as_ref() == root
-        {
-            empty(&mut w, name, attrs)?;
-        }
-        if matches!(e, Event::Eof) {
-            break;
-        }
-        write_event(&mut w, e.into_owned())?;
-    }
-    Ok(w.into_inner())
 }

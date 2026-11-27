@@ -19,12 +19,6 @@ pub enum XmlCodecError {
     /// XML attribute contains malformed character references.
     #[error("XML attribute normalization failed")]
     Normalize(#[from] quick_xml::encoding::EncodingError),
-    /// Generated package lacks a required part.
-    #[error("missing generated part {path:?}")]
-    MissingGeneratedPart {
-        /// Missing package path.
-        path: String,
-    },
     /// SpreadsheetML text is truncated.
     #[error("truncated SpreadsheetML text")]
     TruncatedText,

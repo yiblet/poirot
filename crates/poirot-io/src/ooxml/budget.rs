@@ -1,5 +1,5 @@
-//! Measure generated XML and check package sizes before replacing ZIP entries.
-use crate::IoError;
+//! Check generated XML byte sizes before allocating package entries.
+use crate::ExportLimitError;
 use std::io::Write;
 
 /// A writer that counts generated XML bytes without storing them.
@@ -16,26 +16,22 @@ impl Write for SizeCounter {
         Ok(())
     }
 }
-/// Replace an entry's contribution to the package total, checking both size limits.
+/// Add a part to the package total, checking both size limits.
 pub(super) fn next_total(
     size: u64,
-    previous: u64,
     total: u64,
     options: crate::WriteOptions,
-) -> Result<u64, IoError> {
+) -> Result<u64, ExportLimitError> {
     let total = total
-        .checked_sub(previous)
-        .and_then(|n| n.checked_add(size))
-        .ok_or(IoError::Limit(
-            crate::ExportLimitError::ExportPackageSizeOverflow,
-        ))?;
+        .checked_add(size)
+        .ok_or(ExportLimitError::ExportPackageSizeOverflow)?;
     if size > options.max_zip_entry_bytes || total > options.max_zip_total_bytes {
-        return Err(IoError::Limit(crate::ExportLimitError::PackageBytes {
+        return Err(ExportLimitError::PackageBytes {
             entry_bytes: size,
             entry_limit: options.max_zip_entry_bytes,
             total_bytes: total,
             total_limit: options.max_zip_total_bytes,
-        }));
+        });
     }
     Ok(total)
 }

@@ -62,6 +62,45 @@ fn fixture(sheet: &str) -> Vec<u8> {
 const SHEET: &str = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:x="urn:unknown"><dimension ref="A1:C2"/><sheetData><row r="1" ht="31" customHeight="1" x:flag="row"><c r="A1" x:flag="cell"><v>1</v><extLst><x:extra/></extLst></c><c r="B1" t="inlineStr"><is><r><rPr><b/></rPr><t>Rich</t></r><r><t> text</t></r></is></c><c r="C1"><f>1+2</f><v>3</v></c></row><row r="2"><c r="A2"><v>2</v></c></row></sheetData><drawing xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="drawing"/><extLst><x:preserve/></extLst></worksheet>"#;
 
 #[test]
+fn direct_package_declares_sparse_worksheets_and_selects_the_first_visible_tab() {
+    use poirot::model::{SheetPresentation, SheetVisibility};
+
+    let mut workbook = Workbook::new();
+    workbook
+        .add_sheet("Hidden")
+        .unwrap()
+        .set_presentation(SheetPresentation {
+            visibility: SheetVisibility::Hidden,
+            tab_color: None,
+        });
+    let sheet = workbook.add_sheet("Data & results").unwrap();
+    sheet.set_value(at("D2"), 1.0).unwrap();
+    sheet.set_value(at("B8"), 2.0).unwrap();
+
+    let bytes = write_xlsx_to_buffer(&workbook).unwrap();
+    assert_eq!(bytes, write_xlsx_to_buffer(&workbook).unwrap());
+    let package = parts(&bytes);
+    let xml = |path: &str| std::str::from_utf8(&package[path]).unwrap();
+    assert!(xml("_rels/.rels").contains("Target=\"xl/workbook.xml\""));
+    assert!(xml("[Content_Types].xml").contains("PartName=\"/xl/worksheets/sheet2.xml\""));
+    assert!(xml("xl/_rels/workbook.xml.rels").contains("Target=\"worksheets/sheet2.xml\""));
+    assert!(xml("xl/workbook.xml").contains("name=\"Data &amp; results\""));
+    assert!(xml("xl/workbook.xml").contains("activeTab=\"1\""));
+    assert!(!xml("xl/worksheets/sheet1.xml").contains("tabSelected"));
+    let data = xml("xl/worksheets/sheet2.xml");
+    assert!(data.contains("<dimension ref=\"B2:D8\""));
+    assert!(data.contains("tabSelected=\"1\""));
+    assert_eq!(
+        read_workbook_bytes::<Workbook>(&bytes)
+            .unwrap()
+            .sheet(1)
+            .unwrap()
+            .name(),
+        "Data & results"
+    );
+}
+
+#[test]
 fn declared_spill_without_stored_children_retains_extent_and_dynamic_metadata() {
     let mut model = Workbook::new();
     let sheet = model.add_sheet("Data").unwrap();

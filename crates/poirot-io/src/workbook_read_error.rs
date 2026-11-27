@@ -16,9 +16,6 @@ pub enum WorkbookReadError {
     /// Missing shared follower.
     #[error("missing shared follower")]
     MissingSharedFollower,
-    /// Generated package has no styles part.
-    #[error("generated package has no styles part")]
-    GeneratedPackageHasNoStylesPart,
     /// Overlapping array formula cache ranges.
     #[error("overlapping array formula cache ranges")]
     OverlappingArrayFormulaCacheRanges,

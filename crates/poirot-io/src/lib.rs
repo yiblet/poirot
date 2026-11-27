@@ -60,11 +60,10 @@
 //! configuration, not consumed counters. Serialization completes before opening an
 //! output file; a filesystem error can still leave a partial file.
 //!
-//! Calamine (MIT) streams XLSX cells, Poirot decodes BIFF8 XLS, and rust_xlsxwriter
-//! (used under MIT) supplies the fresh XLSX package skeleton. Focused XML recovery
-//! preserves calculation-visible text, cache and spill distinctions; export projects
-//! canonical records into the package. See the package's `LICENSES` directory for
-//! upstream notices and provenance.
+//! Calamine (MIT) streams XLSX cells, with XML recovery for calculation-visible
+//! text, caches and spill ranges. Poirot decodes BIFF8 XLS and writes XLSX
+//! packages directly. See the package's `LICENSES` directory for upstream notices
+//! and provenance.
 
 mod allocation_error;
 mod biff_representation_error;
