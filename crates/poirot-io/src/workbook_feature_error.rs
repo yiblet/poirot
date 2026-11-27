@@ -40,12 +40,6 @@ pub enum WorkbookFeatureError {
         /// Conflicting entry path.
         name: String,
     },
-    /// Backend ISO date or duration has no lossless model representation.
-    #[error("ISO date or duration {input:?} has no model representation")]
-    IsoDateOrDuration {
-        /// Backend source text.
-        input: String,
-    },
     /// Spill cache would overwrite authored content.
     #[error("spill cache rectangle contains authored content at {sheet}!{address}")]
     AuthoredSpillContent {

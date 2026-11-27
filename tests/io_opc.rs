@@ -21,7 +21,7 @@ fn inventory() -> PackageInventory {
         ),
         (
             "documents/book.xml",
-            r#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:links="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Chart" sheetId="7" links:id="chart"/><sheet name="Values" sheetId="42" links:id="cells"/></sheets><definedNames><definedName name="Same" localSheetId="0">Chart!$A$1</definedName><definedName name="Same" localSheetId="1">Values!$A$1</definedName></definedNames></workbook>"#,
+            r#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:links="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><workbookPr date1904="true"/><sheets><sheet name="Chart" sheetId="7" links:id="chart"/><sheet name="Values" sheetId="42" links:id="cells"/></sheets><definedNames><definedName name="Same" localSheetId="0">Chart!$A$1</definedName><definedName name="Same" localSheetId="1">Values!$A$1</definedName></definedNames></workbook>"#,
         ),
         (
             "data/cells.xml",
@@ -55,6 +55,7 @@ fn relocated_parts_alternate_prefix_and_skipped_scope_execute_correctly() {
     assert_eq!(plan.workbook_part, "documents/book.xml");
     assert_eq!(plan.sheets[1].part, "data/cells.xml");
     let report = read_workbook_bytes::<poirot::model::Workbook>(&bytes(p)).unwrap();
+    assert_eq!(report.date_system, poirot::model::DateSystem::Excel1904);
     assert_eq!(report.sheets().len(), 1);
     let sheet = &report.sheets()[0];
     assert_eq!(sheet.name(), "Values");
@@ -149,7 +150,7 @@ fn invalid_local_scope_is_omitted_without_leaking_into_a_global_or_neighbor_name
 }
 
 #[test]
-fn missing_sheet_relationship_and_wrong_relationship_type_fail_before_backend() {
+fn missing_sheet_relationship_and_wrong_relationship_type_fail_during_planning() {
     let mut p = inventory();
     let workbook = p.parts.get_mut("documents/book.xml").unwrap();
     *workbook = String::from_utf8(workbook.clone())
@@ -196,7 +197,7 @@ fn external_link_policy_is_inspectable_and_executed_by_byte_adapter() {
 }
 
 #[test]
-fn legal_percent_encoded_parts_use_raw_zip_names_through_backend() {
+fn legal_percent_encoded_parts_use_raw_zip_names() {
     let p = inventory();
     let rename = |s: String| {
         s.replace("book.xml", "book%20name.xml")

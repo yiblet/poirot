@@ -19,12 +19,12 @@ pub enum XmlCodecError {
     /// XML attribute contains malformed character references.
     #[error("XML attribute normalization failed")]
     Normalize(#[from] quick_xml::encoding::EncodingError),
-    /// SpreadsheetML text is truncated.
-    #[error("truncated SpreadsheetML text")]
-    TruncatedText,
-    /// Cell text is truncated.
-    #[error("truncated text cell")]
-    TruncatedCell,
+    /// SpreadsheetML element has no closing tag.
+    #[error("truncated SpreadsheetML element")]
+    TruncatedSpreadsheetElement,
+    /// Numeric cell value cannot be decoded.
+    #[error("invalid SpreadsheetML number")]
+    Number(#[source] std::num::ParseFloatError),
     /// Integer-valued XML attribute cannot be decoded.
     #[error("invalid XML integer attribute")]
     Integer(#[from] std::num::ParseIntError),

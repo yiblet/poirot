@@ -7,11 +7,7 @@ use std::{
 };
 use zip::ZipArchive;
 
-/// Expanded ZIP parts indexed by normalized package entry name.
-#[cfg(test)]
-pub(super) type Package = BTreeMap<String, Vec<u8>>;
-
-/// Import ZIP catalog with bounded, on-demand expansion of original recovery XML.
+/// Import ZIP catalog with bounded, on-demand expansion of input parts.
 pub(crate) struct ImportPackage<'a> {
     zip: ZipArchive<Cursor<&'a [u8]>>,
     entries: BTreeMap<String, usize>,

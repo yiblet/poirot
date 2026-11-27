@@ -33,8 +33,8 @@
 //! [`files::XlsxSaveBuilder::to_buffer`] when you need bytes instead of a file. Saves
 //! produce XLSX; legacy XLS is supported as input only.
 //!
-//! Calamine streams XLSX input. Poirot decodes BIFF8 XLS input and writes fresh
-//! XLSX packages from modeled workbook records. Review import warnings for
+//! Poirot decodes XLSX and BIFF8 XLS input and writes fresh XLSX packages
+//! from modeled workbook records. Review import warnings for
 //! omitted content such as charts, drawings, macros and unsupported styles.
 //!
 //! Imported shared formulas become complete, independent [`Cell::formula`] strings.

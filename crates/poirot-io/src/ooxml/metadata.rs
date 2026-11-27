@@ -1,9 +1,12 @@
-//! Small source workbook and number-format metadata recovery.
-use super::xml::{attr, events, text, xml};
-use crate::IoError;
+//! SpreadsheetML workbook metadata and builtin number formats.
+use super::xml::{attr, children, ns_text, spreadsheet_reader, xml};
 use crate::data::{SheetSink, SheetSource, WorkbookSink};
-use crate::{ImportDiagnostic, ImportDiagnosticKind, NamedRange};
-use quick_xml::events::Event;
+use crate::{
+    DateSystem, ImportDiagnostic, ImportDiagnosticKind, IoError, NamedRange, SheetVisibility,
+    WorkbookReadError,
+};
+use quick_xml::{NsReader, events::BytesStart};
+/// Map a supported builtin number-format ID to its format spelling.
 pub(super) fn builtin(id: u32) -> Option<&'static str> {
     Some(match id {
         0 => "General",
@@ -37,102 +40,131 @@ pub(super) fn builtin(id: u32) -> Option<&'static str> {
         _ => return None,
     })
 }
-/// Restore workbook names and sheet visibility without reading worksheet cells.
+/// Import the workbook date system, defined names and worksheet visibility.
 pub(crate) fn apply_workbook_metadata(
     bytes: &[u8],
     plan: &crate::opc::OpcReadPlan,
     workbook: &mut impl WorkbookSink<Sheet: SheetSink>,
     warnings: &mut Vec<ImportDiagnostic>,
 ) -> Result<(), IoError> {
-    // Read workbook sheet states independently of the cell backend.
-    let mut states = events(bytes);
-    loop {
-        match states.read_event().map_err(xml)? {
-            Event::Start(e) | Event::Empty(e) if e.local_name().as_ref() == "sheet" => {
-                let Some(name) = attr(&e, "name")? else {
-                    continue;
-                };
-                let visibility = match attr(&e, "state")?.as_deref() {
-                    None | Some("visible") => crate::SheetVisibility::Visible,
-                    Some("hidden") => crate::SheetVisibility::Hidden,
-                    Some("veryHidden") => crate::SheetVisibility::VeryHidden,
-                    Some(_) => {
-                        return Err(IoError::Read(
-                            crate::WorkbookReadError::InvalidWorksheetVisibility,
-                        ));
+    let mut reader = spreadsheet_reader(bytes, "workbook")?;
+    let mut date_system = DateSystem::Excel1900;
+    children(&mut reader, |reader, entry| {
+        match entry.local_name().as_ref() {
+            "workbookPr" => {
+                let setting = attr(&entry, "date1904")?;
+                date_system = match setting.as_deref().map(str::trim) {
+                    None | Some("0" | "false") => DateSystem::Excel1900,
+                    Some("1" | "true") => DateSystem::Excel1904,
+                    Some(input) => {
+                        return Err(IoError::Read(WorkbookReadError::InvalidDateSystem {
+                            input: input.into(),
+                        }));
                     }
                 };
-                if let Some(sheet) = workbook.sheet_by_name_mut(&name) {
-                    let mut p = sheet.presentation();
-                    p.visibility = visibility;
-                    sheet.set_presentation(p);
-                }
+                reader.read_to_end(entry.name()).map_err(xml)?;
             }
-            Event::Eof => break,
-            _ => {}
-        }
-    }
-    let mut reader = events(bytes);
-    loop {
-        match reader.read_event().map_err(xml)? {
-            Event::Start(e) if e.local_name().as_ref() == "definedName" => {
-                let name = attr(&e, "name")?.ok_or(IoError::Read(
-                    crate::WorkbookReadError::DefinedNameWithoutName,
-                ))?;
-                let scope = attr(&e, "localSheetId")?
-                    .map(|n| n.parse::<usize>().map_err(xml))
-                    .transpose()?;
-                let formula = text(&mut reader, e.name())?;
-                if matches!(
-                    name.as_str(),
-                    "_xlnm.Print_Area" | "_xlnm.Print_Titles" | "_xlnm._FilterDatabase"
-                ) {
-                    continue;
+            "sheets" => children(reader, |reader, sheet| {
+                if sheet.local_name().as_ref() == "sheet" {
+                    apply_sheet_visibility(&sheet, workbook)?;
                 }
-                let scope = match scope {
-                    Some(source_index) => {
-                        let Some(identity) = plan.sheets.get(source_index) else {
-                            warnings.push(ImportDiagnostic {
-                                kind: ImportDiagnosticKind::RepresentationLoss,
-                                detail: format!(
-                                    "defined name {name}: invalid local sheet scope omitted"
-                                ),
-                            });
-                            continue;
-                        };
-                        if !identity.supported {
-                            warnings.push(ImportDiagnostic {
-                                kind: ImportDiagnosticKind::RepresentationLoss,
-                                detail: format!(
-                                    "defined name {name} scoped to omitted sheet {} is omitted",
-                                    identity.name
-                                ),
-                            });
-                            continue;
-                        }
-                        Some(
-                            workbook
-                                .sheets()
-                                .iter()
-                                .position(|sheet| sheet.name() == identity.name)
-                                .ok_or_else(|| {
-                                    IoError::Opc(crate::opc::OpcError::MissingSheet {
-                                        name: identity.name.clone(),
-                                    })
-                                })?,
-                        )
-                    }
-                    None => None,
-                };
-                workbook.named_ranges_mut().push(NamedRange {
-                    name,
-                    formula: formula.trim_start_matches('=').into(),
-                    sheet_scope: scope,
-                });
+                reader.read_to_end(sheet.name()).map_err(xml)?;
+                Ok(())
+            })?,
+            "definedNames" => children(reader, |reader, name| {
+                if name.local_name().as_ref() == "definedName" {
+                    read_defined_name(reader, &name, plan, workbook, warnings)?;
+                } else {
+                    reader.read_to_end(name.name()).map_err(xml)?;
+                }
+                Ok(())
+            })?,
+            _ => {
+                reader.read_to_end(entry.name()).map_err(xml)?;
             }
-            Event::Eof => break,
-            _ => {}
         }
+        Ok(())
+    })?;
+    workbook.set_date_system(date_system);
+    Ok(())
+}
+
+fn apply_sheet_visibility(
+    entry: &BytesStart<'_>,
+    workbook: &mut impl WorkbookSink<Sheet: SheetSink>,
+) -> Result<(), IoError> {
+    let Some(name) = attr(entry, "name")? else {
+        return Ok(());
+    };
+    let visibility = match attr(entry, "state")?.as_deref() {
+        None | Some("visible") => SheetVisibility::Visible,
+        Some("hidden") => SheetVisibility::Hidden,
+        Some("veryHidden") => SheetVisibility::VeryHidden,
+        Some(_) => return Err(IoError::Read(WorkbookReadError::InvalidWorksheetVisibility)),
+    };
+    if let Some(sheet) = workbook.sheet_by_name_mut(&name) {
+        let mut presentation = sheet.presentation();
+        presentation.visibility = visibility;
+        sheet.set_presentation(presentation);
     }
+    Ok(())
+}
+
+fn read_defined_name(
+    reader: &mut NsReader<&[u8]>,
+    entry: &BytesStart<'_>,
+    plan: &crate::opc::OpcReadPlan,
+    workbook: &mut impl WorkbookSink<Sheet: SheetSink>,
+    warnings: &mut Vec<ImportDiagnostic>,
+) -> Result<(), IoError> {
+    let name =
+        attr(entry, "name")?.ok_or(IoError::Read(WorkbookReadError::DefinedNameWithoutName))?;
+    let scope = attr(entry, "localSheetId")?
+        .map(|n| n.parse::<usize>().map_err(xml))
+        .transpose()?;
+    let formula = ns_text(reader, entry.name())?;
+    if matches!(
+        name.as_str(),
+        "_xlnm.Print_Area" | "_xlnm.Print_Titles" | "_xlnm._FilterDatabase"
+    ) {
+        return Ok(());
+    }
+    let scope = if let Some(source_index) = scope {
+        let Some(identity) = plan.sheets.get(source_index) else {
+            warnings.push(ImportDiagnostic {
+                kind: ImportDiagnosticKind::RepresentationLoss,
+                detail: format!("defined name {name}: invalid local sheet scope omitted"),
+            });
+            return Ok(());
+        };
+        if !identity.supported {
+            warnings.push(ImportDiagnostic {
+                kind: ImportDiagnosticKind::RepresentationLoss,
+                detail: format!(
+                    "defined name {name} scoped to omitted sheet {} is omitted",
+                    identity.name
+                ),
+            });
+            return Ok(());
+        }
+        Some(
+            workbook
+                .sheets()
+                .iter()
+                .position(|sheet| sheet.name() == identity.name)
+                .ok_or_else(|| {
+                    IoError::Opc(crate::opc::OpcError::MissingSheet {
+                        name: identity.name.clone(),
+                    })
+                })?,
+        )
+    } else {
+        None
+    };
+    workbook.named_ranges_mut().push(NamedRange {
+        name,
+        formula: formula.trim_start_matches('=').into(),
+        sheet_scope: scope,
+    });
     Ok(())
 }

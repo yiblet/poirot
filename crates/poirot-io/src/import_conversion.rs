@@ -1,9 +1,8 @@
-//! Bounded file ingress and ordered XLSX/BIFF backend import execution.
+//! Bounded file ingress and XLSX or BIFF8 decoding.
+use crate::DateSystem;
 use crate::data::{SheetSink, SheetSource, WorkbookSink};
 use crate::decoded_cells::{fidelity_warnings, identifier_warnings};
 use crate::xls::XlsWorkbook;
-use crate::xlsx_decode_error::XlsxDecodeError;
-use crate::{Cell, CellAddress, DateSystem};
 use crate::{FileFormat, FileMetadata, ImportDiagnostic, ImportDiagnosticKind};
 use crate::{IoError, PreflightError, ReadOptions, ooxml};
 use std::{fs, path::Path};
@@ -101,19 +100,10 @@ fn read_xlsx<W: WorkbookSink<Sheet: SheetSink>>(
         .map(|p| package.read(p))
         .transpose()?;
     let styles = ooxml::read_styles(styles.as_deref(), theme, &mut warnings)?;
-    let adapted = if ooxml::needs_backend_adapter(&plan) {
-        Some(ooxml::backend_package(&mut package, &plan)?)
-    } else {
-        None
-    };
-    let mut workbook = match decode_xlsx::<W>(adapted.as_deref().unwrap_or(bytes), &plan) {
-        Err(XlsxDecodeError::NeedsAdapter) if adapted.is_none() => {
-            let adapted = ooxml::backend_package(&mut package, &plan)?;
-            decode_xlsx::<W>(&adapted, &plan).map_err(XlsxDecodeError::into_io)?
-        }
-        result => result.map_err(XlsxDecodeError::into_io)?,
-    };
-    drop(adapted);
+    let mut workbook = W::default();
+    for identity in plan.sheets.iter().filter(|sheet| sheet.supported) {
+        workbook.import_sheet(&identity.name)?;
+    }
     workbook.set_style_context(styles.context);
     ooxml::apply_workbook_metadata(
         &package.read(&plan.workbook_part)?,
@@ -129,7 +119,7 @@ fn read_xlsx<W: WorkbookSink<Sheet: SheetSink>>(
             .transpose()?;
         ooxml::shared_strings(bytes.as_deref())?
     };
-    for identity in plan.sheets.iter().filter(|s| s.supported) {
+    for (index, identity) in plan.sheets.iter().filter(|s| s.supported).enumerate() {
         let bytes = package.read(&identity.part)?;
         let tables = ooxml::read_sheet_tables(
             &mut package,
@@ -155,15 +145,14 @@ fn read_xlsx<W: WorkbookSink<Sheet: SheetSink>>(
             )?;
         }
         let sheet = workbook
-            .sheet_by_name_mut(&identity.name)
-            .ok_or(IoError::Read(
-                crate::WorkbookReadError::MissingTextWorksheet,
-            ))?;
+            .sheet_mut(index)
+            .ok_or(IoError::Read(crate::WorkbookReadError::MissingWorksheet))?;
         for table in tables {
             sheet.import_table(table)?;
         }
-        if ooxml::apply_sheet_text(&bytes, &shared, sheet, &styles.cells, &mut warnings)? {
-            ooxml::apply_sheet_spills(&bytes, &identity.name, &mut workbook)?;
+        let arrays = ooxml::decode_worksheet(&bytes, &shared, sheet, &styles.cells, &mut warnings)?;
+        if !arrays.is_empty() {
+            ooxml::apply_sheet_spills(index, arrays, &mut workbook)?;
         }
     }
     identifier_warnings(&workbook, &mut warnings);
@@ -171,88 +160,6 @@ fn read_xlsx<W: WorkbookSink<Sheet: SheetSink>>(
         format: FileFormat::Xlsx,
         import_warnings: warnings,
     });
-    Ok(workbook)
-}
-
-/// Stream decoded cells directly into Poirot without allocating a second workbook.
-fn decode_xlsx<W: WorkbookSink<Sheet: SheetSink>>(
-    bytes: &[u8],
-    plan: &crate::opc::OpcReadPlan,
-) -> Result<W, XlsxDecodeError> {
-    use calamine::{Reader, Xlsx, XlsxFormulaMetadata};
-    let backend_error = |error: calamine::XlsxError| match &error {
-        calamine::XlsxError::CellError(value) if matches!(value.as_str(), "#SPILL!" | "#CALC!") => {
-            XlsxDecodeError::NeedsAdapter
-        }
-        calamine::XlsxError::UnexpectedNode("v, f, or is") => XlsxDecodeError::NeedsAdapter,
-        // Calamine owns this classification; retain every unmatched dependency cause.
-        _ => XlsxDecodeError::Input(IoError::Xlsx(error)),
-    };
-    let mut reader = Xlsx::new(std::io::Cursor::new(bytes)).map_err(backend_error)?;
-    let mut workbook = W::default();
-    workbook.set_date_system(if reader.has_1904_epoch() {
-        DateSystem::Excel1904
-    } else {
-        DateSystem::Excel1900
-    });
-    if reader
-        .sheet_names()
-        .iter()
-        .map(String::as_str)
-        .ne(plan.sheets.iter().map(|s| s.name.as_str()))
-    {
-        return Err(IoError::Read(
-            crate::WorkbookReadError::BackendWorksheetInventoryDiffersFromCheckedOpcPlan,
-        )
-        .into());
-    }
-    for identity in plan.sheets.iter().filter(|s| s.supported) {
-        let sheet = workbook.import_sheet(&identity.name)?;
-        let mut cells = reader
-            .worksheet_cells_reader(&identity.name)
-            .map_err(backend_error)?;
-        let mut masters = std::collections::BTreeMap::new();
-        let mut followers = Vec::new();
-        // The metadata API avoids Calamine's dense si-indexed expansion table;
-        // its convenience formula API also offsets from range.start instead of
-        // the actual master coordinate. Resolve sparse followers below instead.
-        while let Some(record) = cells
-            .next_cell_with_formula_metadata()
-            .map_err(backend_error)?
-        {
-            let address = CellAddress::new(record.pos.0, record.pos.1)?;
-            let mut cell = Cell::new(crate::decoded_cells::xlsx_value(record.value.into())?);
-            cell.formula = match record.formula {
-                Some(XlsxFormulaMetadata::Normal { formula }) => Some(formula),
-                Some(XlsxFormulaMetadata::Shared {
-                    shared_index,
-                    formula,
-                    ..
-                }) => {
-                    masters.insert(shared_index, (record.pos, formula.clone()));
-                    Some(formula)
-                }
-                Some(XlsxFormulaMetadata::SharedDerived { shared_index }) => {
-                    followers.push((address, shared_index));
-                    None
-                }
-                _ => None,
-            };
-            sheet.set(address, cell)?;
-        }
-        for (address, index) in followers {
-            let (origin, source) = masters.get(&index).ok_or(IoError::Read(
-                crate::WorkbookReadError::SharedFormulaHasNoMaster,
-            ))?;
-            let formula =
-                calamine::expand_shared_formula(source, *origin, (address.row, address.col))
-                    .map_err(backend_error)?;
-            let cell = sheet.get_mut(address).ok_or(IoError::Read(
-                crate::WorkbookReadError::MissingSharedFollower,
-            ))?;
-            cell.formula = Some(formula);
-        }
-    }
     Ok(workbook)
 }
 

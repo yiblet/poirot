@@ -1,7 +1,5 @@
-//! Pure decoded-value conversion and import fidelity diagnostics.
-use crate::IoError;
+//! Diagnostic records for import fidelity.
 use crate::data::{SheetSource, WorkbookSource};
-use crate::{CellError, CellValue};
 use crate::{ImportDiagnostic, ImportDiagnosticKind};
 
 /// Report identifier spellings outside supported comparison fidelity.
@@ -44,27 +42,4 @@ pub(super) fn fidelity_warnings(format: crate::FileFormat) -> Vec<ImportDiagnost
         kind: ImportDiagnosticKind::OmittedFeatures,
         detail: detail.into(),
     }]
-}
-
-/// Project a backend cell into canonical values with explicit fidelity handling.
-pub(super) fn xlsx_value(data: calamine::Data) -> Result<CellValue, IoError> {
-    use calamine::Data;
-    Ok(match data {
-        Data::Empty => CellValue::Blank,
-        Data::Int(n) => CellValue::Number(n as f64),
-        Data::Float(n) => CellValue::Number(n),
-        Data::String(s) => CellValue::Text(s),
-        Data::Bool(b) => CellValue::Boolean(b),
-        Data::DateTime(d) => CellValue::Number(d.as_f64()),
-        Data::Error(e) => CellValue::Error(
-            e.to_string()
-                .parse::<CellError>()
-                .map_err(crate::ModelError::from)?,
-        ),
-        Data::DateTimeIso(s) | Data::DurationIso(s) => {
-            return Err(IoError::Unsupported(
-                crate::WorkbookFeatureError::IsoDateOrDuration { input: s },
-            ));
-        }
-    })
 }

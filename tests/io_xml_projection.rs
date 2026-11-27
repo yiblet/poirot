@@ -1,4 +1,4 @@
-//! Original synthetic regressions for the canonical XML projection around backend cells.
+//! Original SpreadsheetML fixtures for typed worksheet record import.
 use poirot::model::{CellValue, Workbook};
 use poirot_io::{read_workbook_bytes, write_xlsx_to_buffer};
 use std::io::{Cursor, Read, Write};
@@ -29,7 +29,7 @@ fn package_with_sheet(sheet: &str) -> Vec<u8> {
 }
 
 #[test]
-fn original_xml_restores_blank_cache_and_normalized_formula_without_backend_artifacts() {
+fn worksheet_xml_preserves_blank_cache_and_normalized_formula() {
     // XML 1.0 §2.11 normalizes CRLF and CR to LF. SpreadsheetML CT_Cell
     // keeps absent v distinct from a present empty string value.
     let bytes = package_with_sheet(
@@ -100,4 +100,40 @@ fn ordinary_formula_uses_model_source_normalization() {
             .as_deref(),
         Some("1+2")
     );
+}
+
+#[test]
+fn worksheet_decode_skips_extension_content_instead_of_treating_it_as_cells() {
+    let bytes = package_with_sheet(
+        r#"<x:worksheet xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:ext="urn:fixture">
+            <x:sheetData><x:row>
+                <ext:c r="B1"><x:v>99</x:v></ext:c>
+                <x:c><x:f>2+3</x:f><x:v>5</x:v><x:extLst><x:c r="C1"><x:v>99</x:v></x:c></x:extLst></x:c>
+                <x:c t="e"><x:v>#CALC!</x:v></x:c>
+            </x:row></x:sheetData>
+            <x:extLst><x:row r="99"><x:c r="A99"><x:v>99</x:v></x:c></x:row></x:extLst>
+        </x:worksheet>"#,
+    );
+    let book = read_workbook_bytes::<Workbook>(&bytes).unwrap();
+    let sheet = book.sheet(0).unwrap();
+    let formula = sheet.get("A1").unwrap().unwrap();
+    assert_eq!(formula.value, CellValue::Number(5.0));
+    assert_eq!(formula.formula.as_deref(), Some("2+3"));
+    assert_eq!(
+        sheet.get("B1").unwrap().unwrap().value,
+        CellValue::Error(poirot::model::CellError::Calc),
+    );
+    assert_eq!(sheet.cells().len(), 2);
+    assert_eq!(sheet.row_indices().collect::<Vec<_>>(), [0]);
+}
+
+#[test]
+fn malformed_numeric_cache_returns_a_typed_xml_error() {
+    let bytes = package_with_sheet(
+        r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row><c t="n"><v>bad</v></c></row></sheetData></worksheet>"#,
+    );
+    assert!(matches!(
+        read_workbook_bytes::<Workbook>(&bytes),
+        Err(poirot_io::IoError::Xml(poirot_io::XmlCodecError::Number(_)))
+    ));
 }

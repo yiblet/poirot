@@ -35,7 +35,6 @@ sha2 = "0.11.2"
 cfb = "0.16.0"
 quick-xml = "0.42.0"
 zip = { version = "9.8.2", default-features = false, features = ["deflate"] }
-calamine = "=0.38.0"
 rayon = "1.12.0"
 roxmltree = "0.21.2"
 clap = { version = "4.6.10", features = ["derive"] }
@@ -75,7 +74,6 @@ poirot-functions = { version = "0.2.0", path = "crates/poirot-functions" }
 
 [dev-dependencies]
 cfb.workspace = true
-calamine.workspace = true
 quick-xml.workspace = true
 zip = { workspace = true }
 allocation-counter = { workspace = true }

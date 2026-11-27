@@ -62,7 +62,6 @@ expanded entries and 10,000 entries, with no source-payload quota. Options are
 configuration, not consumed counters. Serialization completes before opening an
 output file; a filesystem error can still leave a partial file.
 
-Calamine (MIT) streams XLSX cells, with XML recovery for calculation-visible
-text, caches and spill ranges. Poirot decodes BIFF8 XLS and writes XLSX
-packages directly. See the package's `LICENSES` directory for upstream notices
+Poirot decodes XLSX worksheet records directly from their package parts and
+reads BIFF8 XLS. See the package's `LICENSES` directory for upstream notices
 and provenance.

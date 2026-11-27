@@ -1,10 +1,9 @@
 //! Shared XML primitives for reading and writing OOXML parts.
-#[cfg(test)]
-use super::package::Package;
 use crate::IoError;
 use quick_xml::{
-    Reader, Writer,
+    NsReader, Writer,
     events::{BytesEnd, BytesStart, BytesText, Event},
+    name::{QName, ResolveResult},
 };
 use std::io::Write;
 
@@ -26,30 +25,59 @@ pub(super) fn attr(e: &BytesStart<'_>, name: &str) -> Result<Option<String>, IoE
     }
     Ok(None)
 }
-/// Construct a streaming reader that always expands empty elements into Start/End pairs.
-/// Consumers handle both `<row/>` and `<row></row>` through their Start/End arms.
-pub(super) fn events(bytes: &[u8]) -> Reader<&[u8]> {
-    let mut r = Reader::from_reader(bytes);
-    r.config_mut().expand_empty_elements = true;
-    r
+/// Open a part positioned just after its SpreadsheetML root.
+pub(super) fn spreadsheet_reader<'a>(
+    bytes: &'a [u8],
+    root: &str,
+) -> Result<NsReader<&'a [u8]>, IoError> {
+    let mut reader = NsReader::from_reader(bytes);
+    reader.config_mut().expand_empty_elements = true;
+    loop {
+        match reader.read_resolved_event().map_err(xml)? {
+            (ResolveResult::Bound(ns), Event::Start(event))
+                if ns.as_ref() == MAIN_NS && event.local_name().as_ref() == root =>
+            {
+                return Ok(reader);
+            }
+            (_, Event::Start(_) | Event::Eof) => {
+                return Err(IoError::Read(
+                    crate::WorkbookReadError::InvalidSpreadsheetRoot,
+                ));
+            }
+            _ => {}
+        }
+    }
 }
-/// Borrow a required package part or report its absence.
-#[cfg(test)]
-pub(super) fn part<'a>(p: &'a Package, name: &str) -> Result<&'a [u8], IoError> {
-    p.get(name)
-        .map(Vec::as_slice)
-        .ok_or_else(|| IoError::Opc(crate::opc::OpcError::MissingPart { path: name.into() }))
+
+/// Read the current element's immediate SpreadsheetML children in order.
+/// The visitor consumes each selected child's content and closing tag.
+pub(super) fn children<'a>(
+    reader: &mut NsReader<&'a [u8]>,
+    mut visit: impl FnMut(&mut NsReader<&'a [u8]>, BytesStart<'a>) -> Result<(), IoError>,
+) -> Result<(), IoError> {
+    loop {
+        match reader.read_resolved_event().map_err(xml)? {
+            (ResolveResult::Bound(ns), Event::Start(event)) if ns.as_ref() == MAIN_NS => {
+                visit(reader, event)?;
+            }
+            (_, Event::Start(event)) => {
+                reader.read_to_end(event.name()).map_err(xml)?;
+            }
+            (_, Event::End(_)) => return Ok(()),
+            (_, Event::Eof) => return Err(xml(crate::XmlCodecError::TruncatedSpreadsheetElement)),
+            _ => {}
+        }
+    }
 }
-/// Read element text and decode XML entities.
-pub(super) fn text(
-    reader: &mut Reader<&[u8]>,
-    name: quick_xml::name::QName<'_>,
-) -> Result<String, IoError> {
+
+/// Read namespaced element text and decode XML entities.
+pub(super) fn ns_text(reader: &mut NsReader<&[u8]>, name: QName<'_>) -> Result<String, IoError> {
     let raw = reader.read_text(name).map_err(xml)?;
     Ok(quick_xml::escape::unescape(&raw.xml10_content())
         .map_err(xml)?
         .into_owned())
 }
+
 /// Write one XML event using the shared I/O diagnostic conversion.
 pub(super) fn write_event<W: Write>(
     writer: &mut Writer<W>,

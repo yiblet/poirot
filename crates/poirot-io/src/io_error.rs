@@ -21,9 +21,6 @@ pub enum IoError {
     /// Checked source structure cannot be decoded.
     #[error("workbook import failed")]
     Read(#[source] WorkbookReadError),
-    /// Dependency failed to decode an XLSX workbook.
-    #[error("XLSX backend import failed")]
-    Xlsx(#[source] calamine::XlsxError),
     /// Source values cannot be represented in the model.
     #[error("workbook model rejected input")]
     Model(#[from] ModelError),

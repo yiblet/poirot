@@ -126,7 +126,7 @@ fn independent_xml_and_reload_preserve_first_hidden_very_hidden_and_rgb() {
 }
 
 #[test]
-fn prefixed_presentation_and_cell_styles_use_backend_metadata() {
+fn prefixed_presentation_and_cell_styles_use_workbook_metadata() {
     // CT_Worksheet orders sheetPr before sheetData (ECMA-376 Part 1 §18.3.1.99).
     let mut book = Workbook::new();
     for color in [Some([18, 52, 86]), None] {
