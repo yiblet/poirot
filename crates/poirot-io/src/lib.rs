@@ -4,18 +4,39 @@
 //! workbook, calculation and scenarios. This crate supplies file records and codecs;
 //! it does not calculate formulas.
 //!
-//! Implement `data::WorkbookSink` and its `data::SheetSink` for streaming import.
-//! `WorkbookSink` also supplies the `data::WorkbookSource` interface used for borrowed
-//! export. Poirot's sparse workbook implements these contracts.
+//! Implement `data::WorkbookSink` to receive owned records from a file into your
+//! storage or processing pipeline. The decoder resolves shared formulas and saved
+//! array ownership with worksheet-local scratch storage. Supply your sink to
+//! `read_workbook_into` or `read_workbook_bytes_into`.
+//!
+//! Implement `data::WorkbookSource` and its `data::SheetSource` for export. Iterate
+//! saved rows and cells in coordinate order, using `data::CellRef` to borrow text,
+//! formula source and presentation from your own layout. The encoder can visit
+//! the source more than once. Poirot's sparse workbook implements both contracts
+//! and accepts import records into an empty workbook.
 //!
 //! ```rust
-//! use poirot_io::{IoError, read_workbook_bytes, write_xlsx_to_buffer};
-//! use poirot_io::data::{SheetSink, WorkbookSink};
+//! use poirot_io::{ReadIntoError, ReadOptions, read_workbook_bytes_into};
+//! use poirot_io::data::{WorkbookRecord, WorkbookSink};
+//! use std::convert::Infallible;
 //!
-//! // The caller supplies storage; import writes directly into that storage type.
-//! fn roundtrip<W: WorkbookSink<Sheet: SheetSink>>(book: &W) -> Result<W, IoError> {
-//!     let bytes = write_xlsx_to_buffer(book)?;
-//!     read_workbook_bytes(&bytes)
+//! struct CountCells(usize);
+//!
+//! impl WorkbookSink for CountCells {
+//!     type Error = Infallible;
+//!
+//!     fn record(&mut self, record: WorkbookRecord) -> Result<(), Self::Error> {
+//!         if matches!(record, WorkbookRecord::Cell { .. } | WorkbookRecord::ArrayCell { .. }) {
+//!             self.0 += 1;
+//!         }
+//!         Ok(())
+//!     }
+//! }
+//!
+//! fn count(bytes: &[u8]) -> Result<usize, ReadIntoError<Infallible>> {
+//!     let mut count = CountCells(0);
+//!     read_workbook_bytes_into(bytes, ReadOptions::default(), &mut count)?;
+//!     Ok(count.0)
 //! }
 //! ```
 //!
@@ -88,10 +109,12 @@ pub mod opc;
 
 mod contract;
 mod decoded_cells;
+mod decoded_sheet;
 mod export_execution;
 mod export_plan;
 mod import_conversion;
 mod numeric_representation;
+mod read_into_error;
 mod xls;
 
 // XLS admission limits and structural/resource diagnostics.
@@ -108,8 +131,8 @@ pub use export_plan::{
 };
 // Signature-aware file and byte import with retained fidelity diagnostics.
 pub use import_conversion::{
-    read_workbook, read_workbook_bytes, read_workbook_bytes_with_options,
-    read_workbook_with_options,
+    read_workbook, read_workbook_bytes, read_workbook_bytes_into, read_workbook_bytes_with_options,
+    read_workbook_into, read_workbook_with_options,
 };
 
 /// Checked worksheet addresses and Excel dimensions.
@@ -186,6 +209,7 @@ pub use io_quota_error::IoQuotaError;
 pub use io_resource::IoResource;
 pub use model_error::ModelError;
 pub use numeric_fidelity_error::NumericFidelityError;
+pub use read_into_error::ReadIntoError;
 pub use style_decode_error::StyleDecodeError;
 pub use workbook_feature_error::WorkbookFeatureError;
 pub use workbook_read_error::WorkbookReadError;

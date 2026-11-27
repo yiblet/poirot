@@ -1,7 +1,7 @@
 //! Verified serialization of manually supplied shared-formula provenance.
 use crate::IoError;
-use crate::data::SheetSource;
-use crate::{Cell, CellAddress, SharedFormulaId};
+use crate::data::{CellRef, SheetSource};
+use crate::{CellAddress, SharedFormulaId};
 use poirot_parsing::formula::{FormulaLocation, TranslationPlan, TranslationPolicy};
 use std::collections::BTreeMap;
 
@@ -32,13 +32,13 @@ impl SharedExport {
     pub(super) fn new(sheet: &impl SheetSource) -> Result<Self, IoError> {
         let spills = super::spill::bounds(sheet)?;
         let mut groups =
-            BTreeMap::<(SharedFormulaId, CellAddress), Vec<(CellAddress, &Cell)>>::new();
+            BTreeMap::<(SharedFormulaId, CellAddress), Vec<(CellAddress, CellRef<'_>)>>::new();
         for (address, cell) in sheet.cells() {
             if let Some(shared) = cell.shared_formula {
                 groups
                     .entry((shared.group, shared.origin))
                     .or_default()
-                    .push((*address, cell));
+                    .push((address, cell));
             }
         }
         let mut result = Self::default();
@@ -50,14 +50,14 @@ impl SharedExport {
             let Some(&(master, master_cell)) = members.first() else {
                 continue;
             };
-            let Some(source) = master_cell.formula.as_deref() else {
+            let Some(source) = master_cell.formula else {
                 continue;
             };
             if members.len() < 2
                 || origin.validate().is_err()
                 || members.iter().any(|(address, cell)| {
                     sheet.spill_owner(*address).is_some()
-                        || cell.formula.as_deref().is_none_or(|formula| {
+                        || cell.formula.is_none_or(|formula| {
                             !TranslationPlan::new(
                                 source,
                                 location(master),

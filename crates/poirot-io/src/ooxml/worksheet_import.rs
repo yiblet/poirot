@@ -3,31 +3,34 @@ use super::shared_import::SharedImport;
 use super::text::{decode, rich};
 use super::xml::{attr, children, ns_text, spreadsheet_reader, xml};
 use crate::cell::normalize_formula;
-use crate::data::SheetSink;
+use crate::decoded_sheet::DecodedSheet;
 use crate::{
     Cell, CellAddress, CellError, CellStyle, CellValue, ExcelText, ImportDiagnostic,
-    ImportDiagnosticKind, IoError, ModelError, RowVisibility, WorkbookFeatureError,
-    WorkbookReadError, XmlCodecError,
+    ImportDiagnosticKind, IoError, ModelError, WorkbookFeatureError, WorkbookReadError,
+    XmlCodecError,
 };
 use quick_xml::{NsReader, events::BytesStart};
 
-/// Read a worksheet's stored rows and cells, returning the array rectangles deferred
-/// until all shared formulas and cached child cells are available.
+/// Decode worksheet-local records and resolve shared formulas before delivery.
 pub(crate) fn decode_worksheet(
     bytes: &[u8],
     shared: &[ExcelText],
-    sheet: &mut impl SheetSink,
+    mut presentation: crate::SheetPresentation,
     styles: &[CellStyle],
     warnings: &mut Vec<ImportDiagnostic>,
-) -> Result<Vec<(CellAddress, CellAddress)>, IoError> {
+) -> Result<DecodedSheet, IoError> {
     let mut reader = spreadsheet_reader(bytes, "worksheet")?;
     let mut formulas = SharedImport::default();
-    let mut arrays = Vec::new();
+    let mut sheet = DecodedSheet::default();
     let mut range_styles = false;
     let mut next_row = 0;
     children(&mut reader, |reader, e| {
         match e.local_name().as_ref() {
-            "sheetPr" => read_tab_color(reader, sheet)?,
+            "sheetPr" => {
+                if let Some(color) = read_tab_color(reader)? {
+                    presentation.tab_color = Some(color);
+                }
+            }
             "cols" => children(reader, |reader, column| {
                 if column.local_name().as_ref() == "col" {
                     range_styles |= attr(&column, "style")?.is_some();
@@ -41,17 +44,11 @@ pub(crate) fn decode_worksheet(
                     return Ok(());
                 }
                 let row = row_address(&entry, next_row)?;
-                sheet.create_row(row.row)?;
                 range_styles |= attr(&entry, "s")?.is_some();
-                if matches!(attr(&entry, "hidden")?.as_deref(), Some("1" | "true")) {
-                    sheet.set_row_visibility(
-                        row.row,
-                        RowVisibility {
-                            manually_hidden: true,
-                            filtered_out: false,
-                        },
-                    )?;
-                }
+                let manually_hidden =
+                    matches!(attr(&entry, "hidden")?.as_deref(), Some("1" | "true"));
+                let visibility = sheet.rows.entry(row.row).or_default();
+                visibility.manually_hidden |= manually_hidden;
                 next_row = row.row.saturating_add(1);
                 let mut next_col = 0;
                 children(reader, |reader, entry| {
@@ -69,14 +66,14 @@ pub(crate) fn decode_worksheet(
                             Some("shared") => return formulas.read(address, entry, source),
                             Some("array") => {
                                 if let Some(range) = attr(entry, "ref")? {
-                                    arrays.push((address, array_end(address, &range)?));
+                                    sheet.arrays.push((address, array_end(address, &range)?));
                                 }
                             }
                             _ => {}
                         }
                         Ok(Some(normalize_formula(source)?))
                     })?;
-                    sheet.set(address, cell)?;
+                    sheet.cells.insert(address, cell);
                     Ok(())
                 })
             })?,
@@ -86,14 +83,16 @@ pub(crate) fn decode_worksheet(
         }
         Ok(())
     })?;
-    formulas.finish(sheet)?;
+    formulas.finish(&mut sheet.cells)?;
+    super::spill::validate_disjoint_ranges(&mut sheet.arrays)?;
+    sheet.presentation = presentation;
     if range_styles {
         warnings.push(ImportDiagnostic {
             kind: ImportDiagnosticKind::RepresentationLoss,
             detail: "XLSX row/column style inheritance is omitted".into(),
         });
     }
-    Ok(arrays)
+    Ok(sheet)
 }
 
 fn row_address(row: &BytesStart<'_>, next_row: u32) -> Result<CellAddress, IoError> {
@@ -108,7 +107,8 @@ fn row_address(row: &BytesStart<'_>, next_row: u32) -> Result<CellAddress, IoErr
     Ok(CellAddress::new(index, 0)?)
 }
 
-fn read_tab_color(reader: &mut NsReader<&[u8]>, sheet: &mut impl SheetSink) -> Result<(), IoError> {
+fn read_tab_color(reader: &mut NsReader<&[u8]>) -> Result<Option<[u8; 3]>, IoError> {
+    let mut tab_color = None;
     children(reader, |reader, entry| {
         if entry.local_name().as_ref() == "tabColor"
             && let Some(rgb) = attr(&entry, "rgb")?
@@ -116,13 +116,12 @@ fn read_tab_color(reader: &mut NsReader<&[u8]>, sheet: &mut impl SheetSink) -> R
                 .and_then(|v| u32::from_str_radix(&v, 16).ok())
                 .filter(|n| n >> 24 == 0xff)
         {
-            let mut presentation = sheet.presentation();
-            presentation.tab_color = Some([(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8]);
-            sheet.set_presentation(presentation);
+            tab_color = Some([(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8]);
         }
         reader.read_to_end(entry.name()).map_err(xml)?;
         Ok(())
-    })
+    })?;
+    Ok(tab_color)
 }
 
 fn array_end(anchor: CellAddress, range: &str) -> Result<CellAddress, IoError> {

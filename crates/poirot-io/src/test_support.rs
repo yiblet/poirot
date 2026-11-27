@@ -1,5 +1,9 @@
 //! Small in-memory file-record sink used only to test codecs independently of Poirot.
-use crate::{data::*, *};
+use crate::data::{CellRef, SheetSource, WorkbookRecord, WorkbookSink, WorkbookSource};
+use crate::{
+    Cell, CellAddress, CellValue, DateSystem, FileMetadata, ModelError, NamedRange, RowVisibility,
+    SheetPresentation, StyleContext,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Sparse worksheet fixture for file codecs, with explicit saved array ownership.
@@ -22,22 +26,17 @@ impl Worksheet {
             ..Self::default()
         })
     }
-    /// Store a literal fixture value.
-    pub fn set_value(
-        &mut self,
-        at: CellAddress,
-        value: impl Into<CellValue>,
-    ) -> Result<(), ModelError> {
-        self.set(at, Cell::new(value))
+    /// Get one stored cell for assertions.
+    pub fn get(&self, at: CellAddress) -> Option<&Cell> {
+        self.cells.get(&at)
     }
-    /// Store a fixture formula and saved value.
-    pub fn set_formula_with_cached_value(
-        &mut self,
-        at: CellAddress,
-        formula: impl Into<String>,
-        value: CellValue,
-    ) -> Result<(), ModelError> {
-        self.set(at, Cell::with_formula(formula, value)?)
+    /// Iterate stored worksheet rows in coordinate order.
+    pub fn row_indices(&self) -> impl ExactSizeIterator<Item = u32> {
+        self.rows.iter().copied()
+    }
+    /// Iterate stored cells for assertions.
+    pub fn cells(&self) -> impl ExactSizeIterator<Item = (&CellAddress, &Cell)> {
+        self.cells.iter()
     }
     /// Borrow authored content underneath saved array caches.
     pub fn source_cell(&self, at: CellAddress) -> Option<&Cell> {
@@ -63,17 +62,16 @@ impl SheetSource for Worksheet {
     fn name(&self) -> &str {
         &self.name
     }
-    fn cells(&self) -> impl DoubleEndedIterator<Item = (&CellAddress, &Cell)> + ExactSizeIterator {
-        self.cells.iter()
+    fn cells(&self) -> impl Iterator<Item = (CellAddress, CellRef<'_>)> {
+        self.cells.iter().map(|(at, cell)| (*at, cell.into()))
     }
-    fn get(&self, at: CellAddress) -> Option<&Cell> {
-        self.cells.get(&at)
+    fn get(&self, at: CellAddress) -> Option<CellRef<'_>> {
+        self.cells.get(&at).map(Into::into)
     }
-    fn row_indices(&self) -> impl DoubleEndedIterator<Item = u32> + ExactSizeIterator {
-        self.rows.iter().copied()
-    }
-    fn row_visibility(&self, at: u32) -> RowVisibility {
-        self.visibility.get(&at).copied().unwrap_or_default()
+    fn rows(&self) -> impl Iterator<Item = (u32, RowVisibility)> {
+        self.rows
+            .iter()
+            .map(|&at| (at, self.visibility.get(&at).copied().unwrap_or_default()))
     }
     fn presentation(&self) -> SheetPresentation {
         self.presentation
@@ -94,16 +92,14 @@ impl SheetSource for Worksheet {
         &self,
         first: CellAddress,
         last: CellAddress,
-    ) -> impl Iterator<Item = (&CellAddress, &Cell)> {
+    ) -> impl Iterator<Item = (CellAddress, CellRef<'_>)> {
         self.cells
             .range(first..=last)
             .filter(move |(at, _)| at.col >= first.col && at.col <= last.col)
+            .map(|(at, cell)| (*at, cell.into()))
     }
 }
-impl SheetSink for Worksheet {
-    fn get_mut(&mut self, at: CellAddress) -> Option<&mut Cell> {
-        self.cells.get_mut(&at)
-    }
+impl Worksheet {
     fn set(&mut self, at: CellAddress, cell: Cell) -> Result<(), ModelError> {
         at.validate()?;
         cell.validate_shared_formula()?;
@@ -122,17 +118,6 @@ impl SheetSink for Worksheet {
         self.create_row(row)?;
         self.visibility.insert(row, v);
         Ok(())
-    }
-    fn set_presentation(&mut self, v: SheetPresentation) {
-        self.presentation = v;
-    }
-    fn set_formula_with_cached_value(
-        &mut self,
-        at: CellAddress,
-        formula: String,
-        v: CellValue,
-    ) -> Result<(), ModelError> {
-        self.set_formula_with_cached_value(at, formula, v)
     }
     fn set_spill_extent(
         &mut self,
@@ -183,7 +168,18 @@ impl Workbook {
     }
     /// Append a named fixture sheet.
     pub fn add_sheet(&mut self, name: impl Into<String>) -> Result<&mut Worksheet, ModelError> {
-        self.import_sheet(&name.into())
+        self.sheets.push(Worksheet::new(name)?);
+        self.sheets
+            .last_mut()
+            .ok_or(ModelError::MissingFixtureSheet)
+    }
+    /// Borrow fixture sheets for assertions.
+    pub fn sheets(&self) -> &[Worksheet] {
+        &self.sheets
+    }
+    /// Mutably borrow one fixture sheet.
+    pub fn sheet_mut(&mut self, index: usize) -> Option<&mut Worksheet> {
+        self.sheets.get_mut(index)
     }
     /// Borrow a fixture sheet by persisted position.
     pub fn sheet(&self, index: usize) -> Option<&Worksheet> {
@@ -192,61 +188,75 @@ impl Workbook {
 }
 impl WorkbookSource for Workbook {
     type Sheet = Worksheet;
-    fn sheets(&self) -> &[Worksheet] {
-        &self.sheets
+    fn sheets(&self) -> impl ExactSizeIterator<Item = &Worksheet> {
+        self.sheets.iter()
     }
     fn date_system(&self) -> DateSystem {
         self.date_system
     }
-    fn named_ranges(&self) -> &[NamedRange] {
-        &self.named_ranges
+    fn named_ranges(&self) -> impl Iterator<Item = &NamedRange> {
+        self.named_ranges.iter()
     }
-    fn style_context(&self) -> &StyleContext {
-        &self.style_context
+    fn style_context(&self) -> Option<&StyleContext> {
+        Some(&self.style_context)
     }
 }
 impl WorkbookSink for Workbook {
-    fn import_sheet(&mut self, name: &str) -> Result<&mut Worksheet, ModelError> {
-        self.sheets.push(Worksheet::new(name)?);
+    type Error = ModelError;
+
+    fn record(&mut self, record: WorkbookRecord) -> Result<(), ModelError> {
+        match record {
+            WorkbookRecord::Workbook {
+                date_system,
+                styles,
+            } => {
+                self.date_system = date_system;
+                self.style_context = styles;
+            }
+            WorkbookRecord::DefinedName(name) => self.named_ranges.push(name),
+            WorkbookRecord::Sheet { name, presentation } => {
+                self.add_sheet(name)?.presentation = presentation
+            }
+            WorkbookRecord::Row { index, visibility } => {
+                self.current_sheet()?
+                    .set_row_visibility(index, visibility)?;
+            }
+            WorkbookRecord::Cell { address, cell } => self.current_sheet()?.set(address, cell)?,
+            WorkbookRecord::Array { anchor, last } => {
+                let sheet = self.current_sheet()?;
+                let formula = sheet
+                    .get(anchor)
+                    .and_then(|cell| cell.formula.clone())
+                    .ok_or(ModelError::InvalidSpillExtent { anchor, last })?;
+                sheet.set_spill_extent(anchor, last, &formula)?;
+            }
+            WorkbookRecord::ArrayCell {
+                address,
+                anchor,
+                cell,
+            } => {
+                let sheet = self.current_sheet()?;
+                if cell.style != crate::CellStyle::default() {
+                    sheet.set(
+                        address,
+                        Cell {
+                            style: cell.style,
+                            ..Cell::default()
+                        },
+                    )?;
+                }
+                sheet.set_spill_cached_value(address, anchor, "", cell.value)?;
+            }
+            WorkbookRecord::FileMetadata(metadata) => self.file_metadata = Some(metadata),
+        }
+        Ok(())
+    }
+}
+
+impl Workbook {
+    fn current_sheet(&mut self) -> Result<&mut Worksheet, ModelError> {
         self.sheets
             .last_mut()
             .ok_or(ModelError::MissingFixtureSheet)
-    }
-    fn sheet_mut(&mut self, index: usize) -> Option<&mut Worksheet> {
-        self.sheets.get_mut(index)
-    }
-    fn sheet_by_name_mut(&mut self, name: &str) -> Option<&mut Worksheet> {
-        self.sheets.iter_mut().find(|s| s.name() == name)
-    }
-    fn set_date_system(&mut self, v: DateSystem) {
-        self.date_system = v;
-    }
-    fn named_ranges_mut(&mut self) -> &mut Vec<NamedRange> {
-        &mut self.named_ranges
-    }
-    fn set_style_context(&mut self, v: StyleContext) {
-        self.style_context = v;
-    }
-    fn set_file_metadata(&mut self, v: FileMetadata) {
-        self.file_metadata = Some(v);
-    }
-    fn replace_cells(
-        &mut self,
-        cells: Vec<(usize, CellAddress, Option<Cell>)>,
-    ) -> Result<(), ModelError> {
-        for (sheet, at, value) in cells {
-            let sheet = self
-                .sheet_mut(sheet)
-                .ok_or(ModelError::MissingFixtureSheet)?;
-            match value {
-                Some(value) => {
-                    sheet.cells.insert(at, value);
-                }
-                None => {
-                    sheet.cells.remove(&at);
-                }
-            }
-        }
-        Ok(())
     }
 }

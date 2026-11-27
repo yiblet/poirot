@@ -349,7 +349,7 @@ pub(super) fn reconstruct(
 #[cfg(test)]
 mod tests {
     //! Original synthetic BIFF8 streams; record layouts follow [MS-XLS] section 2.4.
-    use crate::data::{SheetSource, WorkbookSource};
+
     use crate::test_support::Workbook;
     use crate::{CellAddress, CellError, CellValue, DateSystem, IoError, PreflightError};
     use std::io::{Cursor, Write};
@@ -508,7 +508,7 @@ mod tests {
         }
         // BLANK records carry formatting only; blanks are not stored.
         assert!(book.sheets()[0].get("C3".parse().unwrap()).is_none());
-        assert_eq!(book.date_system(), DateSystem::Excel1900);
+        assert_eq!(book.date_system, DateSystem::Excel1900);
     }
 
     #[test]
@@ -518,7 +518,7 @@ mod tests {
         cells.extend(formula(2, 0, typed(2, 0x07), &[0x1c, 0x07]));
         cells.extend(formula(3, 0, typed(3, 0), &[0x17, 0, 0]));
         let book = read(&workbook(&record(0x22, &[1, 0]), &cells, true));
-        assert_eq!(book.date_system(), DateSystem::Excel1904);
+        assert_eq!(book.date_system, DateSystem::Excel1904);
         for (reference, formula, value) in [
             ("A1", "2", CellValue::Number(2.5)),
             ("A2", "TRUE", CellValue::Boolean(true)),
@@ -695,7 +695,7 @@ mod tests {
         for declared in [true, false] {
             let book = read(&workbook(&[], &cells, declared));
             let sheet = &book.sheets()[0];
-            assert_eq!(sheet.name(), "Data");
+            assert_eq!(crate::data::SheetSource::name(sheet), "Data");
             assert_eq!(at(&book, "A1").value, CellValue::Number(1.));
             assert_eq!(at(&book, "A2").value, CellValue::Number(2.));
             assert!(sheet.get("F6".parse().unwrap()).is_none());

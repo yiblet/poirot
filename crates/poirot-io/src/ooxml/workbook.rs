@@ -33,8 +33,8 @@ pub(super) fn write_workbook(
     write_event(&mut writer, Event::End(BytesEnd::new("bookViews")))?;
 
     write_event(&mut writer, Event::Start(BytesStart::new("sheets")))?;
-    for (index, sheet) in workbook.sheets().iter().enumerate() {
-        // SAFETY: The index is strictly less than the length of the sheet slice.
+    for (index, sheet) in workbook.sheets().enumerate() {
+        // SAFETY: The index is strictly less than the length of the sheet iterator.
         let number = index + 1;
         let mut start = BytesStart::new("sheet");
         start.push_attribute(("name", sheet.name()));
@@ -51,9 +51,10 @@ pub(super) fn write_workbook(
     }
     write_event(&mut writer, Event::End(BytesEnd::new("sheets")))?;
 
-    if !workbook.named_ranges().is_empty() {
+    let mut names = workbook.named_ranges().peekable();
+    if names.peek().is_some() {
         write_event(&mut writer, Event::Start(BytesStart::new("definedNames")))?;
-        for name in workbook.named_ranges() {
+        for name in names {
             let mut start = BytesStart::new("definedName");
             start.push_attribute(("name", name.name.as_str()));
             let scope = name.sheet_scope.map(|i| i.to_string());

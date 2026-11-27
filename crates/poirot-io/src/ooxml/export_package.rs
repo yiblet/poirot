@@ -97,32 +97,33 @@ pub(crate) fn write_package(
     workbook: &impl WorkbookSource,
     options: WriteOptions,
 ) -> Result<Vec<u8>, IoError> {
-    let sheets = workbook.sheets();
-    let active = sheets
-        .iter()
+    let sheet_count = workbook.sheets().len();
+    let active = workbook
+        .sheets()
         .position(|s| s.presentation().visibility == SheetVisibility::Visible)
         .ok_or(IoError::Unsupported(
             WorkbookFeatureError::MissingVisibleWorksheet,
         ))?;
 
-    let theme = workbook.style_context().theme();
-    let metadata = sheets.iter().any(|sheet| {
+    let default_styles = crate::StyleContext::default();
+    let context = workbook.style_context().unwrap_or(&default_styles);
+    let theme = context.theme();
+    let metadata = workbook.sheets().any(|sheet| {
         sheet.spill_extents().next().is_some()
             || sheet
                 .cells()
-                .any(|(address, _)| sheet.spill_owner(*address).is_some())
+                .any(|(address, _)| sheet.spill_owner(address).is_some())
     });
     // Content types, two relationship parts, core properties, workbook, and styles.
     let parts = 6 + usize::from(theme.is_some()) + usize::from(metadata);
-    let count = sheets
-        .len()
+    let count = sheet_count
         .checked_add(parts)
         .ok_or(IoError::Limit(ExportLimitError::ExportPackageSizeOverflow))?;
     let mut package = ExportPackage::new(options, count)?;
 
     let mut names = BTreeSet::new();
-    let mut styles = StyleExport::new(workbook.style_context())?;
-    for sheet in sheets {
+    let mut styles = StyleExport::new(context)?;
+    for sheet in workbook.sheets() {
         validate_sheet_name(sheet.name())?;
         if !names.insert(sheet.name().to_lowercase()) {
             return Err(ModelError::DuplicateWorksheetName {
@@ -131,22 +132,22 @@ pub(crate) fn write_package(
             .into());
         }
         for (_, cell) in sheet.cells() {
-            styles.register(&cell.style)?;
+            if let Some(style) = cell.style {
+                styles.register(style)?;
+            }
         }
     }
 
     package.add_xml("[Content_Types].xml", |out| {
-        write_content_types(out, sheets.len(), theme.is_some(), metadata)
+        write_content_types(out, sheet_count, theme.is_some(), metadata)
     })?;
     package.add_xml("_rels/.rels", write_root_relationships)?;
     package.add_bytes(CORE_PATH, CORE_XML)?;
     package.add_xml(WORKBOOK_PATH, |out| write_workbook(out, workbook, active))?;
     package.add_xml("xl/_rels/workbook.xml.rels", |out| {
-        write_workbook_relationships(out, sheets.len(), theme.is_some(), metadata)
+        write_workbook_relationships(out, sheet_count, theme.is_some(), metadata)
     })?;
-    package.add_xml(STYLES_PATH, |out| {
-        styles.execute(out, workbook.style_context()).map(|_| ())
-    })?;
+    package.add_xml(STYLES_PATH, |out| styles.execute(out, context).map(|_| ()))?;
     if let Some(theme) = theme {
         validate_theme(theme)?;
         package.add_bytes(THEME_PATH, theme)?;
@@ -154,8 +155,8 @@ pub(crate) fn write_package(
     if metadata {
         package.add_bytes(METADATA_PATH, super::dynamic::XML)?;
     }
-    for (index, sheet) in sheets.iter().enumerate() {
-        // SAFETY: The index is strictly less than the length of the sheet slice.
+    for (index, sheet) in workbook.sheets().enumerate() {
+        // SAFETY: The index is strictly less than the length of the sheet iterator.
         let target = sheet_target(index + 1);
         let sheet = WorksheetExport::new(sheet, index == active)?;
         package.add_xml(&format!("xl/{target}"), |out| sheet.write(out, &styles))?;

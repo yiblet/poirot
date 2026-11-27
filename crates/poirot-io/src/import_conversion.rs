@@ -1,10 +1,10 @@
 //! Bounded file ingress and XLSX or BIFF8 decoding.
 use crate::DateSystem;
-use crate::data::{SheetSink, SheetSource, WorkbookSink};
+use crate::data::{WorkbookRecord, WorkbookSink};
 use crate::decoded_cells::{fidelity_warnings, identifier_warnings};
 use crate::xls::XlsWorkbook;
 use crate::{FileFormat, FileMetadata, ImportDiagnostic, ImportDiagnosticKind};
-use crate::{IoError, PreflightError, ReadOptions, ooxml};
+use crate::{IoError, ModelError, PreflightError, ReadIntoError, ReadOptions, StyleContext, ooxml};
 use std::{fs, path::Path};
 
 fn read_bytes(path: &Path, options: ReadOptions) -> Result<Vec<u8>, IoError> {
@@ -40,27 +40,52 @@ fn read_bytes(path: &Path, options: ReadOptions) -> Result<Vec<u8>, IoError> {
 }
 
 /// Read an XLS or XLSX file, retaining import warnings in its file metadata.
-pub fn read_workbook<W: WorkbookSink<Sheet: SheetSink>>(
+pub fn read_workbook<W: WorkbookSink<Error = ModelError> + Default>(
     path: impl AsRef<Path>,
 ) -> Result<W, IoError> {
     read_workbook_with_options::<W>(path, ReadOptions::default())
 }
 /// Read a file by signature using the supplied import policies and limits.
-pub fn read_workbook_with_options<W: WorkbookSink<Sheet: SheetSink>>(
+pub fn read_workbook_with_options<W: WorkbookSink<Error = ModelError> + Default>(
     path: impl AsRef<Path>,
     options: ReadOptions,
 ) -> Result<W, IoError> {
-    read_workbook_bytes_with_options::<W>(&read_bytes(path.as_ref(), options)?, options)
+    let mut workbook = W::default();
+    read_workbook_into(path, options, &mut workbook)?;
+    Ok(workbook)
 }
 /// Decode XLS or XLSX bytes, retaining import warnings in its file metadata.
-pub fn read_workbook_bytes<W: WorkbookSink<Sheet: SheetSink>>(bytes: &[u8]) -> Result<W, IoError> {
+pub fn read_workbook_bytes<W: WorkbookSink<Error = ModelError> + Default>(
+    bytes: &[u8],
+) -> Result<W, IoError> {
     read_workbook_bytes_with_options::<W>(bytes, ReadOptions::default())
 }
 /// Decode bytes by signature using the supplied import policies and limits.
-pub fn read_workbook_bytes_with_options<W: WorkbookSink<Sheet: SheetSink>>(
+pub fn read_workbook_bytes_with_options<W: WorkbookSink<Error = ModelError> + Default>(
     bytes: &[u8],
     options: ReadOptions,
 ) -> Result<W, IoError> {
+    let mut workbook = W::default();
+    read_workbook_bytes_into(bytes, options, &mut workbook)?;
+    Ok(workbook)
+}
+
+/// Decode a file by signature and deliver its records to a caller-provided sink.
+pub fn read_workbook_into<S: WorkbookSink>(
+    path: impl AsRef<Path>,
+    options: ReadOptions,
+    sink: &mut S,
+) -> Result<(), ReadIntoError<S::Error>> {
+    read_workbook_bytes_into(&read_bytes(path.as_ref(), options)?, options, sink)
+}
+
+/// Decode XLS or XLSX bytes and deliver records to a caller-provided sink.
+/// Earlier records may have been delivered when the codec or sink returns an error.
+pub fn read_workbook_bytes_into<S: WorkbookSink>(
+    bytes: &[u8],
+    options: ReadOptions,
+    sink: &mut S,
+) -> Result<(), ReadIntoError<S::Error>> {
     if bytes.len() as u64 > options.max_input_bytes {
         return Err(IoError::quota(
             crate::IoResource::InputBytes,
@@ -68,23 +93,23 @@ pub fn read_workbook_bytes_with_options<W: WorkbookSink<Sheet: SheetSink>>(
             0,
             bytes.len() as u64,
             crate::IoOperation::InputBuffer,
-        ));
+        )
+        .into());
     }
     if bytes.starts_with(b"PK\x03\x04") {
-        read_xlsx(bytes, options)
+        read_xlsx(bytes, options, sink)
     } else if bytes.starts_with(&[0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]) {
-        read_xls(bytes, options)
+        read_xls(bytes, options, sink)
     } else {
-        Err(IoError::Unsupported(
-            crate::WorkbookFeatureError::UnsupportedFileSignature,
-        ))
+        Err(IoError::Unsupported(crate::WorkbookFeatureError::UnsupportedFileSignature).into())
     }
 }
 
-fn read_xlsx<W: WorkbookSink<Sheet: SheetSink>>(
+fn read_xlsx<S: WorkbookSink>(
     bytes: &[u8],
     options: ReadOptions,
-) -> Result<W, IoError> {
+    sink: &mut S,
+) -> Result<(), ReadIntoError<S::Error>> {
     let mut package = ooxml::ImportPackage::new(bytes, options)?;
     let plan = package.plan(options.xlsx_policy)?;
     let mut warnings = fidelity_warnings(FileFormat::Xlsx);
@@ -100,17 +125,8 @@ fn read_xlsx<W: WorkbookSink<Sheet: SheetSink>>(
         .map(|p| package.read(p))
         .transpose()?;
     let styles = ooxml::read_styles(styles.as_deref(), theme, &mut warnings)?;
-    let mut workbook = W::default();
-    for identity in plan.sheets.iter().filter(|sheet| sheet.supported) {
-        workbook.import_sheet(&identity.name)?;
-    }
-    workbook.set_style_context(styles.context);
-    ooxml::apply_workbook_metadata(
-        &package.read(&plan.workbook_part)?,
-        &plan,
-        &mut workbook,
-        &mut warnings,
-    )?;
+    let metadata =
+        ooxml::read_workbook_metadata(&package.read(&plan.workbook_part)?, &plan, &mut warnings)?;
     let shared = {
         let bytes = plan
             .shared_strings_part
@@ -119,132 +135,117 @@ fn read_xlsx<W: WorkbookSink<Sheet: SheetSink>>(
             .transpose()?;
         ooxml::shared_strings(bytes.as_deref())?
     };
-    for (index, identity) in plan.sheets.iter().filter(|s| s.supported).enumerate() {
-        let bytes = package.read(&identity.part)?;
-        let tables = ooxml::read_sheet_tables(
-            &mut package,
-            &identity.part,
-            &bytes,
-            options.xlsx_policy,
-            &mut warnings,
-        )?;
-        for (index, table) in tables.iter().enumerate() {
-            let previous =
-                tables
-                    .get(..index)
-                    .ok_or_else(|| crate::ModelError::InvalidWorksheetTable {
-                        name: table.display_name.clone(),
-                    })?;
-            table.validate(
-                workbook
-                    .sheets()
-                    .iter()
-                    .flat_map(|sheet| sheet.tables())
-                    .chain(previous),
-                previous,
+    let mut identifiers = Vec::new();
+    identifier_warnings(
+        plan.sheets
+            .iter()
+            .filter(|sheet| sheet.supported)
+            .map(|sheet| sheet.name.as_str()),
+        &metadata.names,
+        &mut identifiers,
+    );
+    sink.record(WorkbookRecord::Workbook {
+        date_system: metadata.date_system,
+        styles: styles.context,
+    })
+    .map_err(ReadIntoError::Sink)?;
+    for name in metadata.names {
+        sink.record(WorkbookRecord::DefinedName(name))
+            .map_err(ReadIntoError::Sink)?;
+    }
+    for (identity, presentation) in plan.sheets.into_iter().zip(metadata.sheets) {
+        if identity.supported {
+            let bytes = package.read(&identity.part)?;
+            let sheet = ooxml::decode_worksheet(
+                &bytes,
+                &shared,
+                presentation,
+                &styles.cells,
+                &mut warnings,
             )?;
-        }
-        let sheet = workbook
-            .sheet_mut(index)
-            .ok_or(IoError::Read(crate::WorkbookReadError::MissingWorksheet))?;
-        for table in tables {
-            sheet.import_table(table)?;
-        }
-        let arrays = ooxml::decode_worksheet(&bytes, &shared, sheet, &styles.cells, &mut warnings)?;
-        if !arrays.is_empty() {
-            ooxml::apply_sheet_spills(index, arrays, &mut workbook)?;
+            sheet.emit(identity.name, sink)?;
         }
     }
-    identifier_warnings(&workbook, &mut warnings);
-    workbook.set_file_metadata(FileMetadata {
+    warnings.extend(identifiers);
+    sink.record(WorkbookRecord::FileMetadata(FileMetadata {
         format: FileFormat::Xlsx,
         import_warnings: warnings,
-    });
-    Ok(workbook)
+    }))
+    .map_err(ReadIntoError::Sink)
 }
 
-fn read_xls<W: WorkbookSink<Sheet: SheetSink>>(
+fn read_xls<S: WorkbookSink>(
     bytes: &[u8],
     options: ReadOptions,
-) -> Result<W, IoError> {
+    sink: &mut S,
+) -> Result<(), ReadIntoError<S::Error>> {
     let budget = options.xls_budget;
-    let xls = XlsWorkbook::read(bytes, budget)?;
-    let mut workbook = W::default();
-    workbook.set_date_system(if xls.date1904 {
+    let mut xls = XlsWorkbook::read(bytes, budget).map_err(IoError::from)?;
+    let date_system = if xls.date1904 {
         DateSystem::Excel1904
     } else {
         DateSystem::Excel1900
-    });
+    };
     let mut identity_warnings = Vec::new();
     let mut identity_comparisons = 0u64;
-    for name in &xls.sheet_names {
-        for existing in workbook.sheets() {
-            identity_comparisons += 1;
+    let mut compare =
+        |previous: &str, current: &str, same_scope: bool, warnings: &mut Vec<ImportDiagnostic>| {
+            identity_comparisons = identity_comparisons.saturating_add(1);
             if identity_comparisons > budget.max_records as u64 {
-                return Err(PreflightError::Resource {
+                return Err(IoError::from(PreflightError::Resource {
                     resource: crate::BiffResource::ImportIdentifierComparisons,
                     requested: identity_comparisons,
                     limit: budget.max_records as u64,
-                }
-                .into());
+                }));
             }
-            if let Err(error) = crate::identifiers::checked_matches(existing.name(), name) {
-                identity_warnings.push(ImportDiagnostic {
-                    kind: ImportDiagnosticKind::IdentifierIdentity,
-                    detail: error.to_string(),
-                });
-            }
-        }
-        workbook.import_sheet(name)?;
-    }
-    for (index, rows) in xls.rows.iter().enumerate() {
-        if let Some(sheet) = workbook.sheet_mut(index) {
-            for (&row, &visibility) in rows {
-                sheet.create_row(row)?;
-                if visibility != crate::RowVisibility::default() {
-                    sheet.set_row_visibility(row, visibility)?;
-                }
-            }
-        }
-    }
-    let mut warnings = fidelity_warnings(FileFormat::Xls);
-    warnings.extend(identity_warnings);
-    warnings.extend(xls.warnings.iter().cloned().map(|detail| ImportDiagnostic {
-        kind: ImportDiagnosticKind::RepresentationLoss,
-        detail,
-    }));
-    warnings.push(ImportDiagnostic {
-        kind: ImportDiagnosticKind::RepresentationLoss,
-        detail: "XLS raw number formats are not retained; unsupported BIFF token families keep saved values without formula source"
-            .into(),
-    });
-    xls.apply(&mut workbook)?;
-    for (index, name) in workbook.named_ranges().iter().enumerate() {
-        // SAFETY: index comes from enumerating the same named_ranges vector, which is not mutated during this loop.
-        for existing in &workbook.named_ranges()[..index] {
-            identity_comparisons += 1;
-            if identity_comparisons > budget.max_records as u64 {
-                return Err(PreflightError::Resource {
-                    resource: crate::BiffResource::ImportIdentifierComparisons,
-                    requested: identity_comparisons,
-                    limit: budget.max_records as u64,
-                }
-                .into());
-            }
-            if existing.sheet_scope != name.sheet_scope {
-                continue;
-            }
-            if let Err(error) = crate::identifiers::checked_matches(&existing.name, &name.name) {
+            if same_scope && let Err(error) = crate::identifiers::checked_matches(previous, current)
+            {
                 warnings.push(ImportDiagnostic {
                     kind: ImportDiagnosticKind::IdentifierIdentity,
                     detail: error.to_string(),
                 });
             }
+            Ok(())
+        };
+    for (index, name) in xls.sheet_names.iter().enumerate() {
+        for previous in xls.sheet_names.iter().take(index) {
+            compare(previous, name, true, &mut identity_warnings)?;
         }
     }
-    workbook.set_file_metadata(FileMetadata {
+    let mut warnings = fidelity_warnings(FileFormat::Xls);
+    warnings.extend(identity_warnings);
+    warnings.extend(
+        std::mem::take(&mut xls.warnings)
+            .into_iter()
+            .map(|detail| ImportDiagnostic {
+                kind: ImportDiagnosticKind::RepresentationLoss,
+                detail,
+            }),
+    );
+    warnings.push(ImportDiagnostic {
+        kind: ImportDiagnosticKind::RepresentationLoss,
+        detail: "XLS raw number formats are not retained; unsupported BIFF token families keep saved values without formula source"
+            .into(),
+    });
+    for (index, name) in xls.names.iter().enumerate() {
+        for previous in xls.names.iter().take(index) {
+            compare(
+                &previous.name,
+                &name.name,
+                previous.sheet_scope == name.sheet_scope,
+                &mut warnings,
+            )?;
+        }
+    }
+    sink.record(WorkbookRecord::Workbook {
+        date_system,
+        styles: StyleContext::default(),
+    })
+    .map_err(ReadIntoError::Sink)?;
+    xls.emit(sink)?;
+    sink.record(WorkbookRecord::FileMetadata(FileMetadata {
         format: FileFormat::Xls,
         import_warnings: warnings,
-    });
-    Ok(workbook)
+    }))
+    .map_err(ReadIntoError::Sink)
 }

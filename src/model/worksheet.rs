@@ -459,18 +459,63 @@ impl Worksheet {
         }
         let source = source.cloned();
         let style = source.as_ref().map(|c| c.style.clone()).unwrap_or_default();
-        self.rows.insert(address.row);
-        self.cells.insert(
+        self.store_spill_cell(
             address,
+            owner,
             Cell {
                 value,
-                formula: None,
-                shared_formula: None,
                 style,
+                ..Cell::default()
             },
+            source,
         );
+        Ok(())
+    }
+
+    /// Restore a checked file cache with its blank authored presentation.
+    pub(crate) fn import_spill_cell(
+        &mut self,
+        address: CellAddress,
+        owner: CellAddress,
+        cell: Cell,
+    ) -> Result<(), ModelError> {
+        address.validate()?;
+        if address == owner
+            || address.row < owner.row
+            || address.col < owner.col
+            || self
+                .spill_extent(owner)
+                .is_none_or(|last| address.row > last.row || address.col > last.col)
+            || cell.formula.is_some()
+            || cell.shared_formula.is_some()
+        {
+            return Err(ModelError::InvalidSpillCacheAnchor { address, owner });
+        }
+        if self.spill_cache.contains_key(&address) {
+            return Err(ModelError::SpillCacheOwnershipConflict { address });
+        }
+        if self.cells.get(&address).is_some() {
+            return Err(ModelError::SpillCacheAuthoredCell { address });
+        }
+        let source = (cell.style != CellStyle::default()).then(|| Cell {
+            style: cell.style.clone(),
+            ..Cell::default()
+        });
+        self.store_spill_cell(address, owner, cell, source);
+        Ok(())
+    }
+
+    /// Publish a saved child and the authored cell to restore when its cache clears.
+    fn store_spill_cell(
+        &mut self,
+        address: CellAddress,
+        owner: CellAddress,
+        cell: Cell,
+        source: Option<Cell>,
+    ) {
+        self.rows.insert(address.row);
+        self.cells.insert(address, cell);
         self.spill_cache
             .insert(address, SpillCell { owner, source });
-        Ok(())
     }
 }

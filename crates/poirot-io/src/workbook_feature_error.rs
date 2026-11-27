@@ -7,9 +7,6 @@ pub enum WorkbookFeatureError {
     /// Cannot export workbook without worksheets.
     #[error("cannot export workbook without worksheets")]
     MissingWorksheets,
-    /// Invalid text representation.
-    #[error("invalid text representation")]
-    InvalidTextRepresentation,
     /// Cannot export workbook without a visible worksheet.
     #[error("cannot export workbook without a visible worksheet")]
     MissingVisibleWorksheet,

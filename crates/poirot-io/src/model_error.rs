@@ -112,6 +112,12 @@ pub enum ModelError {
         /// Rejected source name.
         name: String,
     },
+    /// A Poirot workbook sink already contains workbook records.
+    #[error("import into an empty workbook")]
+    ImportTargetNotEmpty,
+    /// A worksheet record arrived before its sheet.
+    #[error("worksheet record needs a sheet")]
+    ImportSheetMissing,
     /// Worksheet name already exists under the identifier policy.
     #[error("duplicate worksheet name {name:?}")]
     DuplicateWorksheetName {

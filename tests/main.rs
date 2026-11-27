@@ -122,6 +122,7 @@ mod imported_qualified_names;
 mod io_biff_limits;
 mod io_corpus;
 mod io_export_options;
+mod io_external_storage;
 mod io_fresh_package;
 mod io_lossless_text;
 mod io_numeric_fidelity;

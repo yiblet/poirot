@@ -1,0 +1,149 @@
+use poirot::Workbook;
+use poirot_io::data::{
+    CellRef, CellValueRef, SheetSource, WorkbookRecord, WorkbookSink, WorkbookSource,
+};
+use poirot_io::{
+    CellAddress, CellValue, FileFormat, IoError, ModelError, ReadIntoError, ReadOptions, TextRef,
+    WorkbookFeatureError, read_workbook_bytes_into, read_workbook_into, write_xlsx_to_buffer,
+};
+use std::path::Path;
+
+struct ExternalSheet {
+    labels: Vec<String>,
+}
+
+impl SheetSource for ExternalSheet {
+    fn name(&self) -> &str {
+        "Labels"
+    }
+
+    fn cells(&self) -> impl Iterator<Item = (CellAddress, CellRef<'_>)> {
+        self.labels.iter().enumerate().map(|(row, text)| {
+            (
+                CellAddress::new(row as u32, 0).unwrap(),
+                CellRef::new(CellValueRef::Text(TextRef::Utf8(text))),
+            )
+        })
+    }
+}
+
+struct ExternalBook(ExternalSheet);
+
+impl WorkbookSource for ExternalBook {
+    type Sheet = ExternalSheet;
+
+    fn sheets(&self) -> impl ExactSizeIterator<Item = &ExternalSheet> {
+        std::iter::once(&self.0)
+    }
+}
+
+struct LabelSink {
+    prefix: &'static str,
+    max_cells: usize,
+    labels: Vec<String>,
+    format: Option<FileFormat>,
+}
+
+impl WorkbookSink for LabelSink {
+    type Error = CellAddress;
+
+    fn record(&mut self, record: WorkbookRecord) -> Result<(), Self::Error> {
+        match record {
+            WorkbookRecord::Cell { address, cell } => {
+                if self.labels.len() == self.max_cells {
+                    return Err(address);
+                }
+                if let Some(text) = cell.value.text_ref() {
+                    self.labels
+                        .push(format!("{}{}", self.prefix, text.to_utf8().unwrap()));
+                }
+            }
+            WorkbookRecord::FileMetadata(metadata) => self.format = Some(metadata.format),
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn foreign_cells_roundtrip_into_a_configured_sink() {
+    let book = ExternalBook(ExternalSheet {
+        labels: vec!["first & <1>".into(), "second 😺".into(), "_xD83D_\r".into()],
+    });
+    let bytes = write_xlsx_to_buffer(&book).unwrap();
+    let mut sink = LabelSink {
+        prefix: "saved: ",
+        max_cells: 3,
+        labels: Vec::new(),
+        format: None,
+    };
+    read_workbook_bytes_into(&bytes, ReadOptions::default(), &mut sink).unwrap();
+    assert_eq!(
+        sink.labels,
+        ["saved: first & <1>", "saved: second 😺", "saved: _xD83D_\r"]
+    );
+    assert_eq!(sink.format, Some(FileFormat::Xlsx));
+}
+
+#[test]
+fn sink_and_codec_errors_remain_distinct() {
+    let source = ExternalBook(ExternalSheet {
+        labels: vec!["stored".into()],
+    });
+    let bytes = write_xlsx_to_buffer(&source).unwrap();
+    let mut sink = LabelSink {
+        prefix: "",
+        max_cells: 0,
+        labels: Vec::new(),
+        format: None,
+    };
+    let err = read_workbook_bytes_into(&bytes, ReadOptions::default(), &mut sink).unwrap_err();
+    assert!(matches!(err, ReadIntoError::Sink(address) if address.to_string() == "A1"));
+    assert_eq!(sink.format, None);
+    let err = read_workbook_bytes_into(b"invalid", ReadOptions::default(), &mut sink).unwrap_err();
+    assert!(matches!(
+        err,
+        ReadIntoError::Codec(IoError::Unsupported(
+            WorkbookFeatureError::UnsupportedFileSignature
+        ))
+    ));
+}
+
+#[test]
+fn biff8_file_import_uses_the_same_sink_records() {
+    let mut sink = LabelSink {
+        prefix: "",
+        max_cells: usize::MAX,
+        labels: Vec::new(),
+        format: None,
+    };
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("crates/poirot-io/tests/fixtures/poi-StringFormulas.xls");
+    read_workbook_into(source, ReadOptions::default(), &mut sink).unwrap();
+    assert_eq!(sink.format, Some(FileFormat::Xls));
+    assert!(!sink.labels.is_empty());
+}
+
+#[test]
+fn importing_into_a_populated_poirot_workbook_preserves_its_records() {
+    let source = ExternalBook(ExternalSheet {
+        labels: vec!["incoming".into()],
+    });
+    let bytes = write_xlsx_to_buffer(&source).unwrap();
+    let mut book = Workbook::new();
+    book.add_sheet("Existing")
+        .unwrap()
+        .set_value("A1", 12.)
+        .unwrap();
+    let before = book.clone();
+    let err = read_workbook_bytes_into(&bytes, ReadOptions::default(), &mut book).unwrap_err();
+    assert!(matches!(
+        err,
+        ReadIntoError::Sink(ModelError::ImportTargetNotEmpty)
+    ));
+    assert_eq!(book, before);
+    assert_eq!(
+        book.stored_cell("Existing", "A1").unwrap().unwrap().value,
+        CellValue::Number(12.)
+    );
+}

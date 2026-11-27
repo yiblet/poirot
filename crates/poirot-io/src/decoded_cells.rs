@@ -1,24 +1,23 @@
 //! Diagnostic records for import fidelity.
-use crate::data::{SheetSource, WorkbookSource};
+use crate::NamedRange;
 use crate::{ImportDiagnostic, ImportDiagnosticKind};
 
 /// Report identifier spellings outside supported comparison fidelity.
-pub(super) fn identifier_warnings(
-    workbook: &impl WorkbookSource,
+pub(super) fn identifier_warnings<'a>(
+    sheets: impl Iterator<Item = &'a str> + Clone,
+    names: &[NamedRange],
     warnings: &mut Vec<ImportDiagnostic>,
 ) {
     use crate::identifiers::{IdentifierComparison, compare};
-    for (index, sheet) in workbook.sheets().iter().enumerate() {
-        // SAFETY: index comes from enumerating the same unchanged collection, so its prefix is in bounds.
-        for previous in &workbook.sheets()[..index] {
-            if compare(previous.name(), sheet.name()) == IdentifierComparison::UnsupportedMapping {
-                warnings.push(ImportDiagnostic { kind: ImportDiagnosticKind::IdentifierIdentity, detail: format!("unsupported identifier comparison: sheets {:?} and {:?}; raw spelling preserved", previous.name(), sheet.name()) });
+    for (index, sheet) in sheets.clone().enumerate() {
+        for previous in sheets.clone().take(index) {
+            if compare(previous, sheet) == IdentifierComparison::UnsupportedMapping {
+                warnings.push(ImportDiagnostic { kind: ImportDiagnosticKind::IdentifierIdentity, detail: format!("unsupported identifier comparison: sheets {:?} and {:?}; raw spelling preserved", previous, sheet) });
             }
         }
     }
-    for (index, name) in workbook.named_ranges().iter().enumerate() {
-        // SAFETY: index comes from enumerating the same unchanged collection, so its prefix is in bounds.
-        for previous in &workbook.named_ranges()[..index] {
+    for (index, name) in names.iter().enumerate() {
+        for previous in names.iter().take(index) {
             if previous.sheet_scope == name.sheet_scope {
                 match compare(&previous.name, &name.name) {
                     IdentifierComparison::Different => {},

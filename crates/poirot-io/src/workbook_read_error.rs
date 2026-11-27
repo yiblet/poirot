@@ -1,9 +1,6 @@
 /// Typed conditions reported by WorkbookRead operations.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum WorkbookReadError {
-    /// Decoded file records refer to a worksheet missing from the sink.
-    #[error("decoded worksheet missing from the workbook")]
-    MissingWorksheet,
     /// A required SpreadsheetML part has an unexpected root.
     #[error("invalid SpreadsheetML root element")]
     InvalidSpreadsheetRoot,

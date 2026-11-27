@@ -2,8 +2,7 @@
 use super::shared_translation::translate;
 use super::xml::{attr, xml};
 use crate::cell::normalize_formula;
-use crate::data::SheetSink;
-use crate::{CellAddress, IoError, WorkbookReadError};
+use crate::{Cell, CellAddress, IoError, WorkbookReadError};
 use quick_xml::events::BytesStart;
 use std::collections::BTreeMap;
 
@@ -36,14 +35,14 @@ impl SharedImport {
     }
 
     /// Fill followers once actual master coordinates are known, including forward references.
-    pub(super) fn finish(self, sheet: &mut impl SheetSink) -> Result<(), IoError> {
+    pub(super) fn finish(self, cells: &mut BTreeMap<CellAddress, Cell>) -> Result<(), IoError> {
         for (address, index) in self.followers {
             let (master, source) = self
                 .masters
                 .get(&index)
                 .ok_or(IoError::Read(WorkbookReadError::SharedFormulaHasNoMaster))?;
-            let cell = sheet
-                .get_mut(address)
+            let cell = cells
+                .get_mut(&address)
                 .ok_or(IoError::Read(WorkbookReadError::MissingSharedFollower))?;
             cell.formula = Some(translate(source, *master, address));
         }

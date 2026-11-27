@@ -36,7 +36,6 @@ pub(in crate::xls) fn admit(
 mod tests {
     use super::super::cfb::workbook_stream;
     use super::*;
-    use crate::data::SheetSource;
     use std::collections::BTreeMap;
 
     const END: u32 = 0xffff_fffe;

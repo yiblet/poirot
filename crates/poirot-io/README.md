@@ -6,24 +6,46 @@ packages from borrowed records. Most applications should use
 workbook, calculation and scenarios. This crate supplies file records and codecs;
 it does not calculate formulas.
 
-Implement `data::WorkbookSink` and its `data::SheetSink` for streaming import.
-`WorkbookSink` also supplies the `data::WorkbookSource` interface used for borrowed
-export. Poirot's sparse workbook implements these contracts.
+Implement `data::WorkbookSink` to receive owned records from a file into your
+storage or processing pipeline. The decoder resolves shared formulas and saved
+array ownership with worksheet-local scratch storage. Supply your sink to
+`read_workbook_into` or `read_workbook_bytes_into`.
+
+Implement `data::WorkbookSource` and its `data::SheetSource` for export. Iterate
+saved rows and cells in coordinate order, using `data::CellRef` to borrow text,
+formula source and presentation from your own layout. The encoder can visit
+the source more than once. Poirot's sparse workbook implements both contracts
+and accepts import records into an empty workbook.
 
 ```rust
-use poirot_io::{IoError, read_workbook_bytes, write_xlsx_to_buffer};
-use poirot_io::data::{SheetSink, WorkbookSink};
+use poirot_io::{ReadIntoError, ReadOptions, read_workbook_bytes_into};
+use poirot_io::data::{WorkbookRecord, WorkbookSink};
+use std::convert::Infallible;
 
-// The caller supplies storage; import writes directly into that storage type.
-fn roundtrip<W: WorkbookSink<Sheet: SheetSink>>(book: &W) -> Result<W, IoError> {
-    let bytes = write_xlsx_to_buffer(book)?;
-    read_workbook_bytes(&bytes)
+struct CountCells(usize);
+
+impl WorkbookSink for CountCells {
+    type Error = Infallible;
+
+    fn record(&mut self, record: WorkbookRecord) -> Result<(), Self::Error> {
+        if matches!(record, WorkbookRecord::Cell { .. } | WorkbookRecord::ArrayCell { .. }) {
+            self.0 += 1;
+        }
+        Ok(())
+    }
+}
+
+fn count(bytes: &[u8]) -> Result<usize, ReadIntoError<Infallible>> {
+    let mut count = CountCells(0);
+    read_workbook_bytes_into(bytes, ReadOptions::default(), &mut count)?;
+    Ok(count.0)
 }
 ```
 
 | Task | Entry point |
 | --- | --- |
 | Detect and import a file or byte buffer | `read_workbook`, `read_workbook_bytes` |
+| Decode into a supplied sink | `read_workbook_into`, `read_workbook_bytes_into` |
 | Configure admission, external relationships and quotas | `ReadOptions`, `opc::OpcImportPolicy`, `ResourceBudget`; `read_workbook_with_options`, `read_workbook_bytes_with_options` |
 | Export to a file or byte buffer | `write_xlsx`, `write_xlsx_to_buffer` |
 | Configure output quotas or inspect an export before execution | `WriteOptions`, `plan_xlsx_export` |

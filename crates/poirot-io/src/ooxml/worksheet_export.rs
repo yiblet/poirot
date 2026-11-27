@@ -1,8 +1,8 @@
 //! Write sparse worksheet records and typed saved values to SpreadsheetML.
 use super::xml::{MAIN_NS, element, empty, write_event, xml_writer};
+use crate::CellAddress;
 use crate::IoError;
-use crate::data::SheetSource;
-use crate::{CellAddress, CellValue};
+use crate::data::{CellValueRef, SheetSource};
 use quick_xml::{
     Writer,
     events::{BytesEnd, BytesStart, BytesText, Event},
@@ -20,32 +20,29 @@ pub(super) struct WorksheetExport<'a, S: SheetSource> {
 }
 
 /// Resolved OOXML type and payload for one canonical source cell.
-struct CellEncoding {
+struct CellEncoding<'a> {
     kind: Option<&'static str>,
-    value: Option<String>,
+    value: Option<Cow<'a, str>>,
 }
 
-impl CellEncoding {
-    fn new(value: &CellValue, has_formula: bool) -> Result<Self, IoError> {
+impl<'a> CellEncoding<'a> {
+    fn new(value: CellValueRef<'a>, has_formula: bool) -> Result<Self, IoError> {
         let (kind, value) = match value {
-            CellValue::Blank => (None, None),
-            CellValue::Number(n) => {
+            CellValueRef::Blank => (None, None),
+            CellValueRef::Number(n) => {
                 if !n.is_finite() {
                     return Err(IoError::Unsupported(
                         crate::WorkbookFeatureError::NonfiniteFormulaCache,
                     ));
                 }
-                (None, Some(n.to_string()))
+                (None, Some(Cow::Owned(n.to_string())))
             }
-            CellValue::Text(_) | CellValue::TextUtf16(_) => (
+            CellValueRef::Text(text) => (
                 Some(if has_formula { "str" } else { "inlineStr" }),
-                Some(super::text::encode(
-                    // SAFETY: This match arm explicitly selects a Text or TextUtf16 value before requesting its text view.
-                    &value.text_ref().expect("text variant").to_excel_text(),
-                )),
+                Some(super::text::encode(text)),
             ),
-            CellValue::Boolean(b) => (Some("b"), Some(if *b { "1" } else { "0" }.into())),
-            CellValue::Error(e) => (Some("e"), Some(e.to_string())),
+            CellValueRef::Boolean(b) => (Some("b"), Some(Cow::Borrowed(if b { "1" } else { "0" }))),
+            CellValueRef::Error(e) => (Some("e"), Some(Cow::Owned(e.to_string()))),
         };
         Ok(Self { kind, value })
     }
@@ -59,7 +56,14 @@ fn write_cells(
     spills: &BTreeMap<CellAddress, CellAddress>,
     stored_formulas: &BTreeMap<CellAddress, String>,
 ) -> Result<(), IoError> {
-    for index in sheet.row_indices() {
+    let mut rows = sheet.rows().peekable();
+    let mut cells = sheet.cells().peekable();
+    while let Some(index) = match (rows.peek(), cells.peek()) {
+        (Some((row, _)), Some((at, _))) => Some((*row).min(at.row)),
+        (Some((row, _)), None) => Some(*row),
+        (None, Some((at, _))) => Some(at.row),
+        (None, None) => None,
+    } {
         CellAddress::new(index, 0)?;
         let mut start = BytesStart::new("row");
         let number = index
@@ -70,41 +74,38 @@ fn write_cells(
             .to_string();
         start.push_attribute(("r", number.as_str()));
         // OOXML has one row-hiding flag; the reader maps it back to `manually_hidden`.
-        let visibility = sheet.row_visibility(index);
+        let visibility = rows
+            .next_if(|(row, _)| *row == index)
+            .map(|(_, visibility)| visibility)
+            .unwrap_or_default();
         if visibility.manually_hidden || visibility.filtered_out {
             start.push_attribute(("hidden", "1"));
         }
         write_event(writer, Event::Start(start))?;
-        for (address, cell) in sheet.stored_range(
-            CellAddress { row: index, col: 0 },
-            CellAddress {
-                row: index,
-                col: crate::MAX_COLUMNS - 1,
-            },
-        ) {
+        while let Some((address, cell)) = cells.next_if(|(at, _)| at.row == index) {
             let mut start = BytesStart::new("c");
             address.validate()?;
             let reference = address.to_string();
             start.push_attribute(("r", reference.as_str()));
-            let style = styles.id(&cell.style)?;
+            let style = cell.style.map_or(Ok(0), |style| styles.id(style))?;
             if style != 0 {
                 let style = style.to_string();
                 start.push_attribute(("s", style.as_str()));
             }
-            if spills.contains_key(address) {
+            if spills.contains_key(&address) {
                 start.push_attribute(("cm", "1"));
             }
             let CellEncoding { kind, value } =
-                CellEncoding::new(&cell.value, cell.formula.is_some())?;
+                CellEncoding::new(cell.value, cell.formula.is_some())?;
             if let Some(kind) = kind {
                 start.push_attribute(("t", kind));
             }
             write_event(writer, Event::Start(start))?;
-            if let Some(formula) = &cell.formula {
+            if let Some(formula) = cell.formula {
                 let formula = stored_formulas
-                    .get(address)
+                    .get(&address)
                     .map_or_else(|| formula.trim_start_matches('='), String::as_str);
-                if let Some(last) = spills.get(address) {
+                if let Some(last) = spills.get(&address) {
                     let mut start = BytesStart::new("f");
                     start.push_attribute(("t", "array"));
                     let range = format!("{address}:{last}");
@@ -115,7 +116,7 @@ fn write_cells(
                         Event::Text(BytesText::new(formula.trim_start_matches('='))),
                     )?;
                     write_event(writer, Event::End(BytesEnd::new("f")))?;
-                } else if let Some(role) = shared.get(*address) {
+                } else if let Some(role) = shared.get(address) {
                     let mut start = BytesStart::new("f");
                     start.push_attribute(("t", "shared"));
                     let index = match role {
@@ -165,12 +166,12 @@ impl<'a, S: SheetSource> WorksheetExport<'a, S> {
         let mut stored_formulas = BTreeMap::new();
         for (address, cell) in sheet.cells() {
             address.validate()?;
-            if let Some(formula) = &cell.formula
+            if let Some(formula) = cell.formula
                 && let Cow::Owned(rewritten) = super::formula::stored_formula(formula)?
             {
-                stored_formulas.insert(*address, rewritten);
+                stored_formulas.insert(address, rewritten);
             }
-            bounds = Some(bounds.map_or((*address, *address), |(first, last)| {
+            bounds = Some(bounds.map_or((address, address), |(first, last)| {
                 (
                     CellAddress {
                         row: first.row.min(address.row),

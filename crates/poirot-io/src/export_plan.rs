@@ -1,6 +1,6 @@
 //! Immutable source inspection and borrowed XLSX export plans.
-use crate::CellValue;
-use crate::data::{SheetSource, WorkbookSource};
+use crate::TextRef;
+use crate::data::{CellValueRef, SheetSource, WorkbookSource};
 use crate::ooxml::write_package;
 use crate::{IoError, WriteOptions};
 
@@ -34,7 +34,7 @@ pub struct ExportFeatures {
 }
 /// Pure inspection of an immutable source. Its borrow prevents stale snapshots.
 /// Source bytes count UTF-8 payloads for scalar text and two bytes per unit for raw UTF16 text, eight bytes per scalar and 24 bytes per
-/// present row (a bounded row-record charge), not XML size or
+/// written row (a bounded row-record charge), not XML size or
 /// peak memory. Exact ZIP expansion/output budgets are checked during execution.
 ///
 /// ```rust
@@ -73,7 +73,7 @@ impl<'a, W: WorkbookSource> ExportPlan<'a, W> {
     pub fn cell_count(&self) -> usize {
         self.cell_count
     }
-    /// Return the number of explicit source rows to encode.
+    /// Return the number of rows to encode, including rows implied by stored cells.
     pub fn row_count(&self) -> usize {
         self.row_count
     }
@@ -109,7 +109,7 @@ pub fn plan_xlsx_export<W: WorkbookSource>(
     workbook: &W,
     options: WriteOptions,
 ) -> Result<ExportPlan<'_, W>, IoError> {
-    if workbook.sheets().is_empty() {
+    if workbook.sheets().len() == 0 {
         return Err(IoError::Unsupported(
             crate::WorkbookFeatureError::MissingWorksheets,
         ));
@@ -132,92 +132,46 @@ pub fn plan_xlsx_export<W: WorkbookSource>(
         }
         Ok(())
     };
-    charge(
-        workbook
-            .style_context()
-            .retained_bytes()
-            .ok_or(IoError::Limit(
-                crate::ExportLimitError::StyleContextSizeOverflow,
-            ))?,
-    )?;
-    let mut previous_tables = Vec::new();
+    if let Some(context) = workbook.style_context() {
+        charge(context.retained_bytes().ok_or(IoError::Limit(
+            crate::ExportLimitError::StyleContextSizeOverflow,
+        ))?)?;
+    }
     for sheet in workbook.sheets() {
-        let mut previous_in_sheet = Vec::new();
-        for table in sheet.tables() {
-            table.validate(
-                previous_tables.iter().copied(),
-                previous_in_sheet.iter().copied(),
-            )?;
-            previous_tables.push(table);
-            previous_in_sheet.push(table);
-            if let Some(name) = &table.name {
-                charge(name.len())?;
-            }
-            charge(table.display_name.len())?;
-            charge(std::mem::size_of::<crate::WorksheetTable>())?;
-            for column in &table.columns {
-                charge(column.name.len())?;
-                charge(std::mem::size_of::<crate::TableColumn>())?;
-                if let Some(formula) = &column.calculated_formula {
-                    charge(formula.text.len())?;
-                }
-                if let Some(label) = &column.totals_label {
-                    charge(label.len())?;
-                }
-                if let Some(formula) = &column.totals_formula {
-                    charge(formula.text.len())?;
-                }
-            }
-            if let Some(name) = table.style.as_ref().and_then(|style| style.name.as_deref()) {
-                charge(name.len())?;
-            }
-            if let Some(filter) = &table.auto_filter {
-                for column in &filter.columns {
-                    charge(std::mem::size_of::<crate::TableFilterColumn>())?;
-                    if let Some(criteria) = &column.filters {
-                        for value in &criteria.values {
-                            charge(std::mem::size_of::<String>())?;
-                            charge(value.len())?;
-                        }
-                    }
-                }
-            }
-        }
         let mut sheet_text_bytes = 0u64;
         charge(sheet.name().len())?;
-        for row in sheet.row_indices() {
+        let mut rows = sheet.rows().peekable();
+        let mut last_row = None;
+        let mut count_row = |row| {
             crate::CellAddress::new(row, 0)?;
             row_count = row_count.checked_add(1).ok_or(IoError::Limit(
                 crate::ExportLimitError::ExportRowCountOverflow,
             ))?;
-            charge(24)?;
-        }
+            Ok::<(), IoError>(())
+        };
         for (address, cell) in sheet.cells() {
+            while let Some((row, _)) = rows.next_if(|(row, _)| *row <= address.row) {
+                count_row(row)?;
+                charge(24)?;
+                last_row = Some(row);
+            }
+            if last_row != Some(address.row) {
+                count_row(address.row)?;
+                charge(24)?;
+                last_row = Some(address.row);
+            }
             address.validate()?;
             cell_count = cell_count.checked_add(1).ok_or(IoError::Limit(
                 crate::ExportLimitError::ExportCellCountOverflow,
             ))?;
-            charge(match &cell.value {
-                CellValue::Text(s) => s.len(),
-                CellValue::TextUtf16(s) => {
-                    s.units().len().checked_mul(2).ok_or({
-                        IoError::Limit(crate::ExportLimitError::Utf16SourceSizeOverflow)
-                    })?
-                }
-                _ => 8,
-            })?;
-            if cell.value.text_ref().is_some() {
-                let storage_bytes = match &cell.value {
-                    CellValue::Text(s) => s.len(),
-                    CellValue::TextUtf16(s) => s.units().len().checked_mul(2).ok_or({
-                        IoError::Limit(crate::ExportLimitError::Utf16SourceSizeOverflow)
-                    })?,
-                    _ => {
-                        return Err(IoError::Unsupported(
-                            crate::WorkbookFeatureError::InvalidTextRepresentation,
-                        ));
-                    }
+            if let CellValueRef::Text(text) = cell.value {
+                let storage_bytes = match text {
+                    TextRef::Utf8(text) => text.len(),
+                    TextRef::Utf16(units) => units.len().checked_mul(2).ok_or(IoError::Limit(
+                        crate::ExportLimitError::Utf16SourceSizeOverflow,
+                    ))?,
                 };
+                charge(storage_bytes)?;
                 sheet_text_bytes = sheet_text_bytes.checked_add(storage_bytes as u64).ok_or({
                     IoError::Limit(crate::ExportLimitError::ExportWorksheetPayloadOverflow)
                 })?;
@@ -230,16 +184,24 @@ pub fn plan_xlsx_export<W: WorkbookSource>(
                         },
                     ));
                 }
+            } else {
+                charge(8)?;
             }
-            if let Some(formula) = &cell.formula {
+            if let Some(formula) = cell.formula {
                 charge(formula.len())?;
             }
-            charge(
-                cell.style
-                    .text_bytes()
-                    .ok_or(IoError::Limit(crate::ExportLimitError::StyleSizeOverflow))?,
-            )?;
-            crate::numeric_representation::check(sheet.name(), *address, cell)?;
+            if let Some(style) = cell.style {
+                charge(
+                    style
+                        .text_bytes()
+                        .ok_or(IoError::Limit(crate::ExportLimitError::StyleSizeOverflow))?,
+                )?;
+            }
+            crate::numeric_representation::check(sheet.name(), address, cell)?;
+        }
+        for (row, _) in rows {
+            count_row(row)?;
+            charge(24)?;
         }
     }
     for name in workbook.named_ranges() {
@@ -258,7 +220,6 @@ pub fn plan_xlsx_export<W: WorkbookSource>(
 #[cfg(test)]
 mod custom_row_tests {
     use super::*;
-    use crate::data::WorkbookSink;
     use crate::test_support::Workbook;
     use std::io::Read;
 
