@@ -222,6 +222,10 @@ calculated columns, or a filter that ends above the table bottom. Ordinary cell
 edits leave table bounds as authored. After growth, start a new evaluation or
 overlay to read the expanded layout.
 
+XLSX import omits unreferenced fonts with unsupported indexed colors and reports
+the loss. A cell or named-style format that references such a font produces an
+`InvalidIndexedColor` error.
+
 Inspect `Workbook::file_metadata.import_warnings` for content that import changed
 or omitted. Some losses have no warning; check the table below before relying on
 an exported copy.

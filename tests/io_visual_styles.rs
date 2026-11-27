@@ -209,6 +209,57 @@ fn dangling_references_and_malformed_supported_values_fail() {
     );
 }
 #[test]
+fn unsupported_indexed_font_color_is_omitted_only_when_unreferenced() {
+    let styles = r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <fonts>
+    <font><name val="Base"/></font>
+    <font><color indexed="81"/></font>
+    <font><name val="Used"/><color indexed="0"/></font>
+  </fonts>
+  <cellStyleXfs><xf fontId="0"/></cellStyleXfs>
+  <cellXfs><xf fontId="0"/><xf fontId="2"/></cellXfs>
+</styleSheet>"#;
+    let sheet = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" s="1"><v>42</v></c></row></sheetData></worksheet>"#;
+    let workbook = read_workbook_bytes::<Workbook>(&fixture(styles, sheet, THEME)).unwrap();
+    let font = cell(&workbook, "A1")
+        .style
+        .visual
+        .as_deref()
+        .unwrap()
+        .font
+        .as_ref()
+        .unwrap();
+    assert_eq!(font.name.as_deref(), Some("Used"));
+    assert_eq!(
+        font.color.unwrap().source,
+        ColorSource::Indexed(IndexedColor::new(0).unwrap())
+    );
+    let warnings = &workbook.file_metadata.unwrap().import_warnings;
+    assert!(warnings.iter().any(|warning| {
+        warning.kind == poirot_io::ImportDiagnosticKind::RepresentationLoss
+            && warning
+                .detail
+                .contains("unsupported indexed colors in unreferenced fonts")
+    }));
+
+    for used_styles in [
+        styles.replace(r#"fontId="2""#, r#"fontId="1""#),
+        styles.replace(
+            r#"<cellStyleXfs><xf fontId="0"/></cellStyleXfs>"#,
+            r#"<cellStyleXfs><xf fontId="1"/></cellStyleXfs>"#,
+        ),
+        r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts><font><color indexed="81"/></font></fonts></styleSheet>"#.into(),
+    ] {
+        assert!(matches!(
+            read_workbook_bytes::<Workbook>(&fixture(&used_styles, sheet, THEME)),
+            Err(IoError::Model(poirot_io::ModelError::InvalidIndexedColor {
+                value: 81
+            }))
+        ));
+    }
+}
+
+#[test]
 fn source_and_generated_xml_limits_refuse_styles_and_theme() {
     let input = fixture(STYLES, SHEET, THEME);
     assert!(matches!(
