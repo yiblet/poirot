@@ -62,7 +62,8 @@ shared provenance is checked before export. Saving writes stored results without
 recalculation and always authors a fresh package; untouched results may be stale.
 
 XLSX supports exact Excel UTF-16 text, names, date systems, saved cache kinds,
-array/spill ownership, sparse rows and ordinary cell presentation: number formats,
+fixed array and dynamic spill ownership, sparse rows and ordinary cell presentation:
+number formats,
 fonts, pattern fills, four-sided borders and common alignment, including styled
 blank cells. Immutable `VisualStyle` payloads share presentation; `StyleContext`
 retains default style, theme bytes and the indexed palette. Colors preserve source

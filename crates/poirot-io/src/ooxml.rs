@@ -1,6 +1,7 @@
 //! Bounded OOXML import and export coordination.
 mod budget;
 mod dynamic;
+pub(crate) use dynamic::read_metadata as read_array_metadata;
 mod entry_writer;
 mod export_package;
 mod metadata;

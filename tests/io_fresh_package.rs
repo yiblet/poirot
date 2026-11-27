@@ -245,3 +245,186 @@ fn empty_physical_rows_remain_sparse_without_a_separate_row_scan() {
         vec![1, 999999]
     );
 }
+
+fn fixture_with_cell_metadata(sheet: &str) -> Vec<u8> {
+    let mut package = parts(&fixture(sheet));
+    let path = "xl/_rels/workbook.xml.rels";
+    let rels = std::str::from_utf8(&package[path]).unwrap().replace(
+        "</Relationships>",
+        r#"<Relationship Id="rIdCellMetadata" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sheetMetadata" Target="meta/cells.xml"/></Relationships>"#,
+    );
+    package.insert(path.into(), rels.into_bytes());
+    let path = "[Content_Types].xml";
+    let types = std::str::from_utf8(&package[path]).unwrap().replace(
+        "</Types>",
+        r#"<Override PartName="/xl/meta/cells.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheetMetadata+xml"/></Types>"#,
+    );
+    package.insert(path.into(), types.into_bytes());
+
+    // Original fixture using Excel's one-based cm and t, and zero-based v.
+    // https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/2fd4e47f-0965-4c60-95bd-cff980b6c325
+    // https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.spreadsheet.metadatarecord
+    let metadata = r#"<s:metadata xmlns:s="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:d="http://schemas.microsoft.com/office/spreadsheetml/2017/dynamicarray" xmlns:other="urn:other">
+      <s:metadataTypes count="2"><s:metadataType name="XLOTHER"/><s:metadataType name="XLDAPR" cellMeta="1"/></s:metadataTypes>
+      <s:futureMetadata name="XLDAPR" count="2">
+        <s:bk><s:extLst><s:ext uri="{BDBB8CDC-FA1E-496E-A857-3C3F30C029C3}"><other:dynamicArrayProperties fDynamic="1"/></s:ext></s:extLst></s:bk>
+        <s:bk><s:extLst><s:ext uri="{BDBB8CDC-FA1E-496E-A857-3C3F30C029C3}"><d:dynamicArrayProperties fDynamic="true" fCollapsed="0"/></s:ext></s:extLst></s:bk>
+      </s:futureMetadata>
+      <s:futureMetadata name="XLOTHER" count="1"><s:bk/></s:futureMetadata>
+      <s:cellMetadata count="3">
+        <s:bk><s:rc t="1" v="0"/></s:bk>
+        <s:bk><s:rc t="2" v="1"/></s:bk>
+        <s:bk><s:rc t="2" v="0"/></s:bk>
+      </s:cellMetadata>
+    </s:metadata>"#;
+    package.insert("xl/meta/cells.xml".into(), metadata.as_bytes().to_vec());
+    pack(package)
+}
+
+const MIXED_ARRAYS: &str = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+    <row r="1">
+      <c r="A1" cm="1"><f t="array" ref="A1:A2">{1;2}</f><v>1</v></c>
+      <c r="C1" cm="2"><f t="array" ref="C1:C2">{3;4}</f><v>3</v></c>
+      <c r="E1" cm="3"><f t="array" ref="E1">{5}</f><v>5</v></c>
+      <c r="G1"><f>3+4</f><v>100</v></c>
+    </row>
+    <row r="2"><c r="A2"><v>2</v></c><c r="C2"><v>4</v></c></row>
+  </sheetData></worksheet>"#;
+
+#[test]
+fn fixed_and_dynamic_arrays_retain_kinds_through_xlsx_and_native_snapshots() {
+    use poirot::model::SavedArrayKind::{Dynamic, Fixed};
+
+    let book = Workbook::from_bytes(&fixture_with_cell_metadata(MIXED_ARRAYS)).unwrap();
+    let bytes = book.save_xlsx().to_buffer().unwrap();
+    let package = parts(&bytes);
+    let xml = std::str::from_utf8(&package["xl/worksheets/sheet1.xml"]).unwrap();
+    assert!(xml.contains(r#"<c r="A1"><f t="array" ref="A1:A2">"#));
+    assert!(xml.contains(r#"<c r="C1" cm="1"><f t="array" ref="C1:C2">"#));
+    assert!(xml.contains(r#"<c r="E1"><f t="array" ref="E1:E1">"#));
+    assert_eq!(xml.matches("cm=").count(), 1);
+    let metadata = std::str::from_utf8(&package["xl/metadata.xml"]).unwrap();
+    assert!(metadata.contains(r#"<rc t="1" v="0"/>"#));
+    assert!(metadata.contains(r#"fDynamic="1""#));
+    assert!(!package.contains_key("xl/meta/cells.xml"));
+
+    let snapshot = book.save_snapshot().to_buffer().unwrap();
+    let restored = Workbook::restore_snapshot()
+        .from_bytes(&snapshot)
+        .unwrap()
+        .into_artifact()
+        .into_parts()
+        .0;
+    let reimported = Workbook::from_bytes(&bytes).unwrap();
+    for book in [&book, &restored, &reimported] {
+        let sheet = book.sheet(0).unwrap();
+        assert_eq!(sheet.saved_array_kind(at("A1")), Some(Fixed));
+        assert_eq!(sheet.saved_array_kind(at("C1")), Some(Dynamic));
+        assert_eq!(sheet.saved_array_kind(at("E1")), Some(Fixed));
+        assert_eq!(sheet.spill_extent(at("A1")), Some(at("A2")));
+        assert_eq!(sheet.spill_owner(at("A2")), Some(at("A1")));
+        assert_eq!(sheet.get("A2").unwrap().unwrap().value, 2.0.into());
+        assert_eq!(sheet.get("C2").unwrap().unwrap().value, 4.0.into());
+    }
+
+    let mut fixed_only = restored;
+    fixed_only.sheet_mut(0).unwrap().remove("C1").unwrap();
+    let bytes = fixed_only.save_xlsx().to_buffer().unwrap();
+    assert!(!parts(&bytes).contains_key("xl/metadata.xml"));
+}
+
+#[test]
+fn fixed_array_evaluation_errors_leave_saved_results_available() {
+    use poirot::calculation::{
+        CalculationError, Evaluation, EvaluationError, EvaluationPolicy, EvaluationTarget,
+    };
+    use poirot::eval::{ArrayResultPolicy, CapabilityId, EvaluationReasonError, ProducerPolicy};
+
+    let mut book = Workbook::from_bytes(&fixture_with_cell_metadata(MIXED_ARRAYS)).unwrap();
+    let target = |address| EvaluationTarget {
+        sheet: 0,
+        address: at(address),
+    };
+    let mut run = Evaluation::with_workbook(&book).build().unwrap();
+    assert_eq!(run.cell(target("G1")).unwrap(), 7.0.into());
+    for address in ["A1", "A2"] {
+        assert!(matches!(
+            run.cell(target(address)),
+            Err(EvaluationError::UnsupportedCapability {
+                capability: CapabilityId::ArrayEvaluation,
+                reason: EvaluationReasonError::FixedArrayEvaluation,
+                ..
+            })
+        ));
+    }
+    drop(run);
+    for policy in [
+        EvaluationPolicy {
+            arrays: ArrayResultPolicy::ScalarIntersection,
+            ..EvaluationPolicy::default()
+        },
+        EvaluationPolicy {
+            producers: ProducerPolicy::TrustSaved,
+            ..EvaluationPolicy::default()
+        },
+    ] {
+        let mut run = Evaluation::with_workbook(&book)
+            .policy(policy)
+            .build()
+            .unwrap();
+        assert!(matches!(
+            run.cell(target("A1")),
+            Err(EvaluationError::UnsupportedCapability {
+                capability: CapabilityId::ArrayEvaluation,
+                reason: EvaluationReasonError::FixedArrayEvaluation,
+                ..
+            })
+        ));
+    }
+    assert!(matches!(
+        book.recalculate(),
+        Err(CalculationError::Evaluation(
+            EvaluationError::UnsupportedCapability {
+                reason: EvaluationReasonError::FixedArrayEvaluation,
+                ..
+            }
+        ))
+    ));
+    assert_eq!(
+        book.stored_cell("Data", "A2").unwrap().unwrap().value,
+        2.0.into()
+    );
+    assert_eq!(
+        book.stored_cell("Data", "G1").unwrap().unwrap().value,
+        100.0.into()
+    );
+}
+
+#[test]
+fn editing_cached_children_preserves_the_fixed_array_declaration() {
+    use poirot::model::SavedArrayKind::Fixed;
+
+    let mut book = Workbook::from_bytes(&fixture_with_cell_metadata(MIXED_ARRAYS)).unwrap();
+    let sheet = book.sheet_mut(0).unwrap();
+    sheet.set_value("A2", 100).unwrap();
+    assert_eq!(sheet.saved_array_kind(at("A1")), Some(Fixed));
+    assert!(write_xlsx_to_buffer(&book).is_err());
+
+    book.sheet_mut(0).unwrap().remove("A2").unwrap();
+    let reopened = Workbook::from_bytes(&write_xlsx_to_buffer(&book).unwrap()).unwrap();
+    let sheet = reopened.sheet(0).unwrap();
+    assert_eq!(sheet.saved_array_kind(at("A1")), Some(Fixed));
+    assert_eq!(sheet.spill_extent(at("A1")), Some(at("A2")));
+    assert!(sheet.get("A2").unwrap().is_none());
+}
+
+#[test]
+fn dangling_array_cell_metadata_is_a_read_error() {
+    let sheet = MIXED_ARRAYS.replace(r#"cm="2""#, r#"cm="4""#);
+    assert!(matches!(
+        read_workbook_bytes::<Workbook>(&fixture_with_cell_metadata(&sheet)),
+        Err(poirot_io::IoError::Read(
+            poirot_io::WorkbookReadError::InvalidArrayCellMetadata
+        ))
+    ));
+}

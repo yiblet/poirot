@@ -2,7 +2,7 @@
 use crate::data::{CellRef, SheetSource, WorkbookRecord, WorkbookSink, WorkbookSource};
 use crate::{
     Cell, CellAddress, CellValue, DateSystem, FileMetadata, ModelError, NamedRange, RowVisibility,
-    SheetPresentation, StyleContext,
+    SavedArrayKind, SheetPresentation, StyleContext,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -15,7 +15,7 @@ pub struct Worksheet {
     pub(super) rows: BTreeSet<u32>,
     visibility: BTreeMap<u32, RowVisibility>,
     presentation: SheetPresentation,
-    extents: BTreeMap<CellAddress, (CellAddress, String)>,
+    extents: BTreeMap<CellAddress, (CellAddress, String, SavedArrayKind)>,
     children: BTreeMap<CellAddress, (CellAddress, Option<Cell>)>,
 }
 impl Worksheet {
@@ -77,13 +77,17 @@ impl SheetSource for Worksheet {
         self.presentation
     }
     fn spill_extents(&self) -> impl Iterator<Item = (CellAddress, CellAddress)> {
-        self.extents.iter().filter_map(|(at, (last, formula))| {
+        self.extents.iter().filter_map(|(at, (last, formula, _))| {
             (self.get(*at)?.formula.as_ref()? == formula).then_some((*at, *last))
         })
     }
     fn spill_extent(&self, at: CellAddress) -> Option<CellAddress> {
         self.spill_extents()
             .find_map(|(first, last)| (first == at).then_some(last))
+    }
+    fn saved_array_kind(&self, at: CellAddress) -> Option<SavedArrayKind> {
+        self.spill_extent(at)?;
+        self.extents.get(&at).map(|(_, _, kind)| *kind)
     }
     fn spill_owner(&self, at: CellAddress) -> Option<CellAddress> {
         self.children.get(&at).map(|(owner, _)| *owner)
@@ -124,10 +128,11 @@ impl Worksheet {
         at: CellAddress,
         last: CellAddress,
         formula: &str,
+        kind: SavedArrayKind,
     ) -> Result<(), ModelError> {
         at.validate()?;
         last.validate()?;
-        self.extents.insert(at, (last, formula.into()));
+        self.extents.insert(at, (last, formula.into(), kind));
         Ok(())
     }
     fn set_spill_cached_value(
@@ -222,13 +227,13 @@ impl WorkbookSink for Workbook {
                     .set_row_visibility(index, visibility)?;
             }
             WorkbookRecord::Cell { address, cell } => self.current_sheet()?.set(address, cell)?,
-            WorkbookRecord::Array { anchor, last } => {
+            WorkbookRecord::Array { anchor, last, kind } => {
                 let sheet = self.current_sheet()?;
                 let formula = sheet
                     .get(anchor)
                     .and_then(|cell| cell.formula.clone())
                     .ok_or(ModelError::InvalidSpillExtent { anchor, last })?;
-                sheet.set_spill_extent(anchor, last, &formula)?;
+                sheet.set_spill_extent(anchor, last, &formula, kind)?;
             }
             WorkbookRecord::ArrayCell {
                 address,

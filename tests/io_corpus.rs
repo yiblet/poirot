@@ -1,6 +1,6 @@
 //! Public XLSX round-trip checks against the pinned XlsxWriter comparison workbooks.
 
-use poirot::model::{CellValue, Workbook, Worksheet};
+use poirot::model::{CellValue, SavedArrayKind, Workbook, Worksheet};
 use poirot_io::{ReadOptions, read_workbook_bytes_with_options, write_xlsx_to_buffer};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -22,7 +22,10 @@ fn xlsx_corpus_roundtrip() {
     let mut changes = Vec::new();
     for (name, path) in paths {
         let previous = expected.remove(name.as_str());
-        match roundtrip(&fs::read(path).unwrap_or_else(|error| panic!("{name}: {error}"))) {
+        match roundtrip(
+            &name,
+            &fs::read(path).unwrap_or_else(|error| panic!("{name}: {error}")),
+        ) {
             Ok(()) => {
                 if let Some((stage, detail)) = previous {
                     changes.push(format!("{name}: resolved gap ({stage}: {detail})"));
@@ -85,7 +88,7 @@ fn expected_gaps() -> BTreeMap<&'static str, (&'static str, &'static str)> {
     expected
 }
 
-fn roundtrip(bytes: &[u8]) -> Result<(), (&'static str, String)> {
+fn roundtrip(name: &str, bytes: &[u8]) -> Result<(), (&'static str, String)> {
     let options = ReadOptions::default()
         .max_input_bytes(32 * 1024 * 1024)
         .max_zip_entry_bytes(32 * 1024 * 1024)
@@ -93,6 +96,35 @@ fn roundtrip(bytes: &[u8]) -> Result<(), (&'static str, String)> {
         .max_zip_entries(10_000);
     let original = read_workbook_bytes_with_options::<Workbook>(bytes, options)
         .map_err(|error| ("import", format!("{error:?}")))?;
+    // Checked independently against the pinned worksheet and cell metadata XML.
+    let expected = match name {
+        "array_formula01.xlsx"
+        | "array_formula02.xlsx"
+        | "array_formula03.xlsx"
+        | "array_formula04.xlsx"
+        | "autofit12.xlsx" => Some(SavedArrayKind::Fixed),
+        "dynamic_array01.xlsx" | "dynamic_array02.xlsx" | "embed_image05.xlsx" => {
+            Some(SavedArrayKind::Dynamic)
+        }
+        _ => None,
+    };
+    if let Some(kind) = expected {
+        let kinds: Vec<_> = original
+            .sheets()
+            .iter()
+            .flat_map(|sheet| {
+                sheet
+                    .spill_extents()
+                    .map(|(anchor, _)| sheet.saved_array_kind(anchor))
+            })
+            .collect();
+        if kinds != [Some(kind)] {
+            return Err((
+                "fidelity",
+                format!("expected one {kind:?} array, got {kinds:?}"),
+            ));
+        }
+    }
     let bytes =
         write_xlsx_to_buffer(&original).map_err(|error| ("export", format!("{error:?}")))?;
     let reopened = read_workbook_bytes_with_options::<Workbook>(&bytes, options)
@@ -135,6 +167,12 @@ fn compare_sheets(left: &Worksheet, right: &Worksheet) -> Result<(), String> {
         || left.spill_children().ne(right.spill_children())
     {
         return Err("saved array ownership changed".into());
+    }
+    if left
+        .spill_extents()
+        .any(|(anchor, _)| left.saved_array_kind(anchor) != right.saved_array_kind(anchor))
+    {
+        return Err("saved array kind changed".into());
     }
     if left.cells().len() != right.cells().len() {
         return Err("stored cell count changed".into());

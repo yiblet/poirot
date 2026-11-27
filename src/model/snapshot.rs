@@ -19,6 +19,10 @@
 //! assert_eq!(cell.value, CellValue::Number(5.));
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
+#[path = "snapshot_v8.rs"]
+mod snapshot_v8;
+pub(crate) use snapshot_v8::SnapshotV8;
+
 use crate::model::snapshot_collection::SnapshotCollection;
 use crate::model::{
     Cell, CellAddress, CellStyle, CellValue, DateSystem, ExcelText, FileMetadata, MAX_ROWS,
@@ -33,7 +37,7 @@ use std::sync::Arc;
 /// Source snapshot wire revision, checked by the public artifact envelope before decoding.
 /// Bump whenever the serialized source layout changes; provide an explicit migration or
 /// reject older revisions. Prepared engine compatibility is versioned separately.
-pub const SCHEMA_VERSION: u16 = 14;
+pub const SCHEMA_VERSION: u16 = 15;
 
 /// Borrowed-or-owned Serde transport for source state, separate from runtime workbook types.
 /// See the [module example](crate::model::snapshot) for capturing an owned copy before editing the source.
@@ -379,7 +383,12 @@ impl<'a> Snapshot<'a> {
                     .and_then(|cell| cell.formula.as_deref())
                     == Some(extent.formula.as_str())
                 {
-                    sheet.set_spill_extent(anchor, extent.last, &extent.formula)?;
+                    sheet.set_saved_array_extent(
+                        anchor,
+                        extent.last,
+                        &extent.formula,
+                        extent.kind,
+                    )?;
                 }
             }
             for (at, owner, source) in s.spill_cache {
@@ -713,6 +722,7 @@ mod spill_extent_validation_tests {
                     col: 0,
                 },
                 formula: "stale".into(),
+                kind: crate::model::SavedArrayKind::Dynamic,
             },
         ));
         assert!(snapshot.restore().is_err());
@@ -722,6 +732,7 @@ mod spill_extent_validation_tests {
             SavedSpillExtent {
                 last: at("A1"),
                 formula: "stale".into(),
+                kind: crate::model::SavedArrayKind::Dynamic,
             },
         ));
         let restored = snapshot.restore().unwrap();

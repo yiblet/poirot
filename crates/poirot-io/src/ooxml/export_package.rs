@@ -109,10 +109,14 @@ pub(crate) fn write_package(
     let context = workbook.style_context().unwrap_or(&default_styles);
     let theme = context.theme();
     let metadata = workbook.sheets().any(|sheet| {
-        sheet.spill_extents().next().is_some()
-            || sheet
-                .cells()
-                .any(|(address, _)| sheet.spill_owner(address).is_some())
+        sheet
+            .spill_extents()
+            .any(|(anchor, _)| sheet.saved_array_kind(anchor) != Some(crate::SavedArrayKind::Fixed))
+            || sheet.cells().any(|(address, _)| {
+                sheet.spill_owner(address).is_some_and(|anchor| {
+                    sheet.saved_array_kind(anchor) != Some(crate::SavedArrayKind::Fixed)
+                })
+            })
     });
     // Content types, two relationship parts, core properties, workbook, and styles.
     let parts = 6 + usize::from(theme.is_some()) + usize::from(metadata);

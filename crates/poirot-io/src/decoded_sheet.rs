@@ -1,6 +1,7 @@
 use crate::data::{WorkbookRecord, WorkbookSink};
 use crate::{
-    Cell, CellAddress, IoError, ReadIntoError, RowVisibility, SheetPresentation, WorkbookReadError,
+    Cell, CellAddress, IoError, ReadIntoError, RowVisibility, SavedArrayKind, SheetPresentation,
+    WorkbookReadError,
 };
 use std::collections::BTreeMap;
 
@@ -10,7 +11,7 @@ pub(crate) struct DecodedSheet {
     pub(crate) presentation: SheetPresentation,
     pub(crate) rows: BTreeMap<u32, RowVisibility>,
     pub(crate) cells: BTreeMap<CellAddress, Cell>,
-    pub(crate) arrays: Vec<(CellAddress, CellAddress)>,
+    pub(crate) arrays: Vec<(CellAddress, CellAddress, SavedArrayKind)>,
 }
 
 impl DecodedSheet {
@@ -21,7 +22,7 @@ impl DecodedSheet {
         sink: &mut S,
     ) -> Result<(), ReadIntoError<S::Error>> {
         let mut owners = BTreeMap::new();
-        for &(anchor, last) in &self.arrays {
+        for &(anchor, last, _) in &self.arrays {
             if last.row < anchor.row || last.col < anchor.col {
                 return Err(IoError::Read(WorkbookReadError::InvalidArrayFormulaCacheRange).into());
             }
@@ -68,8 +69,8 @@ impl DecodedSheet {
                     .map_err(ReadIntoError::Sink)?;
             }
         }
-        for (anchor, last) in self.arrays {
-            sink.record(WorkbookRecord::Array { anchor, last })
+        for (anchor, last, kind) in self.arrays {
+            sink.record(WorkbookRecord::Array { anchor, last, kind })
                 .map_err(ReadIntoError::Sink)?;
         }
         for record in cached {

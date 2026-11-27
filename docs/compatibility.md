@@ -105,7 +105,9 @@ authored source remains portable.
 | Worksheet spills and `#` references | Tracks spill ranges across edits and removes obsolete spill cells. Formulas and nonblank cells block spills. Multi-cell spills also fail if the output range intersects a worksheet table. Competing spills favor the top-left anchor (row, then column); agreement with Excel for that priority is unverified. | [Spill tests](https://github.com/yiblet/poirot/blob/master/tests/dynamic_spills.rs), [spill-reference tests](https://github.com/yiblet/poirot/blob/master/tests/eval_spill_references.rs) |
 | Explicit `@` and scalar array results | `@A1:A3` selects the cell in the formula's row. `ArrayResultPolicy::ScalarIntersection` returns a scalar final result while preserving intermediate arrays. | [Array policy](../src/eval/config/array_result_policy.rs) |
 | Shared formulas | Imported shared formulas become independent, complete formula strings. Replacing the original anchor does not change its former followers. | [Shared-formula tests](https://github.com/yiblet/poirot/blob/master/tests/shared_formula_lifecycle.rs) |
-| Legacy Ctrl+Shift+Enter arrays | Unsupported. XLS and XLSX imports retain different parts of these formulas; see [known incompatibilities](#known-incompatibilities). | [File-loss table](#known-incompatibilities) |
+| Legacy Ctrl+Shift+Enter arrays | Fixed-array evaluation is unsupported, including with `TrustSaved`. XLSX preserves the source and saved results. See [known incompatibilities](#known-incompatibilities). | [File-loss table](#known-incompatibilities) |
+| External workbooks | Linked workbooks are not loaded or calculated. | [Reference failure tests](https://github.com/yiblet/poirot/blob/master/tests/eval_reference_host_contracts.rs) |
+| Iterative circular calculation | Unsupported. Recursive cell reads can produce `#REF!`; circular spill dependencies can stop evaluation. | [Cell execution](../src/eval/session/cells/cell_attempt.rs) |
 | Custom functions | Applications can register functions without replacing builtins. | [Custom functions](../README.md#calculate-the-way-your-application-needs) |
 | Excel application features | Excel add-ins, VBA, application automation, PivotTable calculation and what-if data tables are unsupported. | — |
 
@@ -235,9 +237,10 @@ and `files::ReadOptions` or `files::ResourceBudget`; configure export limits wit
 `files::WriteOptions`. See [resource configuration](resources.md) for defaults and
 failure types.
 
-Native snapshots retain source and calculation state. Older source schemas are
-refused; preparation from an older engine revision is discarded, or refused under
-`RequireCompatible`. See [restoring native state](evaluation.md#restore-native-state).
+Native snapshots retain source and calculation state. Source schema 8 restores
+with its dynamic-array behavior. Prepared data from a different source schema or
+engine revision is discarded, or refused under `RequireCompatible`. See
+[restoring native state](evaluation.md#restore-native-state).
 
 ### Known incompatibilities
 
@@ -253,7 +256,7 @@ encryption failures have a `BiffRepresentationError` source. Encrypted XLSX uses
 | Saving as XLS | Not available; every save writes XLSX. | No XLS save API |
 | XLS styles and number formats | Not decoded; cells import with the default style. | Warning: `XLS raw number formats are not retained; ...` |
 | XLS formula tokens Poirot cannot decode, including legacy array formulas entered with Ctrl+Shift+Enter | Keeps the saved value without a formula. | Warning: `Unsupported BIFF formula tokens on sheet N at <cell>` (`N` counts from 0) |
-| XLSX legacy array formulas (`t="array"`) | Keeps the formula at the top-left cell and treats its range as a dynamic-array spill. Saves write it as a dynamic-array formula. | No warning |
+| XLSX legacy array formulas (Ctrl+Shift+Enter) | Preserves the anchor formula, fixed extent and saved results on read and save. | Evaluation returns `FixedArrayEvaluation` when it needs the fixed array. |
 | Shared formulas | Every cell gets an independent formula. Saves write independent formulas unless you supply shared provenance. | No warning |
 | Charts, drawings, macros, conditional formats, data validation, external links, merged cells and other unmodeled parts | Omitted. Original XML and unknown attributes are not kept. | Warning: `XLSX charts, macros, drawings, ...` or `XLS charts, macros, drawings, rich styles, ...` |
 | Gradient fills, diagonal borders, named styles and row/column style inheritance (XLSX) | Omitted or flattened into cell styles. | Warning: `Unsupported XLSX style records omitted ...` or `XLSX row/column style inheritance is omitted` |

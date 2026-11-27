@@ -135,6 +135,12 @@ fn read_xlsx<S: WorkbookSink>(
             .transpose()?;
         ooxml::shared_strings(bytes.as_deref())?
     };
+    let array_metadata = plan
+        .sheet_metadata_part
+        .as_ref()
+        .map(|path| package.read(path))
+        .transpose()?;
+    let array_metadata = ooxml::read_array_metadata(array_metadata.as_deref())?;
     let mut identifiers = Vec::new();
     identifier_warnings(
         plan.sheets
@@ -161,6 +167,7 @@ fn read_xlsx<S: WorkbookSink>(
                 &shared,
                 presentation,
                 &styles.cells,
+                &array_metadata,
                 &mut warnings,
             )?;
             sheet.emit(identity.name, sink)?;

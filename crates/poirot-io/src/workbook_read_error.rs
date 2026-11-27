@@ -19,6 +19,9 @@ pub enum WorkbookReadError {
     /// Zero row index.
     #[error("zero row index")]
     ZeroRowIndex,
+    /// A saved array references invalid cell metadata.
+    #[error("invalid saved array cell metadata reference or properties")]
+    InvalidArrayCellMetadata,
     /// Invalid array formula cache range.
     #[error("invalid array formula cache range")]
     InvalidArrayFormulaCacheRange,

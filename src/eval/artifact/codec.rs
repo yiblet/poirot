@@ -19,6 +19,8 @@ pub(super) const FILE_VERSION: u16 = 1;
 
 pub(super) const SOURCE_SCHEMA: u16 = crate::model::snapshot::SCHEMA_VERSION;
 
+const LEGACY_SOURCE_SCHEMA: u16 = 8;
+
 pub(super) const HEADER: usize = 40;
 
 /// Bytes of the CRC-32 that ends a prepared section, identifying the source section it was
@@ -155,8 +157,13 @@ pub fn decode(
         limits.max_decoded_bytes,
         limits.max_depth,
     );
-    let source: SourcePayload<'static> = deserialize(encoded_source, &budget)?;
-    let workbook = Workbook::from_snapshot(source.model).map_err(SnapshotError::Source)?;
+    let source = if schema == LEGACY_SOURCE_SCHEMA {
+        // The old SourcePayload was a one-field struct with the same wire bytes as its model.
+        deserialize::<crate::model::snapshot::SnapshotV8>(encoded_source, &budget)?.upgrade()
+    } else {
+        deserialize::<SourcePayload<'static>>(encoded_source, &budget)?.model
+    };
+    let workbook = Workbook::from_snapshot(source).map_err(SnapshotError::Source)?;
     let status = if prepared.is_empty() {
         PreparedStatus::Absent
     } else if policy == PreparedPolicy::SourceOnly {
@@ -244,7 +251,10 @@ pub(super) fn sections(bytes: &[u8], max: usize) -> Result<(&[u8], &[u8], u64), 
         return Err(invalid(crate::eval::artifact::snapshot_envelope_error::SnapshotEnvelopeError::UnsupportedFileVersion));
     }
     // SAFETY: The header guard requires at least HEADER (40) bytes; section lengths are checked against bytes.len() before slicing.
-    if u16::from_le_bytes([bytes[10], bytes[11]]) != SOURCE_SCHEMA {
+    if !matches!(
+        u16::from_le_bytes([bytes[10], bytes[11]]),
+        SOURCE_SCHEMA | LEGACY_SOURCE_SCHEMA
+    ) {
         return Err(invalid(crate::eval::artifact::snapshot_envelope_error::SnapshotEnvelopeError::UnsupportedSourceSchema));
     }
     // SAFETY: The header guard requires at least HEADER (40) bytes; section lengths are checked against bytes.len() before slicing.

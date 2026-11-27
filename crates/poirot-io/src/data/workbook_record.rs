@@ -1,6 +1,6 @@
 use crate::{
-    Cell, CellAddress, DateSystem, FileMetadata, NamedRange, RowVisibility, SheetPresentation,
-    StyleContext,
+    Cell, CellAddress, DateSystem, FileMetadata, NamedRange, RowVisibility, SavedArrayKind,
+    SheetPresentation, StyleContext,
 };
 
 /// An owned workbook record delivered by an import codec.
@@ -47,6 +47,8 @@ pub enum WorkbookRecord {
         anchor: CellAddress,
         /// Inclusive bottom-right coordinate, including holes.
         last: CellAddress,
+        /// The file's fixed or dynamic array semantics.
+        kind: SavedArrayKind,
     },
     /// A stored result derived from a saved array anchor.
     ArrayCell {

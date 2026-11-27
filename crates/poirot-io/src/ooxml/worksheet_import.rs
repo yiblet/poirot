@@ -17,6 +17,7 @@ pub(crate) fn decode_worksheet(
     shared: &[ExcelText],
     mut presentation: crate::SheetPresentation,
     styles: &[CellStyle],
+    array_metadata: &[bool],
     warnings: &mut Vec<ImportDiagnostic>,
 ) -> Result<DecodedSheet, IoError> {
     let mut reader = spreadsheet_reader(bytes, "worksheet")?;
@@ -61,12 +62,14 @@ pub(crate) fn decode_worksheet(
                         None => CellAddress::new(row.row, next_col)?,
                     };
                     next_col = address.col.saturating_add(1);
-                    let cell = read_cell(reader, &entry, shared, styles, |entry, source| {
-                        match attr(entry, "t")?.as_deref() {
-                            Some("shared") => return formulas.read(address, entry, source),
+                    let cell = read_cell(reader, &entry, shared, styles, |formula, source| {
+                        match attr(formula, "t")?.as_deref() {
+                            Some("shared") => return formulas.read(address, formula, source),
                             Some("array") => {
-                                if let Some(range) = attr(entry, "ref")? {
-                                    sheet.arrays.push((address, array_end(address, &range)?));
+                                if let Some(range) = attr(formula, "ref")? {
+                                    let last = array_end(address, &range)?;
+                                    let kind = super::dynamic::kind(&entry, array_metadata)?;
+                                    sheet.arrays.push((address, last, kind));
                                 }
                             }
                             _ => {}
@@ -84,7 +87,12 @@ pub(crate) fn decode_worksheet(
         Ok(())
     })?;
     formulas.finish(&mut sheet.cells)?;
-    super::spill::validate_disjoint_ranges(&mut sheet.arrays)?;
+    let mut ranges: Vec<_> = sheet
+        .arrays
+        .iter()
+        .map(|&(anchor, last, _)| (anchor, last))
+        .collect();
+    super::spill::validate_disjoint_ranges(&mut ranges)?;
     sheet.presentation = presentation;
     if range_styles {
         warnings.push(ImportDiagnostic {

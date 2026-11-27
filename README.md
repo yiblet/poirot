@@ -166,8 +166,8 @@ Imported shared formulas become independent, complete formula strings; replacing
 an original anchor leaves its former followers independent. The compiler reuses
 executable templates without retaining the original shared encoding. Optional
 manually supplied group provenance is checked before export. Native snapshots
-use source schema 8 and reject older source versions. XLSX saves author fresh
-packages from modeled content.
+retain fixed and dynamic array kinds and can restore source data from schema 8.
+XLSX saves author fresh packages from modeled content.
 
 ## Examples
 

@@ -38,6 +38,10 @@ impl SheetSource for Worksheet {
         self.spill_extent(anchor)
     }
 
+    fn saved_array_kind(&self, anchor: CellAddress) -> Option<crate::model::SavedArrayKind> {
+        self.saved_array_kind(anchor)
+    }
+
     fn spill_owner(&self, address: CellAddress) -> Option<CellAddress> {
         self.spill_owner(address)
     }
@@ -107,13 +111,13 @@ impl WorkbookSink for Workbook {
             WorkbookRecord::Cell { address, cell } => {
                 imported_sheet(self)?.set(address, cell)?;
             }
-            WorkbookRecord::Array { anchor, last } => {
+            WorkbookRecord::Array { anchor, last, kind } => {
                 let sheet = imported_sheet(self)?;
                 let formula = sheet
                     .get_validated(anchor)
                     .and_then(|cell| cell.formula.clone())
                     .ok_or(ModelError::InvalidSpillExtent { anchor, last })?;
-                sheet.set_spill_extent(anchor, last, &formula)?;
+                sheet.set_saved_array_extent(anchor, last, &formula, kind)?;
             }
             WorkbookRecord::ArrayCell {
                 address,

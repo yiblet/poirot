@@ -1,5 +1,5 @@
 use super::cell_ref::CellRef;
-use crate::{CellAddress, RowVisibility, SheetPresentation};
+use crate::{CellAddress, RowVisibility, SavedArrayKind, SheetPresentation};
 
 /// Repeatable view of a sheet's saved records for export.
 ///
@@ -32,6 +32,10 @@ pub trait SheetSource {
     fn spill_extent(&self, anchor: CellAddress) -> Option<CellAddress> {
         self.spill_extents()
             .find_map(|(first, last)| (first == anchor).then_some(last))
+    }
+    /// Report the kind of an array. Unspecified kinds export as dynamic arrays.
+    fn saved_array_kind(&self, _anchor: CellAddress) -> Option<SavedArrayKind> {
+        None
     }
     /// Read the saved array anchor owning this cell.
     fn spill_owner(&self, _address: CellAddress) -> Option<CellAddress> {

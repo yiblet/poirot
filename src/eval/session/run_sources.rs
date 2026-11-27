@@ -99,6 +99,35 @@ impl<'a> RunSources<'a> {
             .or_else(|| Some(self.prepare_source(source)))
     }
 
+    /// Reject evaluation of an unchanged fixed array using worksheet spill semantics.
+    pub(in crate::eval) fn require_supported_array(
+        &self,
+        sheet: usize,
+        at: CellAddress,
+    ) -> crate::eval::limits::EvalResult<()> {
+        let fixed = self
+            .workbook
+            .sheet(sheet)
+            .and_then(|sheet| sheet.saved_array_kind(at))
+            == Some(crate::model::SavedArrayKind::Fixed);
+        let replaced = self.inputs.is_some_and(|inputs| {
+            matches!(
+                inputs.edit(sheet, at),
+                Some(crate::eval::inputs::CellEdit::Replace(_))
+            )
+        });
+        if fixed && !replaced {
+            return Err(
+                crate::eval::limits::EvaluationError::UnsupportedCapability {
+                    capability: crate::eval::limits::CapabilityId::ArrayEvaluation,
+                    target: Some(EvaluationTarget { sheet, address: at }),
+                    reason: crate::eval::limits::EvaluationReasonError::FixedArrayEvaluation,
+                },
+            );
+        }
+        Ok(())
+    }
+
     /// Read formal source geometry without evaluating the producer.
     pub(in crate::eval) fn source_spill_shape(
         &self,

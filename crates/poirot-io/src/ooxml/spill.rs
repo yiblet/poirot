@@ -123,6 +123,7 @@ mod tests {
             &[],
             SheetPresentation::default(),
             &[],
+            &[],
             &mut vec![],
         )?
         .emit("S".into(), workbook)?;

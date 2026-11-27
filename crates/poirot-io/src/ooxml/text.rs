@@ -172,6 +172,7 @@ mod tests {
             &shared,
             crate::SheetPresentation::default(),
             &[],
+            &[],
             &mut vec![],
         )
         .unwrap()

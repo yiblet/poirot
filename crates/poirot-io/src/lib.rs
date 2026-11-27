@@ -59,7 +59,8 @@
 //! recalculation and always authors a fresh package; untouched results may be stale.
 //!
 //! XLSX supports exact Excel UTF-16 text, names, date systems, saved cache kinds,
-//! array/spill ownership, sparse rows and ordinary cell presentation: number formats,
+//! fixed array and dynamic spill ownership, sparse rows and ordinary cell presentation:
+//! number formats,
 //! fonts, pattern fills, four-sided borders and common alignment, including styled
 //! blank cells. Immutable `VisualStyle` payloads share presentation; `StyleContext`
 //! retains default style, theme bytes and the indexed palette. Colors preserve source
@@ -102,6 +103,10 @@ mod style_decode_error;
 mod workbook_feature_error;
 mod workbook_read_error;
 mod xml_codec_error;
+
+mod saved_array_kind;
+/// Formula kind retained for saved array ranges.
+pub use saved_array_kind::SavedArrayKind;
 
 mod ooxml;
 /// XLSX package identity, relationship, and external-link policy validation.

@@ -92,7 +92,9 @@ fn write_cells(
                 let style = style.to_string();
                 start.push_attribute(("s", style.as_str()));
             }
-            if spills.contains_key(&address) {
+            if spills.contains_key(&address)
+                && sheet.saved_array_kind(address) != Some(crate::SavedArrayKind::Fixed)
+            {
                 start.push_attribute(("cm", "1"));
             }
             let CellEncoding { kind, value } =

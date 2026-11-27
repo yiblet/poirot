@@ -177,10 +177,7 @@ impl Worksheet {
 
     /// Store an already validated authored cell through normal spill and row handling.
     fn store_validated(&mut self, address: CellAddress, cell: Cell) -> Option<Cell> {
-        self.clear_spill_cache(address);
-        if let Some(child) = self.spill_cache.remove(&address) {
-            self.spill_extents.remove(&child.owner);
-        }
+        self.replace_array_cell(address);
         self.rows.insert(address.row);
         self.cells.insert(address, cell)
     }
@@ -221,10 +218,7 @@ impl Worksheet {
     {
         let address = address.try_into().map_err(Into::into)?;
         address.validate()?;
-        self.clear_spill_cache(address);
-        if let Some(child) = self.spill_cache.remove(&address) {
-            self.spill_extents.remove(&child.owner);
-        }
+        self.replace_array_cell(address);
         self.rows.insert(address.row);
         if self.get_validated(address).is_none() {
             self.cells.insert(address, Cell::default());
@@ -266,10 +260,7 @@ impl Worksheet {
         let address = address.try_into().map_err(Into::into)?;
         address.validate()?;
         let formula = normalize_formula(formula.into())?;
-        self.clear_spill_cache(address);
-        if let Some(child) = self.spill_cache.remove(&address) {
-            self.spill_extents.remove(&child.owner);
-        }
+        self.replace_array_cell(address);
         self.rows.insert(address.row);
         if self.get_validated(address).is_none() {
             self.cells.insert(address, Cell::default());
@@ -291,10 +282,7 @@ impl Worksheet {
     {
         let address = address.try_into().map_err(Into::into)?;
         address.validate()?;
-        self.clear_spill_cache(address);
-        if let Some(child) = self.spill_cache.remove(&address) {
-            self.spill_extents.remove(&child.owner);
-        }
+        self.replace_array_cell(address);
         Ok(self.cells.remove(&address))
     }
 }
@@ -305,6 +293,7 @@ impl Worksheet {
 pub(in crate::model) struct SavedSpillExtent {
     pub(super) last: CellAddress,
     pub(super) formula: String,
+    pub(super) kind: crate::model::SavedArrayKind,
 }
 
 /// Derived child data retains the prior source cell so clearing a footprint never
@@ -332,12 +321,34 @@ impl Worksheet {
         let extent = self.spill_extents.get(&anchor)?;
         (self.get_validated(anchor)?.formula.as_deref()? == extent.formula).then_some(extent.last)
     }
-    /// Save declared geometry without asserting that every cached child is present.
+    /// Read the kind of the saved array while its exact anchor formula still matches.
+    pub fn saved_array_kind(&self, anchor: CellAddress) -> Option<crate::model::SavedArrayKind> {
+        let extent = self.spill_extents.get(&anchor)?;
+        (self.get_validated(anchor)?.formula.as_deref()? == extent.formula).then_some(extent.kind)
+    }
+
+    /// Save dynamic array geometry without asserting that every cached child is present.
     pub fn set_spill_extent(
         &mut self,
         anchor: CellAddress,
         last: CellAddress,
         expected_formula: &str,
+    ) -> Result<(), ModelError> {
+        self.set_saved_array_extent(
+            anchor,
+            last,
+            expected_formula,
+            crate::model::SavedArrayKind::Dynamic,
+        )
+    }
+
+    /// Save declared array geometry and kind for an exact anchor formula.
+    pub(crate) fn set_saved_array_extent(
+        &mut self,
+        anchor: CellAddress,
+        last: CellAddress,
+        expected_formula: &str,
+        kind: crate::model::SavedArrayKind,
     ) -> Result<(), ModelError> {
         anchor.validate()?;
         last.validate()?;
@@ -355,6 +366,7 @@ impl Worksheet {
             SavedSpillExtent {
                 last,
                 formula: expected_formula.into(),
+                kind,
             },
         );
         Ok(())
@@ -406,8 +418,13 @@ impl Worksheet {
         self.spill_cache.get(&address).map(|s| s.owner)
     }
     /// Remove one anchor's derived values and restore original authored cells.
+    /// Fixed array declarations retain their geometry.
     pub fn clear_spill_cache(&mut self, owner: CellAddress) {
-        self.spill_extents.remove(&owner);
+        self.remove_dynamic_array_extent(owner);
+        self.remove_array_children(owner);
+    }
+
+    fn remove_array_children(&mut self, owner: CellAddress) {
         let children = self
             .spill_cache
             .iter()
@@ -428,6 +445,25 @@ impl Worksheet {
             }
         }
     }
+    /// Invalidate geometry inferred from a dynamic spill while retaining a fixed declaration.
+    pub(super) fn remove_dynamic_array_extent(&mut self, anchor: CellAddress) {
+        if self
+            .spill_extents
+            .get(&anchor)
+            .is_some_and(|extent| extent.kind == crate::model::SavedArrayKind::Dynamic)
+        {
+            self.spill_extents.remove(&anchor);
+        }
+    }
+
+    fn replace_array_cell(&mut self, address: CellAddress) {
+        self.spill_extents.remove(&address);
+        self.remove_array_children(address);
+        if let Some(child) = self.spill_cache.remove(&address) {
+            self.remove_dynamic_array_extent(child.owner);
+        }
+    }
+
     /// Validate formula ownership and save a derived child without losing authored metadata.
     pub fn set_spill_cached_value(
         &mut self,
