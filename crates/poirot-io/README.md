@@ -56,18 +56,17 @@ fn count(bytes: &[u8]) -> Result<usize, ReadIntoError<Infallible>> {
 
 ## Preservation and limits
 
-Imports retain saved formula values and report unsupported or altered content in
-workbook metadata. Imported shared formulas become independent complete strings;
-original group IDs and anchors are not retained. Import does not separately
-validate malformed shared ranges or duplicate masters. Optional manually supplied
-shared provenance is checked before export. XLSX export writes stored results
-without recalculation and authors a fresh package.
+Excel imports retain saved formula values. Workbook metadata reports detected
+losses. Imported shared formulas become independent complete strings. Import
+skips separate validation of malformed shared ranges and duplicate masters.
+Export validates any shared provenance supplied by the caller and writes stored
+results to a fresh XLSX package without recalculating.
 
 XLSX supports exact Excel UTF-16 text, names, date systems, saved cache kinds,
-fixed array and dynamic spill ownership, sparse rows and ordinary cell presentation:
-number formats,
-fonts, pattern fills, four-sided borders and common alignment, including styled
-blank cells. Immutable `VisualStyle` payloads share presentation; `StyleContext`
+fixed array and dynamic spill ownership, sparse rows and ordinary cell presentation.
+Supported cell styles include number formats, fonts, pattern fills, four-sided
+borders and common alignment. Blank cells can carry styles. Immutable
+`VisualStyle` payloads share presentation; `StyleContext`
 retains default style, theme bytes and the indexed palette. Colors preserve source
 identity rather than promising resolved RGB values.
 
@@ -85,11 +84,11 @@ input-only. See the
 [compatibility guide](https://github.com/yiblet/poirot/blob/master/docs/compatibility.md)
 for the full preservation contract.
 
-Read size quotas default to unlimited; structural and format validation still
-apply. Writing defaults to 32 MiB output, 32 MiB per expanded entry, 128 MiB total
-expanded entries and 10,000 entries, with no source-payload quota. Options are
-configuration, not consumed counters. Serialization completes before opening an
-output file; a filesystem error can still leave a partial file.
+Input byte quotas default to unlimited. Format validation still applies. All
+writers default to 32 MiB of output. XLSX also defaults to 32 MiB per expanded
+ZIP entry, 128 MiB total expanded bytes and 10,000 entries. The XLSX source-payload
+quota defaults to unlimited. Serialization completes before opening an output
+file. A filesystem error can still leave a partial file.
 
 Poirot decodes XLSX worksheet records directly from their package parts and
 reads BIFF8 XLS. See the package's `LICENSES` directory for upstream notices

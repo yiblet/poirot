@@ -199,9 +199,10 @@ TSV explicitly.
 | CSV and TSV (UTF-8) | Yes | Yes | One sheet of text on import and stored scalar values on export. |
 | Native snapshot | Yes | Yes | Poirot-only state; not an Excel interchange format. |
 
-Reading and saving use stored formula results without recalculating them. Call
-`Workbook::recalculate()` before saving when you need current results throughout
-the workbook; calculating selected outputs leaves other saved results unchanged.
+Reading and saving use stored formula results. `Workbook::recalculate()` updates
+results throughout a workbook with supported formulas. If evaluation reaches a
+fixed legacy array, recalculation fails and leaves the stored results intact.
+Calculating selected outputs leaves other saved results intact.
 
 CSV and TSV import literal fields as text, including numbers, leading zeroes and
 formula-like strings. Quoted empty fields become empty text. Unquoted empty
