@@ -36,49 +36,18 @@ pub(crate) fn bounds(
     }
     Ok(ranges)
 }
-/// Check sparse rectangular ownership using a row sweep without expanding cells.
+/// Check sparse array ownership without expanding cells.
 pub(super) fn validate_disjoint_ranges(
     arrays: &mut [(CellAddress, CellAddress)],
 ) -> Result<(), IoError> {
-    // SAFETY: The comparator keys constructed here contain only primitive u32
-    // fields, whose tuple order is total for every possible input coordinate.
-    arrays.sort_unstable_by_key(|(anchor, last)| (anchor.row, anchor.col, last.row, last.col));
-    let mut active = BTreeMap::<u32, u32>::new();
-    let mut endings = BTreeMap::<u32, Vec<u32>>::new();
-    for &(anchor, last) in arrays.iter() {
-        while endings
-            .first_key_value()
-            .is_some_and(|(end, _)| *end <= anchor.row)
-        {
-            if let Some((_, cols)) = endings.pop_first() {
-                for col in cols {
-                    active.remove(&col);
-                }
-            }
-        }
-        // SAFETY: Both queries have one unbounded endpoint, so their bounds
-        // cannot be reversed or equal excluded bounds for any u32 column.
-        if active
-            .range(..=anchor.col)
-            .next_back()
-            .is_some_and(|(_, end)| *end >= anchor.col)
-            || active
-                .range(anchor.col..)
-                .next()
-                .is_some_and(|(start, _)| *start <= last.col)
-        {
-            return Err(IoError::Read(
-                crate::WorkbookReadError::OverlappingArrayFormulaCacheRanges,
-            ));
-        }
-        active.insert(anchor.col, last.col);
-        endings
-            .entry(last.row.saturating_add(1))
-            .or_default()
-            .push(anchor.col);
+    if crate::rectangles::overlap(arrays) {
+        return Err(IoError::Read(
+            crate::WorkbookReadError::OverlappingArrayFormulaCacheRanges,
+        ));
     }
     Ok(())
 }
+
 /// Refuse to claim unrelated authored content or another anchor's caches inside
 /// a declared XLSX array rectangle. Each disjoint range uses a sparse stored query.
 pub(crate) fn validate_spills(workbook: &impl WorkbookSource) -> Result<(), IoError> {

@@ -4,17 +4,23 @@ use poirot_io::data::{
 };
 use poirot_io::{
     CellAddress, CellValue, FileFormat, IoError, ModelError, ReadIntoError, ReadOptions, TextRef,
-    WorkbookFeatureError, read_workbook_bytes_into, read_workbook_into, write_xlsx_to_buffer,
+    WorkbookFeatureError, WorksheetLayout, read_workbook_bytes_into, read_workbook_into,
+    write_xlsx_to_buffer,
 };
 use std::path::Path;
 
 struct ExternalSheet {
     labels: Vec<String>,
+    layout: Option<WorksheetLayout>,
 }
 
 impl SheetSource for ExternalSheet {
     fn name(&self) -> &str {
         "Labels"
+    }
+
+    fn layout(&self) -> Option<&WorksheetLayout> {
+        self.layout.as_ref()
     }
 
     fn cells(&self) -> impl Iterator<Item = (CellAddress, CellRef<'_>)> {
@@ -42,6 +48,7 @@ struct LabelSink {
     max_cells: usize,
     labels: Vec<String>,
     format: Option<FileFormat>,
+    layout: Option<WorksheetLayout>,
 }
 
 impl WorkbookSink for LabelSink {
@@ -58,6 +65,7 @@ impl WorkbookSink for LabelSink {
                         .push(format!("{}{}", self.prefix, text.to_utf8().unwrap()));
                 }
             }
+            WorkbookRecord::Layout(layout) => self.layout = Some(layout),
             WorkbookRecord::FileMetadata(metadata) => self.format = Some(metadata.format),
             _ => {}
         }
@@ -67,7 +75,12 @@ impl WorkbookSink for LabelSink {
 
 #[test]
 fn foreign_cells_roundtrip_into_a_configured_sink() {
+    let layout = WorksheetLayout {
+        row_heights: [(19, poirot_io::RowHeight::new(20.0).unwrap())].into(),
+        ..Default::default()
+    };
     let book = ExternalBook(ExternalSheet {
+        layout: Some(layout.clone()),
         labels: vec!["first & <1>".into(), "second 😺".into(), "_xD83D_\r".into()],
     });
     let bytes = write_xlsx_to_buffer(&book).unwrap();
@@ -76,6 +89,7 @@ fn foreign_cells_roundtrip_into_a_configured_sink() {
         max_cells: 3,
         labels: Vec::new(),
         format: None,
+        layout: None,
     };
     read_workbook_bytes_into(&bytes, ReadOptions::default(), &mut sink).unwrap();
     assert_eq!(
@@ -83,12 +97,14 @@ fn foreign_cells_roundtrip_into_a_configured_sink() {
         ["saved: first & <1>", "saved: second 😺", "saved: _xD83D_\r"]
     );
     assert_eq!(sink.format, Some(FileFormat::Xlsx));
+    assert_eq!(sink.layout, Some(layout));
 }
 
 #[test]
 fn sink_and_codec_errors_remain_distinct() {
     let source = ExternalBook(ExternalSheet {
         labels: vec!["stored".into()],
+        layout: None,
     });
     let bytes = write_xlsx_to_buffer(&source).unwrap();
     let mut sink = LabelSink {
@@ -96,6 +112,7 @@ fn sink_and_codec_errors_remain_distinct() {
         max_cells: 0,
         labels: Vec::new(),
         format: None,
+        layout: None,
     };
     let err = read_workbook_bytes_into(&bytes, ReadOptions::default(), &mut sink).unwrap_err();
     assert!(matches!(err, ReadIntoError::Sink(address) if address.to_string() == "A1"));
@@ -116,6 +133,7 @@ fn biff8_file_import_uses_the_same_sink_records() {
         max_cells: usize::MAX,
         labels: Vec::new(),
         format: None,
+        layout: None,
     };
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("crates/poirot-io/tests/fixtures/poi-StringFormulas.xls");
@@ -128,6 +146,7 @@ fn biff8_file_import_uses_the_same_sink_records() {
 fn importing_into_a_populated_poirot_workbook_preserves_its_records() {
     let source = ExternalBook(ExternalSheet {
         labels: vec!["incoming".into()],
+        layout: None,
     });
     let bytes = write_xlsx_to_buffer(&source).unwrap();
     let mut book = Workbook::new();

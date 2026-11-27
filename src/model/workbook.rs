@@ -109,6 +109,7 @@ impl Workbook {
             name,
             presentation: SheetPresentation::default(),
             tables: Vec::new(),
+            layout: None,
             cells: cell_pages::CellStore::default(),
             rows: std::collections::BTreeSet::new(),
             visibility: BTreeMap::new(),

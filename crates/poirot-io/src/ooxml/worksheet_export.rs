@@ -1,8 +1,9 @@
 //! Write sparse worksheet records and typed saved values to SpreadsheetML.
+use super::worksheet_layout::{write_columns, write_merges, write_views};
 use super::xml::{MAIN_NS, element, empty, write_event, xml_writer};
 use crate::CellAddress;
 use crate::IoError;
-use crate::data::{CellValueRef, SheetSource};
+use crate::data::{CellValueRef, SheetSource, explicit_rows};
 use quick_xml::{
     Writer,
     events::{BytesEnd, BytesStart, BytesText, Event},
@@ -56,11 +57,11 @@ fn write_cells(
     spills: &BTreeMap<CellAddress, CellAddress>,
     stored_formulas: &BTreeMap<CellAddress, String>,
 ) -> Result<(), IoError> {
-    let mut rows = sheet.rows().peekable();
+    let mut rows = explicit_rows(sheet).peekable();
     let mut cells = sheet.cells().peekable();
     while let Some(index) = match (rows.peek(), cells.peek()) {
-        (Some((row, _)), Some((at, _))) => Some((*row).min(at.row)),
-        (Some((row, _)), None) => Some(*row),
+        (Some((row, _, _)), Some((at, _))) => Some((*row).min(at.row)),
+        (Some((row, _, _)), None) => Some(*row),
         (None, Some((at, _))) => Some(at.row),
         (None, None) => None,
     } {
@@ -74,10 +75,14 @@ fn write_cells(
             .to_string();
         start.push_attribute(("r", number.as_str()));
         // OOXML has one row-hiding flag; the reader maps it back to `manually_hidden`.
-        let visibility = rows
-            .next_if(|(row, _)| *row == index)
-            .map(|(_, visibility)| visibility)
+        let (_, visibility, height) = rows
+            .next_if(|(row, _, _)| *row == index)
             .unwrap_or_default();
+        let height = height.map(|height| height.points().to_string());
+        if let Some(height) = &height {
+            start.push_attribute(("ht", height.as_str()));
+            start.push_attribute(("customHeight", "1"));
+        }
         if visibility.manually_hidden || visibility.filtered_out {
             start.push_attribute(("hidden", "1"));
         }
@@ -165,14 +170,7 @@ impl<'a, S: SheetSource> WorksheetExport<'a, S> {
     /// Prepare checked range and formula metadata for both XML passes.
     pub(super) fn new(sheet: &'a S, active: bool) -> Result<Self, IoError> {
         let mut bounds: Option<(CellAddress, CellAddress)> = None;
-        let mut stored_formulas = BTreeMap::new();
-        for (address, cell) in sheet.cells() {
-            address.validate()?;
-            if let Some(formula) = cell.formula
-                && let Cow::Owned(rewritten) = super::formula::stored_formula(formula)?
-            {
-                stored_formulas.insert(address, rewritten);
-            }
+        let mut include = |address: CellAddress| {
             bounds = Some(bounds.map_or((address, address), |(first, last)| {
                 (
                     CellAddress {
@@ -185,6 +183,22 @@ impl<'a, S: SheetSource> WorksheetExport<'a, S> {
                     },
                 )
             }));
+        };
+        let mut stored_formulas = BTreeMap::new();
+        for (address, cell) in sheet.cells() {
+            address.validate()?;
+            if let Some(formula) = cell.formula
+                && let Cow::Owned(rewritten) = super::formula::stored_formula(formula)?
+            {
+                stored_formulas.insert(address, rewritten);
+            }
+            include(address);
+        }
+        if let Some(layout) = sheet.layout() {
+            for range in &layout.merged_ranges {
+                include(range.first());
+                include(range.last());
+            }
         }
         let dimension = match bounds {
             Some((first, last)) if first != last => format!("{first}:{last}"),
@@ -219,15 +233,16 @@ impl<'a, S: SheetSource> WorksheetExport<'a, S> {
             write_event(&mut writer, Event::End(BytesEnd::new("sheetPr")))?;
         }
         empty(&mut writer, "dimension", &[("ref", &self.dimension)])?;
-        write_event(&mut writer, Event::Start(BytesStart::new("sheetViews")))?;
-        let mut view = BytesStart::new("sheetView");
-        view.push_attribute(("workbookViewId", "0"));
-        if self.active {
-            view.push_attribute(("tabSelected", "1"));
-        }
-        write_event(&mut writer, Event::Empty(view))?;
-        write_event(&mut writer, Event::End(BytesEnd::new("sheetViews")))?;
+        let layout = self.sheet.layout();
+        write_views(
+            &mut writer,
+            self.active,
+            layout.and_then(|layout| layout.frozen_panes),
+        )?;
         empty(&mut writer, "sheetFormatPr", &[("defaultRowHeight", "15")])?;
+        if let Some(layout) = layout {
+            write_columns(&mut writer, &layout.column_widths)?;
+        }
         write_event(&mut writer, Event::Start(BytesStart::new("sheetData")))?;
         write_cells(
             &mut writer,
@@ -238,6 +253,9 @@ impl<'a, S: SheetSource> WorksheetExport<'a, S> {
             &self.stored_formulas,
         )?;
         write_event(&mut writer, Event::End(BytesEnd::new("sheetData")))?;
+        if let Some(layout) = layout {
+            write_merges(&mut writer, &layout.merged_ranges)?;
+        }
         write_event(&mut writer, Event::End(BytesEnd::new("worksheet")))
     }
 }

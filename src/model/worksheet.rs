@@ -3,8 +3,8 @@ use crate::model::cell::normalize_formula;
 use crate::model::{
     Cell, CellAddress, CellStyle, CellValue, RowVisibility, WorksheetCells, cell_pages,
 };
-use poirot_io::{ModelError, SheetPresentation};
-use std::collections::BTreeMap;
+use poirot_io::{ModelError, SheetPresentation, WorksheetLayout};
+use std::{collections::BTreeMap, sync::Arc};
 
 /// Validate sheet-name spelling before storing it in the workbook.
 pub(super) fn validate_sheet_name(name: &str) -> Result<(), ModelError> {
@@ -48,6 +48,7 @@ pub struct Worksheet {
     pub(super) name: String,
     pub(super) presentation: SheetPresentation,
     pub(crate) tables: Vec<super::WorksheetTable>,
+    pub(super) layout: Option<Arc<WorksheetLayout>>,
     pub(super) cells: cell_pages::CellStore,
     pub(super) rows: std::collections::BTreeSet<u32>,
     pub(super) visibility: BTreeMap<u32, RowVisibility>,
@@ -63,6 +64,7 @@ impl Worksheet {
             name,
             presentation: SheetPresentation::default(),
             tables: Vec::new(),
+            layout: None,
             cells: cell_pages::CellStore::default(),
             rows: std::collections::BTreeSet::new(),
             visibility: BTreeMap::new(),
@@ -116,6 +118,19 @@ impl Worksheet {
     pub fn set_presentation(&mut self, presentation: SheetPresentation) {
         self.presentation = presentation;
     }
+    /// Borrow frozen panes, explicit dimensions and merged ranges when present.
+    pub fn layout(&self) -> Option<&WorksheetLayout> {
+        self.layout.as_deref()
+    }
+
+    /// Replace sparse layout. Rows with explicit heights acquire row presence.
+    pub fn set_layout(&mut self, layout: WorksheetLayout) -> Result<(), ModelError> {
+        layout.validate()?;
+        self.rows.extend(layout.row_heights.keys().copied());
+        self.layout = (!layout.is_empty()).then(|| Arc::new(layout));
+        Ok(())
+    }
+
     /// Borrow the coordinate-ordered view of stored cells.
     pub fn cells(&self) -> WorksheetCells<'_> {
         self.cells.cells()

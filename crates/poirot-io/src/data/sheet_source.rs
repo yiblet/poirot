@@ -1,5 +1,5 @@
 use super::cell_ref::CellRef;
-use crate::{CellAddress, RowVisibility, SavedArrayKind, SheetPresentation};
+use crate::{CellAddress, RowVisibility, SavedArrayKind, SheetPresentation, WorksheetLayout};
 
 /// Repeatable view of a sheet's saved records for export.
 ///
@@ -23,6 +23,10 @@ pub trait SheetSource {
     /// Read persisted worksheet presentation.
     fn presentation(&self) -> SheetPresentation {
         SheetPresentation::default()
+    }
+    /// Borrow optional sparse view, dimension and merge records.
+    fn layout(&self) -> Option<&WorksheetLayout> {
+        None
     }
     /// Iterate declared saved array extents without expanding their coordinates.
     fn spill_extents(&self) -> impl Iterator<Item = (CellAddress, CellAddress)> {

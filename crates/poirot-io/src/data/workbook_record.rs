@@ -1,12 +1,12 @@
 use crate::{
     Cell, CellAddress, DateSystem, FileMetadata, NamedRange, RowVisibility, SavedArrayKind,
-    SheetPresentation, StyleContext,
+    SheetPresentation, StyleContext, WorksheetLayout,
 };
 
 /// An owned workbook record delivered by an import codec.
 ///
 /// A workbook header precedes defined names and sheets. Each sheet record starts
-/// a new sheet. Rows, cells and saved arrays belong to the current sheet. Array
+/// a new sheet. A layout record, when present, precedes rows, cells and saved arrays. Array
 /// anchors are ordinary cell records and precede their extents and cached children.
 /// File metadata is delivered after the last sheet.
 #[derive(Debug)]
@@ -27,6 +27,8 @@ pub enum WorkbookRecord {
         /// Persisted appearance and visibility.
         presentation: SheetPresentation,
     },
+    /// Nonempty sparse layout belonging to the current sheet.
+    Layout(WorksheetLayout),
     /// Presence and visibility of an explicit row.
     Row {
         /// Zero-based row index.

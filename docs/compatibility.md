@@ -224,6 +224,12 @@ calculated columns, or a filter that ends above the table bottom. Ordinary cell
 edits leave table bounds as authored. After growth, start a new evaluation or
 overlay to read the expanded layout.
 
+XLSX preserves frozen panes in the primary view, explicit row heights and
+column widths, and merged ranges. Use `Worksheet::layout` and
+`Worksheet::set_layout` to inspect or edit these sparse records. Merges
+preserve file layout and do not change cell values during an edit. The evaluator
+does not use merge geometry to decide whether an array can spill.
+
 XLSX import omits unreferenced fonts with unsupported indexed colors and reports
 the loss. A cell or named-style format that references such a font produces an
 `InvalidIndexedColor` error.
@@ -237,9 +243,9 @@ and `files::ReadOptions` or `files::ResourceBudget`; configure export limits wit
 `files::WriteOptions`. See [resource configuration](resources.md) for defaults and
 failure types.
 
-Native snapshots retain source and calculation state. Source schema 8 restores
-with its dynamic-array behavior. Prepared data from a different source schema or
-engine revision is discarded, or refused under `RequireCompatible`. See
+Native snapshots retain source and calculation state. Source schemas 8 and 9
+restore with empty worksheet layout. Schema 8 retains its dynamic-array behavior.
+Prepared data from a different source schema or engine revision is discarded, or refused under `RequireCompatible`. See
 [restoring native state](evaluation.md#restore-native-state).
 
 ### Known incompatibilities
@@ -254,11 +260,14 @@ encryption failures have a `BiffRepresentationError` source. Encrypted XLSX uses
 | Encrypted XLS (XOR, RC4 or CryptoAPI), including files encrypted with Excel's default password | Refuses the file; Poirot does not decrypt. | `BiffRepresentationError::EncryptedXls` |
 | Password-protected (encrypted) XLSX | Refuses the file; Poirot does not decrypt. | `PreflightError::EncryptedXlsx` |
 | Saving as XLS | Not available; every save writes XLSX. | No XLS save API |
+| XLS worksheet layout | Omits freeze panes, dimensions and merged ranges. | Warning: `XLS charts, macros, drawings, rich styles, ...` |
 | XLS styles and number formats | Not decoded; cells import with the default style. | Warning: `XLS raw number formats are not retained; ...` |
 | XLS formula tokens Poirot cannot decode, including legacy array formulas entered with Ctrl+Shift+Enter | Keeps the saved value without a formula. | Warning: `Unsupported BIFF formula tokens on sheet N at <cell>` (`N` counts from 0) |
 | XLSX legacy array formulas (Ctrl+Shift+Enter) | Preserves the anchor formula, fixed extent and saved results on read and save. | Evaluation returns `FixedArrayEvaluation` when it needs the fixed array. |
 | Shared formulas | Every cell gets an independent formula. Saves write independent formulas unless you supply shared provenance. | No warning |
-| Charts, drawings, macros, conditional formats, data validation, external links, merged cells and other unmodeled parts | Omitted. Original XML and unknown attributes are not kept. | Warning: `XLSX charts, macros, drawings, ...` or `XLS charts, macros, drawings, rich styles, ...` |
+| Charts, drawings, macros, conditional formats, data validation, external links and other unmodeled parts | Omitted. Original XML and unknown attributes are not kept. | Warning: `XLSX charts, macros, drawings, ...` or `XLS charts, macros, drawings, rich styles, ...` |
+| Movable split panes and additional worksheet views (XLSX) | Keeps frozen panes from the primary view. | Warning when omitting a pane |
+| Column hiding, grouping and best fit (XLSX) | Keeps explicit widths. | Warning when omitting a column setting |
 | Gradient fills, diagonal borders, named styles and row/column style inheritance (XLSX) | Omitted or flattened into cell styles. | Warning: `Unsupported XLSX style records omitted ...` or `XLSX row/column style inheritance is omitted` |
 | Rich text runs | Imported as plain text. | No separate warning |
 | Print areas, print titles and filter ranges (XLSX) | Omitted. | No warning |

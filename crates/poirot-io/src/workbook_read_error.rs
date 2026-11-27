@@ -1,6 +1,14 @@
 /// Typed conditions reported by WorkbookRead operations.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum WorkbookReadError {
+    /// A frozen split must count whole rows or columns.
+    #[error("invalid frozen pane count {value:?} for {attribute}")]
+    InvalidFrozenPaneCount {
+        /// SpreadsheetML split attribute.
+        attribute: &'static str,
+        /// Rejected numeric spelling.
+        value: String,
+    },
     /// A required SpreadsheetML part has an unexpected root.
     #[error("invalid SpreadsheetML root element")]
     InvalidSpreadsheetRoot,

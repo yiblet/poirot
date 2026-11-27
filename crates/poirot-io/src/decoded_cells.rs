@@ -31,7 +31,7 @@ pub(super) fn identifier_warnings<'a>(
 pub(super) fn fidelity_warnings(format: crate::FileFormat) -> Vec<ImportDiagnostic> {
     let detail = match format {
         crate::FileFormat::Xlsx => {
-            "XLSX charts, macros, drawings, conditional formats, validations, links, merge layout and opaque records are not preserved; ordinary cell styles retain the supported typed subset"
+            "XLSX charts, macros, drawings, conditional formats, validations, links and opaque records are not preserved; ordinary cell styles retain the supported typed subset"
         }
         crate::FileFormat::Xls => {
             "XLS charts, macros, drawings, rich styles, validations, links, merge layout and opaque records are not preserved"

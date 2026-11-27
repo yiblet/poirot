@@ -242,3 +242,184 @@ fn hidden_rows_with_and_without_cells_survive_save_and_keep_subtotal_109() {
         reopened
     );
 }
+
+/// Hand-authored worksheet layout in SpreadsheetML order, including a later view.
+const WORKSHEET_LAYOUT: &str = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetPr><tabColor rgb="FF123456"/></sheetPr>
+  <sheetViews>
+    <sheetView workbookViewId="0"><pane xSplit="2.0" ySplit="3" topLeftCell="D6" state="frozenSplit"/></sheetView>
+    <sheetView workbookViewId="1"><pane xSplit="1" topLeftCell="B1" state="frozen"/></sheetView>
+  </sheetViews>
+  <cols><col min="2" max="4" width="12.75" customWidth="1"/></cols>
+  <sheetData>
+    <row r="1" ht="24.5" customHeight="1" hidden="1"><c r="A1"><v>42</v></c></row>
+    <row r="4000" ht="32"/>
+  </sheetData>
+  <mergeCells count="2"><mergeCell ref="A1:D2"/><mergeCell ref="E1:F2"/></mergeCells>
+</worksheet>"#;
+
+fn fixture_worksheet(source: &str) -> Vec<u8> {
+    let mut workbook = Workbook::new();
+    workbook.add_sheet("Layout").unwrap();
+    let blank = write_xlsx_to_buffer(&workbook).unwrap();
+    rewrite(&blank, |name, existing| {
+        if name == "xl/worksheets/sheet1.xml" {
+            source.as_bytes().to_vec()
+        } else {
+            existing
+        }
+    })
+}
+
+fn worksheet_xml(bytes: &[u8]) -> String {
+    let (_, sheet) = parts(bytes)
+        .into_iter()
+        .find(|(name, _)| name == "xl/worksheets/sheet1.xml")
+        .unwrap();
+    String::from_utf8(sheet).unwrap()
+}
+
+#[test]
+fn authored_layout_is_independently_checked_and_survives_edits_and_saves() {
+    use poirot::model::{ColumnWidth, FrozenPaneState, FrozenPanes, MergedRange, RowHeight};
+    use poirot_io::{CellAddress, CellValue, WriteOptions, plan_xlsx_export};
+    let address = |source: &str| source.parse::<CellAddress>().unwrap();
+    let mut workbook =
+        read_workbook_bytes::<Workbook>(&fixture_worksheet(WORKSHEET_LAYOUT)).unwrap();
+    let sheet = workbook.sheet(0).unwrap();
+    let layout = sheet.layout().unwrap();
+    let freeze = layout.frozen_panes.unwrap();
+    assert_eq!((freeze.rows(), freeze.columns()), (3, 2));
+    assert_eq!(freeze.top_left(), address("D6"));
+    assert_eq!(freeze.state(), FrozenPaneState::FrozenSplit);
+    assert_eq!(layout.row_heights.get(&0).unwrap().points(), 24.5);
+    assert_eq!(layout.row_heights.get(&3999).unwrap().points(), 32.0);
+    let width = layout.column_widths[0];
+    assert_eq!((width.first(), width.last(), width.width()), (1, 3, 12.75));
+    assert_eq!(layout.merged_ranges[0].first(), address("A1"));
+    assert_eq!(layout.merged_ranges[0].last(), address("D2"));
+    assert_eq!(layout.merged_ranges[1].first(), address("E1"));
+    assert_eq!(layout.merged_ranges[1].last(), address("F2"));
+    assert_eq!(sheet.presentation().tab_color, Some([18, 52, 86]));
+    assert!(sheet.row_visibility(0).manually_hidden);
+    assert_eq!(sheet.row_indices().collect::<Vec<_>>(), [0, 3999]);
+    assert_eq!(sheet.cells().len(), 1);
+    assert_eq!(
+        sheet.get("A1").unwrap().unwrap().value,
+        CellValue::Number(42.0)
+    );
+    assert!(
+        workbook
+            .file_metadata
+            .as_ref()
+            .unwrap()
+            .import_warnings
+            .iter()
+            .any(|warning| warning
+                .detail
+                .contains("panes outside the primary worksheet view"))
+    );
+
+    let saved = worksheet_xml(&write_xlsx_to_buffer(&workbook).unwrap());
+    assert!(saved.contains(r#"<pane xSplit="2" ySplit="3" topLeftCell="D6" activePane="bottomRight" state="frozenSplit"/>"#), "{saved}");
+    assert!(!saved.contains("workbookViewId=\"1\""), "{saved}");
+
+    let mut edited = layout.clone();
+    edited.frozen_panes = Some(FrozenPanes::new(5, 0, None, FrozenPaneState::Frozen).unwrap());
+    edited.column_widths = vec![ColumnWidth::new(0, poirot_io::MAX_COLUMNS - 1, 13.5).unwrap()];
+    edited
+        .row_heights
+        .insert(poirot_io::MAX_ROWS - 1, RowHeight::new(18.0).unwrap());
+    edited.merged_ranges = vec![MergedRange::new(address("B2"), address("F3")).unwrap()];
+    let sheet = workbook.sheet_mut(0).unwrap();
+    sheet.set_layout(edited.clone()).unwrap();
+    assert!(sheet.remove_row(3999).unwrap());
+    edited.row_heights.remove(&3999);
+    assert_eq!(sheet.layout(), Some(&edited));
+    assert_eq!(
+        sheet.row_indices().collect::<Vec<_>>(),
+        [0, poirot_io::MAX_ROWS - 1]
+    );
+
+    let plan = plan_xlsx_export(&workbook, WriteOptions::default()).unwrap();
+    assert_eq!(plan.row_count(), 2);
+    assert_eq!(plan.cell_count(), 1);
+    let bytes = plan.execute().unwrap();
+    let xml = worksheet_xml(&bytes);
+    assert!(
+        xml.contains(
+            r#"<pane ySplit="5" topLeftCell="A6" activePane="bottomLeft" state="frozen"/>"#
+        ),
+        "{xml}"
+    );
+    assert!(
+        xml.contains(r#"<row r="1" ht="24.5" customHeight="1" hidden="1">"#),
+        "{xml}"
+    );
+    assert!(
+        xml.contains(r#"<row r="1048576" ht="18" customHeight="1">"#),
+        "{xml}"
+    );
+    assert!(
+        xml.contains(r#"<col min="1" max="16384" width="13.5" customWidth="1"/>"#),
+        "{xml}"
+    );
+    assert!(xml.contains(r#"<mergeCell ref="B2:F3"/>"#), "{xml}");
+    assert!(xml.find("<cols>") < xml.find("<sheetData>"));
+    assert!(xml.find("</sheetData>") < xml.find("<mergeCells"));
+    assert!(!xml.contains("r=\"4000\""), "{xml}");
+
+    let reopened = read_workbook_bytes::<Workbook>(&bytes).unwrap();
+    assert_eq!(reopened.sheet(0).unwrap(), workbook.sheet(0).unwrap());
+    let snapshot = workbook.save_snapshot().to_buffer().unwrap();
+    let restored = poirot::eval::artifact::decode(
+        &snapshot,
+        Default::default(),
+        poirot::eval::artifact::PreparedPolicy::SourceOnly,
+    )
+    .unwrap();
+    assert_eq!(
+        restored.workbook().sheet(0).unwrap(),
+        workbook.sheet(0).unwrap()
+    );
+}
+
+#[test]
+fn movable_splits_are_reported_and_malformed_layout_is_rejected() {
+    use poirot_io::{IoError, ModelError, WorkbookReadError};
+    let split = WORKSHEET_LAYOUT
+        .replace("state=\"frozenSplit\"", "state=\"split\"")
+        .replace("xSplit=\"2.0\"", "xSplit=\"6150.5\"");
+    let movable = read_workbook_bytes::<Workbook>(&fixture_worksheet(&split)).unwrap();
+    assert_eq!(
+        movable.sheet(0).unwrap().layout().unwrap().frozen_panes,
+        None
+    );
+    assert!(
+        movable
+            .file_metadata
+            .unwrap()
+            .import_warnings
+            .iter()
+            .any(|warning| warning.detail.contains("movable splits"))
+    );
+
+    let invalid = WORKSHEET_LAYOUT.replace("xSplit=\"2.0\"", "xSplit=\"2.5\"");
+    assert!(matches!(
+        read_workbook_bytes::<Workbook>(&fixture_worksheet(&invalid)),
+        Err(IoError::Read(WorkbookReadError::InvalidFrozenPaneCount {
+            attribute: "xSplit",
+            ..
+        }))
+    ));
+    let invalid = WORKSHEET_LAYOUT.replace("E1:F2", "D2:F2");
+    assert!(matches!(
+        read_workbook_bytes::<Workbook>(&fixture_worksheet(&invalid)),
+        Err(IoError::Model(ModelError::OverlappingMergedRanges))
+    ));
+    let invalid = WORKSHEET_LAYOUT.replace("width=\"12.75\"", "width=\"256\"");
+    assert!(matches!(
+        read_workbook_bytes::<Workbook>(&fixture_worksheet(&invalid)),
+        Err(IoError::Model(ModelError::InvalidColumnWidth { .. }))
+    ));
+}

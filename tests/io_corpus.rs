@@ -156,6 +156,9 @@ fn compare_sheets(left: &Worksheet, right: &Worksheet) -> Result<(), String> {
     if left.name() != right.name() || left.presentation() != right.presentation() {
         return Err("sheet name or presentation changed".into());
     }
+    if left.layout() != right.layout() {
+        return Err("worksheet layout differs".into());
+    }
     if left.row_indices().ne(right.row_indices())
         || left
             .row_visibility_entries()

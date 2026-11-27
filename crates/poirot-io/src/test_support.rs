@@ -2,7 +2,7 @@
 use crate::data::{CellRef, SheetSource, WorkbookRecord, WorkbookSink, WorkbookSource};
 use crate::{
     Cell, CellAddress, CellValue, DateSystem, FileMetadata, ModelError, NamedRange, RowVisibility,
-    SavedArrayKind, SheetPresentation, StyleContext,
+    SavedArrayKind, SheetPresentation, StyleContext, WorksheetLayout,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -15,6 +15,7 @@ pub struct Worksheet {
     pub(super) rows: BTreeSet<u32>,
     visibility: BTreeMap<u32, RowVisibility>,
     presentation: SheetPresentation,
+    layout: Option<WorksheetLayout>,
     extents: BTreeMap<CellAddress, (CellAddress, String, SavedArrayKind)>,
     children: BTreeMap<CellAddress, (CellAddress, Option<Cell>)>,
 }
@@ -76,6 +77,10 @@ impl SheetSource for Worksheet {
     fn presentation(&self) -> SheetPresentation {
         self.presentation
     }
+    fn layout(&self) -> Option<&WorksheetLayout> {
+        self.layout.as_ref()
+    }
+
     fn spill_extents(&self) -> impl Iterator<Item = (CellAddress, CellAddress)> {
         self.extents.iter().filter_map(|(at, (last, formula, _))| {
             (self.get(*at)?.formula.as_ref()? == formula).then_some((*at, *last))
@@ -221,6 +226,9 @@ impl WorkbookSink for Workbook {
             WorkbookRecord::DefinedName(name) => self.named_ranges.push(name),
             WorkbookRecord::Sheet { name, presentation } => {
                 self.add_sheet(name)?.presentation = presentation
+            }
+            WorkbookRecord::Layout(layout) => {
+                self.current_sheet()?.layout = Some(layout);
             }
             WorkbookRecord::Row { index, visibility } => {
                 self.current_sheet()?

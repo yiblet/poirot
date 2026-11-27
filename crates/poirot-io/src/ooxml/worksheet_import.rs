@@ -1,12 +1,13 @@
 //! Sparse decoding of SpreadsheetML worksheet records into caller-owned storage.
 use super::shared_import::SharedImport;
 use super::text::{decode, rich};
+use super::worksheet_layout::{read_column, read_merge, read_views};
 use super::xml::{attr, children, ns_text, spreadsheet_reader, xml};
 use crate::cell::normalize_formula;
 use crate::decoded_sheet::DecodedSheet;
 use crate::{
     Cell, CellAddress, CellError, CellStyle, CellValue, ExcelText, ImportDiagnostic,
-    ImportDiagnosticKind, IoError, ModelError, WorkbookFeatureError, WorkbookReadError,
+    ImportDiagnosticKind, IoError, ModelError, RowHeight, WorkbookFeatureError, WorkbookReadError,
     XmlCodecError,
 };
 use quick_xml::{NsReader, events::BytesStart};
@@ -24,6 +25,8 @@ pub(crate) fn decode_worksheet(
     let mut formulas = SharedImport::default();
     let mut sheet = DecodedSheet::default();
     let mut range_styles = false;
+    let mut omitted_panes = false;
+    let mut omitted_column_settings = false;
     let mut next_row = 0;
     children(&mut reader, |reader, e| {
         match e.local_name().as_ref() {
@@ -32,11 +35,28 @@ pub(crate) fn decode_worksheet(
                     presentation.tab_color = Some(color);
                 }
             }
+            "sheetViews" => read_views(reader, &mut sheet.layout.frozen_panes, &mut omitted_panes)?,
             "cols" => children(reader, |reader, column| {
                 if column.local_name().as_ref() == "col" {
                     range_styles |= attr(&column, "style")?.is_some();
+                    for flag in ["hidden", "bestFit", "collapsed"] {
+                        omitted_column_settings |=
+                            matches!(attr(&column, flag)?.as_deref(), Some("1" | "true"));
+                    }
+                    omitted_column_settings |=
+                        attr(&column, "outlineLevel")?.is_some_and(|level| level != "0");
+                    if let Some(width) = read_column(&column)? {
+                        sheet.layout.column_widths.push(width);
+                    }
                 }
                 reader.read_to_end(column.name()).map_err(xml)?;
+                Ok(())
+            })?,
+            "mergeCells" => children(reader, |reader, merge| {
+                if merge.local_name().as_ref() == "mergeCell" {
+                    sheet.layout.merged_ranges.push(read_merge(&merge)?);
+                }
+                reader.read_to_end(merge.name()).map_err(xml)?;
                 Ok(())
             })?,
             "sheetData" => children(reader, |reader, entry| {
@@ -46,6 +66,12 @@ pub(crate) fn decode_worksheet(
                 }
                 let row = row_address(&entry, next_row)?;
                 range_styles |= attr(&entry, "s")?.is_some();
+                if let Some(height) = attr(&entry, "ht")? {
+                    let height = RowHeight::new(
+                        height.parse().map_err(XmlCodecError::Number).map_err(xml)?,
+                    )?;
+                    sheet.layout.row_heights.insert(row.row, height);
+                }
                 let manually_hidden =
                     matches!(attr(&entry, "hidden")?.as_deref(), Some("1" | "true"));
                 let visibility = sheet.rows.entry(row.row).or_default();
@@ -93,7 +119,21 @@ pub(crate) fn decode_worksheet(
         .map(|&(anchor, last, _)| (anchor, last))
         .collect();
     super::spill::validate_disjoint_ranges(&mut ranges)?;
+    sheet.layout.validate()?;
     sheet.presentation = presentation;
+    if omitted_panes {
+        warnings.push(ImportDiagnostic {
+            kind: ImportDiagnosticKind::RepresentationLoss,
+            detail: "XLSX movable splits and panes outside the primary worksheet view are omitted"
+                .into(),
+        });
+    }
+    if omitted_column_settings {
+        warnings.push(ImportDiagnostic {
+            kind: ImportDiagnosticKind::RepresentationLoss,
+            detail: "XLSX column hiding, grouping and best-fit settings are omitted".into(),
+        });
+    }
     if range_styles {
         warnings.push(ImportDiagnostic {
             kind: ImportDiagnosticKind::RepresentationLoss,

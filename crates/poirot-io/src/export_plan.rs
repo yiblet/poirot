@@ -33,9 +33,10 @@ pub struct ExportFeatures {
     pub visual_styles: bool,
 }
 /// Pure inspection of an immutable source. Its borrow prevents stale snapshots.
-/// Source bytes count UTF-8 payloads for scalar text and two bytes per unit for raw UTF16 text, eight bytes per scalar and 24 bytes per
-/// written row (a bounded row-record charge), not XML size or
-/// peak memory. Exact ZIP expansion/output budgets are checked during execution.
+/// Source bytes count UTF-8 scalar text, two bytes per raw UTF-16 unit, eight
+/// bytes per other scalar and 24 bytes per written row. Layout adds eight bytes
+/// per row height, 16 per column-width span or merge, and 17 for frozen panes.
+/// Execution checks the exact ZIP expansion and output sizes separately.
 ///
 /// ```rust
 /// use poirot_io::{IoError, WriteOptions, plan_xlsx_export};
@@ -73,7 +74,7 @@ impl<'a, W: WorkbookSource> ExportPlan<'a, W> {
     pub fn cell_count(&self) -> usize {
         self.cell_count
     }
-    /// Return the number of rows to encode, including rows implied by stored cells.
+    /// Return the number of rows to encode, including rows implied by cells or heights.
     pub fn row_count(&self) -> usize {
         self.row_count
     }
@@ -140,7 +141,19 @@ pub fn plan_xlsx_export<W: WorkbookSource>(
     for sheet in workbook.sheets() {
         let mut sheet_text_bytes = 0u64;
         charge(sheet.name().len())?;
-        let mut rows = sheet.rows().peekable();
+        if let Some(layout) = sheet.layout() {
+            layout.validate()?;
+            if layout.frozen_panes.is_some() {
+                charge(17)?;
+            }
+            for _ in &layout.column_widths {
+                charge(16)?;
+            }
+            for _ in &layout.merged_ranges {
+                charge(16)?;
+            }
+        }
+        let mut rows = crate::data::explicit_rows(sheet).peekable();
         let mut last_row = None;
         let mut count_row = |row| {
             crate::CellAddress::new(row, 0)?;
@@ -150,9 +163,9 @@ pub fn plan_xlsx_export<W: WorkbookSource>(
             Ok::<(), IoError>(())
         };
         for (address, cell) in sheet.cells() {
-            while let Some((row, _)) = rows.next_if(|(row, _)| *row <= address.row) {
+            while let Some((row, _, height)) = rows.next_if(|(row, _, _)| *row <= address.row) {
                 count_row(row)?;
-                charge(24)?;
+                charge(24 + 8 * usize::from(height.is_some()))?;
                 last_row = Some(row);
             }
             if last_row != Some(address.row) {
@@ -199,9 +212,9 @@ pub fn plan_xlsx_export<W: WorkbookSource>(
             }
             crate::numeric_representation::check(sheet.name(), address, cell)?;
         }
-        for (row, _) in rows {
+        for (row, _, height) in rows {
             count_row(row)?;
-            charge(24)?;
+            charge(24 + 8 * usize::from(height.is_some()))?;
         }
     }
     for name in workbook.named_ranges() {

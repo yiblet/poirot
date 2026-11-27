@@ -69,9 +69,13 @@ blank cells. Immutable `VisualStyle` payloads share presentation; `StyleContext`
 retains default style, theme bytes and the indexed palette. Colors preserve source
 identity rather than promising resolved RGB values.
 
+XLSX retains frozen panes in the primary view, explicit row heights and
+column widths, and merged ranges. Sinks receive these as
+`WorkbookRecord::Layout`. Sources return them from `SheetSource::layout`.
+
 Charts, drawings, macros, conditional formatting, gradient fills, diagonal borders,
 row/column style inheritance and unknown formula attributes are not preserved.
-Layout and font rendering are outside this crate's scope. BIFF8 XLS import supports
+Layout rendering is outside this crate's scope. BIFF8 XLS import supports
 sparse records, names, formula tokens and exact strings, but does not recover number
 formats or visual styles; unsupported formula token families retain saved values
 and add warnings. BIFF5 and earlier and encrypted workbooks are refused. XLS is

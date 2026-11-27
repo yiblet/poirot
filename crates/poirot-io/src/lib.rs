@@ -66,9 +66,13 @@
 //! retains default style, theme bytes and the indexed palette. Colors preserve source
 //! identity rather than promising resolved RGB values.
 //!
+//! XLSX retains frozen panes in the primary view, explicit row heights and
+//! column widths, and merged ranges. Sinks receive these as
+//! `WorkbookRecord::Layout`. Sources return them from `SheetSource::layout`.
+//!
 //! Charts, drawings, macros, conditional formatting, gradient fills, diagonal borders,
 //! row/column style inheritance and unknown formula attributes are not preserved.
-//! Layout and font rendering are outside this crate's scope. BIFF8 XLS import supports
+//! Layout rendering is outside this crate's scope. BIFF8 XLS import supports
 //! sparse records, names, formula tokens and exact strings, but does not recover number
 //! formats or visual styles; unsupported formula token families retain saved values
 //! and add warnings. BIFF5 and earlier and encrypted workbooks are refused. XLS is
@@ -85,6 +89,14 @@
 //! Poirot decodes XLSX worksheet records directly from their package parts and
 //! reads BIFF8 XLS. See the package's `LICENSES` directory for upstream notices
 //! and provenance.
+
+mod column_width;
+mod frozen_pane_state;
+mod frozen_panes;
+mod merged_range;
+mod rectangles;
+mod row_height;
+mod worksheet_layout;
 
 mod allocation_error;
 mod biff_representation_error;
@@ -196,6 +208,13 @@ pub use totals_row_function::TotalsRowFunction;
 pub use workbook_records::NamedRange;
 pub use worksheet_records::{SheetPresentation, SheetVisibility};
 pub use worksheet_table::WorksheetTable;
+
+pub use column_width::ColumnWidth;
+pub use frozen_pane_state::FrozenPaneState;
+pub use frozen_panes::FrozenPanes;
+pub use merged_range::MergedRange;
+pub use row_height::RowHeight;
+pub use worksheet_layout::WorksheetLayout;
 
 /// Borrowed export and direct streaming import contracts.
 pub mod data;

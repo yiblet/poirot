@@ -1,36 +1,15 @@
 //! Source schema 8 migration for snapshots written before array kinds were stored.
-use super::{Sheet, Snapshot, SnapshotCell};
-use crate::model::{
-    Cell, CellAddress, CellStyle, DateSystem, FileMetadata, NamedRange, RowVisibility,
-    SavedArrayKind, SavedSpillExtent, SheetPresentation, StyleContext,
-};
+
+use super::Snapshot;
+use super::legacy_snapshot::LegacySnapshot;
+use crate::model::{CellAddress, SavedArrayKind, SavedSpillExtent};
 use serde::Deserialize;
-use std::borrow::Cow;
 
-/// Decode the previous source wire schema independently of the current source layout.
+/// Decode source schema 8 without reading array kinds or worksheet layout.
 #[derive(Deserialize)]
 #[cfg_attr(test, derive(serde::Serialize))]
-pub(crate) struct SnapshotV8 {
-    sheets: Vec<SheetV8>,
-    date_system: DateSystem,
-    names: Vec<NamedRange>,
-    file_metadata: Option<FileMetadata>,
-    styles: Vec<CellStyle>,
-    style_context: StyleContext,
-}
-
-/// Previously serialized worksheet and its unclassified spill extents.
-#[derive(Deserialize)]
-#[cfg_attr(test, derive(serde::Serialize))]
-struct SheetV8 {
-    name: String,
-    presentation: SheetPresentation,
-    rows: Vec<u32>,
-    visibility: Vec<(u32, RowVisibility)>,
-    cells: Vec<SnapshotCell<'static>>,
-    spill_cache: Vec<(CellAddress, CellAddress, Option<Cow<'static, Cell>>)>,
-    spill_extents: Vec<(CellAddress, SpillExtentV8)>,
-}
+#[serde(transparent)]
+pub(crate) struct SnapshotV8(LegacySnapshot<SpillExtentV8>);
 
 /// Schema 8 treated every saved array footprint as dynamic.
 #[derive(Deserialize)]
@@ -40,42 +19,20 @@ struct SpillExtentV8 {
     formula: String,
 }
 
-impl SnapshotV8 {
-    /// Convert the decoded source and preserve schema 8's dynamic spill behavior.
-    pub(crate) fn upgrade(self) -> Snapshot<'static> {
-        Snapshot {
-            sheets: self
-                .sheets
-                .into_iter()
-                .map(|sheet| Sheet {
-                    name: Cow::Owned(sheet.name),
-                    presentation: sheet.presentation,
-                    rows: sheet.rows,
-                    visibility: sheet.visibility,
-                    cells: sheet.cells,
-                    spill_cache: sheet.spill_cache,
-                    spill_extents: sheet
-                        .spill_extents
-                        .into_iter()
-                        .map(|(anchor, extent)| {
-                            (
-                                anchor,
-                                SavedSpillExtent {
-                                    last: extent.last,
-                                    formula: extent.formula,
-                                    kind: SavedArrayKind::Dynamic,
-                                },
-                            )
-                        })
-                        .collect(),
-                })
-                .collect(),
-            date_system: self.date_system,
-            names: Cow::Owned(self.names),
-            file_metadata: self.file_metadata,
-            styles: self.styles.into_iter().map(Cow::Owned).collect(),
-            style_context: self.style_context,
+impl From<SpillExtentV8> for SavedSpillExtent {
+    fn from(extent: SpillExtentV8) -> Self {
+        Self {
+            last: extent.last,
+            formula: extent.formula,
+            kind: SavedArrayKind::Dynamic,
         }
+    }
+}
+
+impl SnapshotV8 {
+    /// Convert schema 8 source and preserve its dynamic spill behavior.
+    pub(crate) fn upgrade(self) -> Snapshot<'static> {
+        self.0.upgrade()
     }
 }
 
@@ -83,13 +40,16 @@ impl SnapshotV8 {
 mod tests {
     use super::*;
     use crate::model::snapshot::Value;
+    use crate::model::snapshot::legacy_sheet::LegacySheet;
+    use crate::model::{CellStyle, DateSystem, SheetPresentation, StyleContext};
+    use std::borrow::Cow;
 
     #[test]
     fn saved_schema_eight_array_geometry_migrates_as_dynamic() {
         let anchor: CellAddress = "A1".parse().unwrap();
         let child: CellAddress = "A2".parse().unwrap();
-        let legacy = SnapshotV8 {
-            sheets: vec![SheetV8 {
+        let legacy = SnapshotV8(LegacySnapshot {
+            sheets: vec![LegacySheet {
                 name: "Data".into(),
                 presentation: SheetPresentation::default(),
                 rows: vec![anchor.row, child.row],
@@ -118,7 +78,7 @@ mod tests {
             file_metadata: None,
             styles: vec![CellStyle::default()],
             style_context: StyleContext::default(),
-        };
+        });
         let bytes = postcard::to_allocvec(&legacy).unwrap();
         let decoded: SnapshotV8 = postcard::from_bytes(&bytes).unwrap();
         let restored = decoded.upgrade().restore().unwrap();

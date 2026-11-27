@@ -78,6 +78,46 @@ pub enum ModelError {
         /// Requested cell coordinate.
         address: crate::CellAddress,
     },
+    /// Frozen pane counts or the scrollable pane location are invalid.
+    #[error("invalid freeze of {rows} rows and {columns} columns with viewport {top_left}")]
+    InvalidFrozenPanes {
+        /// Number of requested frozen leading rows.
+        rows: u32,
+        /// Number of requested frozen leading columns.
+        columns: u32,
+        /// Requested top-left visible cell.
+        top_left: crate::CellAddress,
+    },
+    /// Row height cannot be represented in points.
+    #[error("invalid row height {points} points")]
+    InvalidRowHeight {
+        /// Requested row height.
+        points: f64,
+    },
+    /// Column span or width falls outside the worksheet format.
+    #[error("invalid column width {width} for columns {first} through {last}")]
+    InvalidColumnWidth {
+        /// Requested zero-based first column.
+        first: u32,
+        /// Requested zero-based last column.
+        last: u32,
+        /// Requested width in character-width units.
+        width: f64,
+    },
+    /// Column-width ranges overlap or are out of order.
+    #[error("column widths must be ordered without overlap")]
+    UnorderedColumnWidths,
+    /// A merged range is inverted or covers only one cell.
+    #[error("invalid merged range {first}:{last}")]
+    InvalidMergedRange {
+        /// Requested top-left cell.
+        first: crate::CellAddress,
+        /// Requested bottom-right cell.
+        last: crate::CellAddress,
+    },
+    /// More than one merge covers a cell.
+    #[error("merged ranges overlap")]
+    OverlappingMergedRanges,
     /// Saved spill rectangle is inverted or lacks its anchor.
     #[error("invalid spill extent {anchor}:{last}")]
     InvalidSpillExtent {

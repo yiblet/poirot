@@ -21,6 +21,7 @@ mod workbook;
 mod workbook_metadata;
 mod worksheet_export;
 mod worksheet_import;
+mod worksheet_layout;
 pub(crate) use spill::validate_spills;
 mod xml;
 pub(crate) use package::ImportPackage;

@@ -1,7 +1,7 @@
 //! File records over Poirot's sparse workbook storage.
 use crate::model::{
     CellAddress, DateSystem, NamedRange, RowVisibility, SheetPresentation, StyleContext, Workbook,
-    Worksheet,
+    Worksheet, WorksheetLayout,
 };
 use poirot_io::ModelError;
 use poirot_io::data::{CellRef, SheetSource, WorkbookRecord, WorkbookSink, WorkbookSource};
@@ -28,6 +28,10 @@ impl SheetSource for Worksheet {
 
     fn presentation(&self) -> SheetPresentation {
         self.presentation()
+    }
+
+    fn layout(&self) -> Option<&WorksheetLayout> {
+        self.layout()
     }
 
     fn spill_extents(&self) -> impl Iterator<Item = (CellAddress, CellAddress)> {
@@ -100,6 +104,7 @@ impl WorkbookSink for Workbook {
             WorkbookRecord::Sheet { name, presentation } => {
                 self.import_sheet(name)?.set_presentation(presentation);
             }
+            WorkbookRecord::Layout(layout) => imported_sheet(self)?.set_layout(layout)?,
             WorkbookRecord::Row { index, visibility } => {
                 let sheet = imported_sheet(self)?;
                 if visibility == RowVisibility::default() {
