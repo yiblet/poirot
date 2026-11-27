@@ -165,10 +165,11 @@ fn read_xlsx<S: WorkbookSink>(
         sink.record(WorkbookRecord::DefinedName(name))
             .map_err(ReadIntoError::Sink)?;
     }
+    let mut previous_tables = Vec::new();
     for (identity, presentation) in plan.sheets.into_iter().zip(metadata.sheets) {
         if identity.supported {
             let bytes = package.read(&identity.part)?;
-            let sheet = ooxml::decode_worksheet(
+            let mut sheet = ooxml::decode_worksheet(
                 &bytes,
                 &shared,
                 presentation,
@@ -176,6 +177,24 @@ fn read_xlsx<S: WorkbookSink>(
                 &array_metadata,
                 &mut warnings,
             )?;
+            let tables = ooxml::read_sheet_tables(
+                &mut package,
+                &identity.part,
+                sheet.table_ids.take().unwrap_or_default(),
+                options.xlsx_policy,
+                &mut warnings,
+            )?;
+            for (index, table) in tables.iter().enumerate() {
+                let previous_in_sheet = tables.iter().take(index);
+                table
+                    .validate(
+                        previous_tables.iter().chain(previous_in_sheet.clone()),
+                        previous_in_sheet,
+                    )
+                    .map_err(IoError::from)?;
+            }
+            previous_tables.extend(tables.iter().cloned());
+            sheet.tables = tables;
             sheet.emit(identity.name, sink)?;
         }
     }

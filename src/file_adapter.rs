@@ -34,6 +34,10 @@ impl SheetSource for Worksheet {
         self.layout()
     }
 
+    fn tables(&self) -> &[poirot_io::WorksheetTable] {
+        self.tables()
+    }
+
     fn spill_extents(&self) -> impl Iterator<Item = (CellAddress, CellAddress)> {
         self.spill_extents()
     }
@@ -105,6 +109,7 @@ impl WorkbookSink for Workbook {
                 self.import_sheet(name)?.set_presentation(presentation);
             }
             WorkbookRecord::Layout(layout) => imported_sheet(self)?.set_layout(layout)?,
+            WorkbookRecord::Table(table) => imported_sheet(self)?.tables.push(table),
             WorkbookRecord::Row { index, visibility } => {
                 let sheet = imported_sheet(self)?;
                 if visibility == RowVisibility::default() {

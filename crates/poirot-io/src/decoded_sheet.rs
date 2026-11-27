@@ -1,7 +1,7 @@
 use crate::data::{WorkbookRecord, WorkbookSink};
 use crate::{
     Cell, CellAddress, IoError, ReadIntoError, RowVisibility, SavedArrayKind, SheetPresentation,
-    WorkbookReadError, WorksheetLayout,
+    WorkbookReadError, WorksheetLayout, WorksheetTable,
 };
 use std::collections::BTreeMap;
 
@@ -10,6 +10,8 @@ use std::collections::BTreeMap;
 pub(crate) struct DecodedSheet {
     pub(crate) presentation: SheetPresentation,
     pub(crate) layout: WorksheetLayout,
+    pub(crate) table_ids: Option<Vec<String>>,
+    pub(crate) tables: Vec<WorksheetTable>,
     pub(crate) rows: BTreeMap<u32, RowVisibility>,
     pub(crate) cells: BTreeMap<CellAddress, Cell>,
     pub(crate) arrays: Vec<(CellAddress, CellAddress, SavedArrayKind)>,
@@ -55,6 +57,10 @@ impl DecodedSheet {
         .map_err(ReadIntoError::Sink)?;
         if !self.layout.is_empty() {
             sink.record(WorkbookRecord::Layout(self.layout))
+                .map_err(ReadIntoError::Sink)?;
+        }
+        for table in self.tables {
+            sink.record(WorkbookRecord::Table(table))
                 .map_err(ReadIntoError::Sink)?;
         }
         for (index, visibility) in self.rows {

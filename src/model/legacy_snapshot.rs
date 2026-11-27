@@ -8,11 +8,11 @@ use crate::model::{
 use serde::Deserialize;
 use std::borrow::Cow;
 
-/// Workbook source payload shared by schemas 8 and 9.
+/// Workbook source payload shared by schemas 8, 9, 10 and 12.
 #[derive(Deserialize)]
 #[cfg_attr(test, derive(serde::Serialize))]
-pub(super) struct LegacySnapshot<Extent> {
-    pub(super) sheets: Vec<LegacySheet<Extent>>,
+pub(super) struct LegacySnapshot<Extent, Tables = (), Layout = ()> {
+    pub(super) sheets: Vec<LegacySheet<Extent, Tables, Layout>>,
     pub(super) date_system: DateSystem,
     pub(super) names: Vec<NamedRange>,
     pub(super) file_metadata: Option<FileMetadata>,
@@ -23,6 +23,17 @@ pub(super) struct LegacySnapshot<Extent> {
 impl<Extent: Into<SavedSpillExtent>> LegacySnapshot<Extent> {
     /// Convert historical source records into a snapshot without worksheet layout.
     pub(super) fn upgrade(self) -> Snapshot<'static> {
+        self.upgrade_with(|()| Vec::new(), |()| None)
+    }
+}
+
+impl<Extent: Into<SavedSpillExtent>, Tables, Layout> LegacySnapshot<Extent, Tables, Layout> {
+    /// Convert historical source records, mapping their table and layout payloads.
+    pub(super) fn upgrade_with(
+        self,
+        tables: impl Fn(Tables) -> Vec<crate::model::WorksheetTable>,
+        layout: impl Fn(Layout) -> Option<crate::model::WorksheetLayout>,
+    ) -> Snapshot<'static> {
         Snapshot {
             sheets: self
                 .sheets
@@ -30,7 +41,8 @@ impl<Extent: Into<SavedSpillExtent>> LegacySnapshot<Extent> {
                 .map(|sheet| Sheet {
                     name: Cow::Owned(sheet.name),
                     presentation: sheet.presentation,
-                    layout: None,
+                    tables: Cow::Owned(tables(sheet.tables)),
+                    layout: layout(sheet.layout).map(Cow::Owned),
                     rows: sheet.rows,
                     visibility: sheet.visibility,
                     cells: sheet.cells,

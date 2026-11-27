@@ -1,6 +1,6 @@
 use crate::{
     Cell, CellAddress, DateSystem, FileMetadata, NamedRange, RowVisibility, SavedArrayKind,
-    SheetPresentation, StyleContext, WorksheetLayout,
+    SheetPresentation, StyleContext, WorksheetLayout, WorksheetTable,
 };
 
 /// An owned workbook record delivered by an import codec.
@@ -29,6 +29,8 @@ pub enum WorkbookRecord {
     },
     /// Nonempty sparse layout belonging to the current sheet.
     Layout(WorksheetLayout),
+    /// A worksheet table definition, delivered before rows and cells.
+    Table(WorksheetTable),
     /// Presence and visibility of an explicit row.
     Row {
         /// Zero-based row index.

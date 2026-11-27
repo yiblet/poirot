@@ -16,6 +16,7 @@ pub struct Worksheet {
     visibility: BTreeMap<u32, RowVisibility>,
     presentation: SheetPresentation,
     layout: Option<WorksheetLayout>,
+    tables: Vec<crate::WorksheetTable>,
     extents: BTreeMap<CellAddress, (CellAddress, String, SavedArrayKind)>,
     children: BTreeMap<CellAddress, (CellAddress, Option<Cell>)>,
 }
@@ -81,6 +82,9 @@ impl SheetSource for Worksheet {
         self.layout.as_ref()
     }
 
+    fn tables(&self) -> &[crate::WorksheetTable] {
+        &self.tables
+    }
     fn spill_extents(&self) -> impl Iterator<Item = (CellAddress, CellAddress)> {
         self.extents.iter().filter_map(|(at, (last, formula, _))| {
             (self.get(*at)?.formula.as_ref()? == formula).then_some((*at, *last))
@@ -230,6 +234,7 @@ impl WorkbookSink for Workbook {
             WorkbookRecord::Layout(layout) => {
                 self.current_sheet()?.layout = Some(layout);
             }
+            WorkbookRecord::Table(table) => self.current_sheet()?.tables.push(table),
             WorkbookRecord::Row { index, visibility } => {
                 self.current_sheet()?
                     .set_row_visibility(index, visibility)?;

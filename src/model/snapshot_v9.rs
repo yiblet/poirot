@@ -36,6 +36,8 @@ mod tests {
             sheets: vec![LegacySheet {
                 name: "Data".into(),
                 presentation: SheetPresentation::default(),
+                tables: (),
+                layout: (),
                 rows: vec![0],
                 visibility: Vec::new(),
                 cells: vec![(

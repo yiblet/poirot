@@ -23,12 +23,18 @@
 mod legacy_sheet;
 #[path = "legacy_snapshot.rs"]
 mod legacy_snapshot;
+#[path = "snapshot_v10.rs"]
+mod snapshot_v10;
+#[path = "snapshot_v12.rs"]
+mod snapshot_v12;
 #[path = "snapshot_v8.rs"]
 mod snapshot_v8;
 #[path = "snapshot_v9.rs"]
 mod snapshot_v9;
 pub(crate) use snapshot_v8::SnapshotV8;
 pub(crate) use snapshot_v9::SnapshotV9;
+pub(crate) use snapshot_v10::SnapshotV10;
+pub(crate) use snapshot_v12::SnapshotV12;
 
 use crate::model::snapshot_collection::SnapshotCollection;
 use crate::model::{

@@ -256,6 +256,7 @@ impl<'a, S: SheetSource> WorksheetExport<'a, S> {
         if let Some(layout) = layout {
             write_merges(&mut writer, &layout.merged_ranges)?;
         }
+        super::table_export::write_parts(&mut writer, self.sheet.tables())?;
         write_event(&mut writer, Event::End(BytesEnd::new("worksheet")))
     }
 }

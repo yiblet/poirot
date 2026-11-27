@@ -2,6 +2,7 @@
 use super::budget::{SizeCounter, next_total};
 use super::entry_writer::EntryWriter;
 use super::styles::{StyleExport, validate_theme};
+use super::table_export;
 use super::workbook::{sheet_relationship, write_workbook};
 use super::worksheet_export::WorksheetExport;
 use super::xml::{OFFICE_REL_NS, empty, write_event, xml, xml_writer};
@@ -120,9 +121,14 @@ pub(crate) fn write_package(
     });
     // Content types, two relationship parts, core properties, workbook, and styles.
     let parts = 6 + usize::from(theme.is_some()) + usize::from(metadata);
-    let count = sheet_count
-        .checked_add(parts)
-        .ok_or(IoError::Limit(ExportLimitError::ExportPackageSizeOverflow))?;
+    let count = workbook.sheets().try_fold(parts, |count, sheet| {
+        let tables = sheet.tables();
+        count
+            .checked_add(1)
+            .and_then(|count| count.checked_add(tables.len()))
+            .and_then(|count| count.checked_add(usize::from(!tables.is_empty())))
+            .ok_or(IoError::Limit(ExportLimitError::ExportPackageSizeOverflow))
+    })?;
     let mut package = ExportPackage::new(options, count)?;
 
     let mut names = BTreeSet::new();
@@ -143,7 +149,7 @@ pub(crate) fn write_package(
     }
 
     package.add_xml("[Content_Types].xml", |out| {
-        write_content_types(out, sheet_count, theme.is_some(), metadata)
+        write_content_types(out, workbook, sheet_count, theme.is_some(), metadata)
     })?;
     package.add_xml("_rels/.rels", write_root_relationships)?;
     package.add_bytes(CORE_PATH, CORE_XML)?;
@@ -162,8 +168,19 @@ pub(crate) fn write_package(
     for (index, sheet) in workbook.sheets().enumerate() {
         // SAFETY: The index is strictly less than the length of the sheet iterator.
         let target = sheet_target(index + 1);
-        let sheet = WorksheetExport::new(sheet, index == active)?;
-        package.add_xml(&format!("xl/{target}"), |out| sheet.write(out, &styles))?;
+        let path = format!("xl/{target}");
+        let encoded = WorksheetExport::new(sheet, index == active)?;
+        package.add_xml(&path, |out| encoded.write(out, &styles))?;
+        if !sheet.tables().is_empty() {
+            package.add_xml(&crate::opc::relationship_part(&path), |out| {
+                table_export::write_relationships(out, sheet.tables())
+            })?;
+            for table in sheet.tables() {
+                package.add_xml(&format!("xl/{}", table_export::target(table)), |out| {
+                    table_export::write_table(out, table)
+                })?;
+            }
+        }
     }
     package.finish()
 }
@@ -193,6 +210,7 @@ fn sheet_target(number: usize) -> String {
 
 fn write_content_types(
     output: impl Write,
+    workbook: &impl WorkbookSource,
     sheets: usize,
     theme: bool,
     metadata: bool,
@@ -240,6 +258,12 @@ fn write_content_types(
             "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml",
         )?;
     }
+    for table in workbook.sheets().flat_map(SheetSource::tables) {
+        override_type(
+            &format!("xl/{}", table_export::target(table)),
+            table_export::TABLE_CONTENT,
+        )?;
+    }
     if theme {
         override_type(
             THEME_PATH,
@@ -255,7 +279,7 @@ fn write_content_types(
     write_event(&mut writer, Event::End(BytesEnd::new("Types")))
 }
 
-fn start_relationships(output: impl Write) -> Result<Writer<impl Write>, IoError> {
+pub(super) fn start_relationships(output: impl Write) -> Result<Writer<impl Write>, IoError> {
     let mut writer = xml_writer(output)?;
     let mut root = BytesStart::new("Relationships");
     root.push_attribute(("xmlns", PACKAGE_REL_NS));
@@ -263,7 +287,7 @@ fn start_relationships(output: impl Write) -> Result<Writer<impl Write>, IoError
     Ok(writer)
 }
 
-fn write_relationship(
+pub(super) fn write_relationship(
     writer: &mut Writer<impl Write>,
     id: &str,
     kind: &str,

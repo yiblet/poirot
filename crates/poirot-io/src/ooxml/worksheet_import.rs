@@ -59,6 +59,15 @@ pub(crate) fn decode_worksheet(
                 reader.read_to_end(merge.name()).map_err(xml)?;
                 Ok(())
             })?,
+            "tableParts" => {
+                if sheet.table_ids.is_some() {
+                    return Err(ModelError::InvalidWorksheetTable {
+                        name: "tableParts".into(),
+                    }
+                    .into());
+                }
+                sheet.table_ids = Some(super::table_import::read_table_ids(reader, &e)?);
+            }
             "sheetData" => children(reader, |reader, entry| {
                 if entry.local_name().as_ref() != "row" {
                     reader.read_to_end(entry.name()).map_err(xml)?;

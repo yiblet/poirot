@@ -14,7 +14,7 @@ pub(crate) struct SnapshotV8(LegacySnapshot<SpillExtentV8>);
 /// Schema 8 treated every saved array footprint as dynamic.
 #[derive(Deserialize)]
 #[cfg_attr(test, derive(serde::Serialize))]
-struct SpillExtentV8 {
+pub(super) struct SpillExtentV8 {
     last: CellAddress,
     formula: String,
 }
@@ -52,6 +52,8 @@ mod tests {
             sheets: vec![LegacySheet {
                 name: "Data".into(),
                 presentation: SheetPresentation::default(),
+                tables: (),
+                layout: (),
                 rows: vec![anchor.row, child.row],
                 visibility: Vec::new(),
                 cells: vec![
