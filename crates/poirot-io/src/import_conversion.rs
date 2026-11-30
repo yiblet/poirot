@@ -129,6 +129,10 @@ fn read_xlsx<W: WorkbookSink<Sheet: SheetSink>>(
             .transpose()?;
         ooxml::shared_strings(bytes.as_deref())?
     };
+    let dynamic_slots = match &plan.sheet_metadata_part {
+        Some(path) => ooxml::dynamic_cell_slots(&package.read(path)?)?,
+        None => Vec::new(),
+    };
     for identity in plan.sheets.iter().filter(|s| s.supported) {
         let bytes = package.read(&identity.part)?;
         let tables = ooxml::read_sheet_tables(
@@ -170,7 +174,7 @@ fn read_xlsx<W: WorkbookSink<Sheet: SheetSink>>(
             sheet.import_table(table)?;
         }
         if ooxml::apply_sheet_text(&bytes, &shared, sheet, &styles.cells, &mut warnings)? {
-            ooxml::apply_sheet_spills(&bytes, &identity.name, &mut workbook)?;
+            ooxml::apply_sheet_spills(&bytes, &identity.name, &dynamic_slots, &mut workbook)?;
         }
     }
     identifier_warnings(&workbook, &mut warnings);

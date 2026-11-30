@@ -3,8 +3,8 @@ use crate::model::{
     Cell, CellAddress, CellValue, DateSystem, FileMetadata, NamedRange, RowVisibility,
     SheetPresentation, StyleContext, Workbook, Worksheet,
 };
-use poirot_io::ModelError;
 use poirot_io::data::{SheetSink, SheetSource, WorkbookSink, WorkbookSource};
+use poirot_io::{ArrayFormulaKind, ModelError};
 
 impl SheetSource for Worksheet {
     fn merged_ranges(&self) -> &[poirot_io::MergedRange] {
@@ -42,6 +42,9 @@ impl SheetSource for Worksheet {
     }
     fn spill_extent(&self, anchor: CellAddress) -> Option<CellAddress> {
         self.spill_extent(anchor)
+    }
+    fn array_formula_kind(&self, anchor: CellAddress) -> Option<ArrayFormulaKind> {
+        self.array_formula_kind(anchor)
     }
     fn spill_owner(&self, address: CellAddress) -> Option<CellAddress> {
         self.spill_owner(address)
@@ -105,13 +108,14 @@ impl SheetSink for Worksheet {
     ) -> Result<(), ModelError> {
         self.set_formula_with_cached_value(address, formula, value)
     }
-    fn set_spill_extent(
+    fn set_array_formula_extent(
         &mut self,
         anchor: CellAddress,
         last: CellAddress,
         formula: &str,
+        kind: ArrayFormulaKind,
     ) -> Result<(), ModelError> {
-        self.set_spill_extent(anchor, last, formula)
+        self.set_array_formula_extent(anchor, last, formula, kind)
     }
     fn set_spill_cached_value(
         &mut self,
@@ -216,7 +220,14 @@ mod tests {
             Cell::with_formula(formula, CellValue::Number(1.)).unwrap(),
         )
         .unwrap();
-        SheetSink::set_spill_extent(sheet, anchor, child, formula).unwrap();
+        SheetSink::set_array_formula_extent(
+            sheet,
+            anchor,
+            child,
+            formula,
+            ArrayFormulaKind::Dynamic,
+        )
+        .unwrap();
         SheetSink::set_spill_cached_value(sheet, child, anchor, formula, CellValue::Number(2.))
             .unwrap();
         let mut blank = Cell::default();

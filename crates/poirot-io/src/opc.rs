@@ -63,6 +63,8 @@ pub struct OpcReadPlan {
     pub theme_part: Option<String>,
     /// Optional resolved shared-string part.
     pub shared_strings_part: Option<String>,
+    /// Optional resolved cell metadata part.
+    pub sheet_metadata_part: Option<String>,
     /// Checked source worksheet identities in workbook order.
     pub sheets: Vec<SheetIdentity>,
     /// External or unsupported relationships omitted under policy.
@@ -361,6 +363,7 @@ impl PackageInventory {
         let styles_part = select_relationship(&rels, "styles", false)?;
         let theme_part = select_relationship(&rels, "theme", false)?;
         let shared_strings_part = select_relationship(&rels, "sharedStrings", false)?;
+        let sheet_metadata_part = select_relationship(&rels, "sheetMetadata", false)?;
         let mut reader = NsReader::from_reader(self.part(&workbook_part)?);
         reader.config_mut().expand_empty_elements = true;
         let mut sheets = Vec::new();
@@ -470,6 +473,7 @@ impl PackageInventory {
             styles_part,
             theme_part,
             shared_strings_part,
+            sheet_metadata_part,
             sheets,
             warnings,
         })

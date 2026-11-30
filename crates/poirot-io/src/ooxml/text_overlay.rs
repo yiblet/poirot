@@ -247,6 +247,7 @@ mod tests {
         package.insert("sheet.xml".into(), br#"<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="inlineStr"><is><t>_xD83D_</t></is></c><c r="C1" t="str"><f>RIGHT(A1,1)</f><v>_xDE00_</v></c><c r="D1" t="s"><v>1</v></c><c r="E1" t="str"><v></v></c><c r="F1" t="str"><f>1</f></c></row></sheetData></worksheet>"#.to_vec());
         let original = package.clone();
         let plan = OpcReadPlan {
+            sheet_metadata_part: None,
             workbook_part: "book.xml".into(),
             styles_part: None,
             theme_part: None,

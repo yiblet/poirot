@@ -33,7 +33,7 @@ use std::sync::Arc;
 /// Source snapshot wire revision, checked by the public artifact envelope before decoding.
 /// Bump whenever the serialized source layout changes; provide an explicit migration or
 /// reject older revisions. Prepared engine compatibility is versioned separately.
-pub const SCHEMA_VERSION: u16 = 16;
+pub const SCHEMA_VERSION: u16 = 17;
 
 /// Borrowed-or-owned Serde transport for source state, separate from runtime workbook types.
 /// See the [module example](crate::model::snapshot) for capturing an owned copy before editing the source.
@@ -395,7 +395,12 @@ impl<'a> Snapshot<'a> {
                     .and_then(|cell| cell.formula.as_deref())
                     == Some(extent.formula.as_str())
                 {
-                    sheet.set_spill_extent(anchor, extent.last, &extent.formula)?;
+                    sheet.set_array_formula_extent(
+                        anchor,
+                        extent.last,
+                        &extent.formula,
+                        extent.kind,
+                    )?;
                 }
             }
             for (at, owner, source) in s.spill_cache {
@@ -726,6 +731,7 @@ mod spill_extent_validation_tests {
         snapshot.sheets[0].spill_extents.push((
             at("A1"),
             SavedSpillExtent {
+                kind: poirot_io::ArrayFormulaKind::Dynamic,
                 last: CellAddress {
                     row: MAX_ROWS,
                     col: 0,
@@ -738,6 +744,7 @@ mod spill_extent_validation_tests {
         snapshot.sheets[0].spill_extents.push((
             at("A1"),
             SavedSpillExtent {
+                kind: poirot_io::ArrayFormulaKind::Dynamic,
                 last: at("A1"),
                 formula: "stale".into(),
             },

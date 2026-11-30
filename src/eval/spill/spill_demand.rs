@@ -54,6 +54,14 @@ impl<'s, 'a> SpillDemand<'s, 'a> {
             reads.mark_metadata(self.session.state.runtime.stack.consumer);
         }
         let value = CellEvaluator::new(self.session).cell(area.sheet, anchor)?;
+        if self
+            .session
+            .sources
+            .fixed_array_extent(area.sheet, anchor)
+            .is_some()
+        {
+            return Ok(Err(Ref));
+        }
         let Some(last) = self
             .session
             .state

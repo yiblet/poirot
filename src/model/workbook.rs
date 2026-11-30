@@ -636,7 +636,15 @@ impl Workbook {
                 value,
             } => {
                 let worksheet = self.change_sheet(sheet)?;
-                worksheet.set_spill_extent(anchor, last, &expected_formula)?;
+                let kind = worksheet
+                    .array_formula_kind(anchor)
+                    .unwrap_or(super::ArrayFormulaKind::Dynamic);
+                if kind == super::ArrayFormulaKind::Fixed
+                    && worksheet.spill_extent(anchor) != Some(last)
+                {
+                    return Err(io::ModelError::InvalidSpillExtent { anchor, last }.into());
+                }
+                worksheet.set_array_formula_extent(anchor, last, &expected_formula, kind)?;
                 let cell = worksheet
                     .get_mut(anchor)?
                     .ok_or(ModelError::MissingSpillAnchor { sheet, anchor })?;

@@ -10,7 +10,7 @@ use crate::eval::spill::SpillPublisher;
 use crate::eval::values::{
     AreaKind, ReferenceAreas, VALUE_ERROR, Value, convert_legacy_missing_blank,
 };
-use crate::eval::vm::RectangularTraversal;
+use crate::eval::vm::{RectangularTraversal, Shape};
 use crate::model::CellError::Ref;
 use crate::model::CellValue::Error;
 use crate::model::{CellAddress, CellValue};
@@ -34,6 +34,26 @@ impl<'s, 'a> ResultProjection<'s, 'a> {
         address: CellAddress,
         mut value: Value,
     ) -> EvalResult<spill::ComputedCell> {
+        if self.session.policies.array_result_policy == ArrayResultPolicy::DynamicSpill
+            && let Some(last) = self.session.sources.fixed_array_extent(sheet, address)
+        {
+            let height = last
+                .row
+                .checked_sub(address.row)
+                .and_then(|n| n.checked_add(1))
+                .ok_or(EvaluationError::StalePlan)? as usize;
+            let width = last
+                .col
+                .checked_sub(address.col)
+                .and_then(|n| n.checked_add(1))
+                .ok_or(EvaluationError::StalePlan)? as usize;
+            let shape = Shape {
+                rows: height,
+                columns: width,
+            };
+            let rows = self.fixed_array_values(sheet, address, value, shape)?;
+            return SpillPublisher::new(self.session).stage(sheet, address, rows);
+        }
         let area_reference = match &value {
             Value::Refs(areas) | Value::SheetSpan(areas) => {
                 matches!(areas.as_slice(), [area] if area.kind == AreaKind::Area)
@@ -75,6 +95,36 @@ impl<'s, 'a> ResultProjection<'s, 'a> {
         // TODO(coercion-non-argument): [LOW] Completed worksheet formulas expose numeric zero for a remaining blank; reads and intermediate selections preserve identity.
         poirot_functions::coercion::convert_worksheet_formula_result(&mut result.value);
         Ok(result)
+    }
+
+    /// Materialize only the authored rectangle and fill unused array members with #N/A.
+    fn fixed_array_values(
+        &mut self,
+        sheet: usize,
+        address: CellAddress,
+        value: Value,
+        destination: Shape,
+    ) -> EvalResult<crate::eval::values::ArrayView> {
+        let (value, shape) = match Shape::inspect(&value) {
+            Some(shape) => (value, shape),
+            None => (
+                Value::Scalar(self.finish_expression(sheet, address, value)?),
+                Shape {
+                    rows: 1,
+                    columns: 1,
+                },
+            ),
+        };
+        let scalar = matches!(value, Value::Scalar(_) | Value::SelectedScalar(_, _));
+        RectangularTraversal::new(self.session).array(address, destination, |session, row, col| {
+            let mut member = if scalar || (row < shape.rows && col < shape.columns) {
+                RectangularTraversal::new(session).element(&value, shape, row, col)?
+            } else {
+                Error(crate::model::CellError::NA)
+            };
+            poirot_functions::coercion::convert_worksheet_formula_result(&mut member);
+            Ok(member)
+        })
     }
 
     /// Finish an ad hoc expression, rejecting Missing without publishing worksheet spills.
