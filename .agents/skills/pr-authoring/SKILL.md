@@ -1,15 +1,11 @@
 ---
-name: commit-authoring
-description: Write or revise Poirot commit messages and pull request descriptions for readers familiar with spreadsheet specifications and new to the codebase.
+name: pr-authoring
+description: Write or revise Poirot pull request titles and descriptions for reviewers familiar with spreadsheet specifications and new to the codebase.
 ---
 
-## Commit messages
-
-Use a Conventional Commit subject that names the behavior changed. When the reason needs explanation, use the body to describe the observable problem, the change, and the evidence for it. Keep a simple change to a subject when that explains it fully.
-
-Use durable names from the workbook, specification, or code in commits, PRs, tests, and comments. Leave ephemeral board IDs and planning shorthand in the board itself.
-
 ## Pull request descriptions
+
+Give the PR a Conventional Commit title that names the change. Use durable workbook, specification, and code terminology in the description and in any proposed tests or code comments. Leave ephemeral board IDs and planning shorthand out of the diff and description.
 
 Use these three H2 headings, in order.
 
