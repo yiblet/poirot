@@ -341,7 +341,7 @@ fn lexical_names_are_encoded_in_worksheet_and_defined_name_formulas() {
     }
 
     let bytes = write_xlsx_to_buffer(&book).unwrap();
-    let worksheet = xml(&bytes, "xl/worksheets/sheet1.xml");
+    let worksheet = xml(&bytes, "xl/worksheets/sheet1.xml").replace("&apos;", "'");
     let workbook = xml(&bytes, "xl/workbook.xml");
     assert!(
         worksheet.contains("_xlfn.LET(_xlpm.amount,3,_xlpm.add,_xlfn.LAMBDA(_xlpm.amount,ADDAMOUNT(_xlpm.amount,_xlpm.amount)),_xlpm.ADD(_xlpm.amount+1)+ADDAMOUNT(_xlpm.amount))"),
@@ -359,7 +359,7 @@ fn lexical_names_are_encoded_in_worksheet_and_defined_name_formulas() {
         "_xlfn.LET(_xlpm.rate,3,_xlpm.rate*2)",
         "_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1)(4)",
         "_xlfn.LAMBDA(_xlpm.x,_xlop.y,IF(_xlfn.ISOMITTED(_xlpm.y),_xlpm.x,_xlpm.y))(4)",
-        "Data!outside+_xlpm.outside",
+        "'Data'!outside+_xlpm.outside",
     ] {
         assert!(worksheet.contains(stored), "{stored}: {worksheet}");
     }
