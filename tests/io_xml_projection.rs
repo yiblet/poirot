@@ -146,6 +146,10 @@ fn worksheet_import_preserves_untyped_text_and_numeric_values() {
                 <c><v>  text _x0041_  </v></c>
                 <c><v>12.5</v></c>
                 <c><f>"cached"</f><v>cached</v></c>
+                <c><v> 12.5 </v></c>
+                <c><f>" "</f><v>   </v></c>
+                <c><v/></c>
+                <c t="n"><v> 12.5 </v></c>
             </row></sheetData>
         </worksheet>"#,
     );
@@ -163,6 +167,18 @@ fn worksheet_import_preserves_untyped_text_and_numeric_values() {
     let cached = sheet.get("C1").unwrap().unwrap();
     assert_eq!(cached.formula.as_deref(), Some("\"cached\""));
     assert_eq!(cached.value, CellValue::Text("cached".into()));
+    assert_eq!(
+        sheet.get("D1").unwrap().unwrap().value,
+        CellValue::Text(" 12.5 ".into()),
+    );
+    let cached_spaces = sheet.get("E1").unwrap().unwrap();
+    assert_eq!(cached_spaces.formula.as_deref(), Some("\" \""));
+    assert_eq!(cached_spaces.value, CellValue::Text("   ".into()));
+    assert_eq!(sheet.get("F1").unwrap().unwrap().value, CellValue::Blank);
+    assert_eq!(
+        sheet.get("G1").unwrap().unwrap().value,
+        CellValue::Number(12.5),
+    );
 }
 
 #[test]

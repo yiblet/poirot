@@ -59,11 +59,12 @@ fn cell_value(kind: Option<&str>, raw: String, shared: &[ExcelText]) -> Result<C
     // and an empty Boolean value is blank. The implementation is Poirot's own.
     // https://github.com/tafia/calamine/blob/a4dba3b5309d81b2774018a13be39e68d938c3c7/src/xlsx/cells_reader.rs
     Ok(match kind {
-        None | Some("n") if raw.trim().is_empty() => CellValue::Blank,
-        None => match raw.trim().parse() {
+        None if raw.is_empty() => CellValue::Blank,
+        None => match raw.parse() {
             Ok(number) => CellValue::Number(number),
             Err(_) => CellValue::Text(raw),
         },
+        Some("n") if raw.trim().is_empty() => CellValue::Blank,
         Some("n") => CellValue::Number(
             raw.trim()
                 .parse()
