@@ -157,8 +157,12 @@ impl<'h, 'call, 'workbook> PivotExecutor<'h, 'call, 'workbook> {
         let fields = axis.keys.cols();
         let comparison = |left: usize, right: usize| {
             for &sort in &sorts {
-                // SAFETY: Every selector is nonzero by the local validation or positive default loop above.
-                let index = sort.unsigned_abs() as usize - 1;
+                let Some(index) = usize::try_from(sort.unsigned_abs())
+                    .ok()
+                    .and_then(|ordinal| ordinal.checked_sub(1))
+                else {
+                    continue;
+                };
                 let pair = if index < fields {
                     axis.groups
                         .get(left)

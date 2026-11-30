@@ -651,3 +651,26 @@ fn multiple_value_fields_sort_and_reduce_each_measure_independently() {
         CellValue::Error(CellError::Value)
     );
 }
+
+#[test]
+fn multiple_value_fields_leave_column_subtotal_cells_empty() {
+    // The EGTools comparison reports that native Excel leaves both column
+    // subtotal and column grand-total cells empty with multiple measures.
+    // https://manual.egtools.kr/en/functions/microsoft-365/PIVOTBY/
+    let pivot = "PIVOTBY({1;1;1},{10,1;10,2;20,1},{2,20;3,30;7,70},SUM,0,1,,2)";
+    assert_eq!(formula(&format!("COLUMNS({pivot})")), 13.0.into());
+    for (column, expected) in [
+        (2, 2.0.into()),
+        (3, 20.0.into()),
+        (4, 3.0.into()),
+        (5, 30.0.into()),
+        (6, CellValue::Text(String::new())),
+        (7, CellValue::Text(String::new())),
+        (8, 7.0.into()),
+        (9, 70.0.into()),
+        (12, CellValue::Text(String::new())),
+        (13, CellValue::Text(String::new())),
+    ] {
+        assert_eq!(formula(&format!("INDEX({pivot},3,{column})")), expected);
+    }
+}
