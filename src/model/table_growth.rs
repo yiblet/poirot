@@ -82,12 +82,25 @@ fn table_index(sheet: &Worksheet, name: &str) -> Result<usize, TableGrowthError>
     ))
 }
 
-/// Refuse source data and saved spill ownership in the appended rectangle.
+/// Refuse source data, saved spill ownership and merges in the appended rectangle.
 fn check_space(
     sheet: &Worksheet,
     table: &WorksheetTable,
     first_row: u32,
 ) -> Result<(), TableGrowthError> {
+    if let Some(layout) = sheet.layout() {
+        for &range in &layout.merged_ranges {
+            let first = range.first();
+            let last = range.last();
+            if first.row <= table.last.row
+                && last.row >= first_row
+                && first.col <= table.last.col
+                && last.col >= table.first.col
+            {
+                return Err(TableGrowthError::MergedRange { first, last });
+            }
+        }
+    }
     for (anchor, last) in sheet.spill_extents() {
         if anchor.row <= table.last.row
             && last.row >= first_row

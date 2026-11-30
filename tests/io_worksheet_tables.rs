@@ -1195,7 +1195,7 @@ fn explicit_table_growth_fills_calculated_columns_and_updates_spills() {
     let sheet = book.sheet_mut(0).unwrap();
     sheet.set_value("E1", 1.).unwrap();
     sheet
-        .set_formula("G1", "MAP(Sales[Amount],LAMBDA(x,x*10))")
+        .set_formula("G1", "SEQUENCE(ROWS(Sales[Amount]),1,10,10)")
         .unwrap();
     let style = CellStyle {
         number_format: Some("0.00".into()),
@@ -1238,7 +1238,7 @@ fn explicit_table_growth_fills_calculated_columns_and_updates_spills() {
     );
     assert_eq!(
         sheet.get("G4").unwrap().unwrap().value,
-        CellValue::Number(90.)
+        CellValue::Number(40.)
     );
     assert_eq!(
         sheet.spill_extent("G1".parse().unwrap()),
@@ -1262,7 +1262,7 @@ fn explicit_table_growth_fills_calculated_columns_and_updates_spills() {
     reopened.recalculate().unwrap();
     assert_eq!(
         reopened.sheet(0).unwrap().get("G4").unwrap().unwrap().value,
-        CellValue::Number(90.)
+        CellValue::Number(40.)
     );
     let mut scenario = reopened.overlay().build().unwrap();
     let input = scenario.target("Data!A5").unwrap();
@@ -1277,6 +1277,41 @@ fn explicit_table_growth_fills_calculated_columns_and_updates_spills() {
     let mut evaluation = scenario.evaluation(&context).unwrap();
     assert_eq!(evaluation.cell(sum).unwrap(), CellValue::Number(28.));
     assert_eq!(evaluation.cell(calculated).unwrap(), CellValue::Number(21.));
+}
+
+#[test]
+fn table_growth_rejects_intersecting_merges_and_retains_adjacent_merges() {
+    use poirot::model::{MergedRange, TableGrowthError, WorksheetLayout};
+
+    let mut book = growable_table("A2*2", "B3", false);
+    let blocking = MergedRange::new("A4".parse().unwrap(), "A5".parse().unwrap()).unwrap();
+    let adjacent = MergedRange::new("C4".parse().unwrap(), "D4".parse().unwrap()).unwrap();
+    book.sheet_mut(0)
+        .unwrap()
+        .set_layout(WorksheetLayout {
+            merged_ranges: vec![blocking, adjacent],
+            ..Default::default()
+        })
+        .unwrap();
+    let mut book = read_workbook_bytes::<Workbook>(&write_xlsx_to_buffer(&book).unwrap()).unwrap();
+    let sheet = book.sheet_mut(0).unwrap();
+    let before = sheet.clone();
+    assert!(matches!(
+        sheet.grow_table_rows("Sales", 1),
+        Err(TableGrowthError::MergedRange { first, last })
+            if first == blocking.first() && last == blocking.last()
+    ));
+    assert_eq!(*sheet, before);
+
+    sheet
+        .set_layout(WorksheetLayout {
+            merged_ranges: vec![adjacent],
+            ..Default::default()
+        })
+        .unwrap();
+    sheet.grow_table_rows("Sales", 1).unwrap();
+    assert_eq!(sheet.tables()[0].last, "B4".parse().unwrap());
+    assert_eq!(sheet.layout().unwrap().merged_ranges, [adjacent]);
 }
 
 #[test]
