@@ -2,6 +2,7 @@
 use super::formula::stored_formula;
 use super::xml::{MAIN_NS, OFFICE_REL_NS, empty, write_event, xml_writer};
 use crate::data::{SheetSource, WorkbookSource};
+use crate::spreadsheet_string::encode_attribute;
 use crate::{DateSystem, IoError, SheetVisibility};
 use quick_xml::events::{BytesEnd, BytesStart, BytesText, Event};
 use std::io::Write;
@@ -38,7 +39,7 @@ pub(super) fn write_workbook(
         // SAFETY: The index is strictly less than the length of the sheet iterator.
         let number = index + 1;
         let mut start = BytesStart::new("sheet");
-        start.push_attribute(("name", sheet.name()));
+        start.push_attribute(("name", encode_attribute(sheet.name())));
         let sheet_id = number.to_string();
         start.push_attribute(("sheetId", sheet_id.as_str()));
         match sheet.presentation().visibility {
@@ -57,7 +58,7 @@ pub(super) fn write_workbook(
         write_event(&mut writer, Event::Start(BytesStart::new("definedNames")))?;
         for name in names {
             let mut start = BytesStart::new("definedName");
-            start.push_attribute(("name", name.name.as_str()));
+            start.push_attribute(("name", encode_attribute(&name.name)));
             let scope = name.sheet_scope.map(|i| i.to_string());
             if let Some(scope) = &scope {
                 start.push_attribute(("localSheetId", scope.as_str()));

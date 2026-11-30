@@ -438,12 +438,14 @@ impl PackageInventory {
         let mut used = BTreeSet::new();
         let mut targets = BTreeSet::new();
         visit_workbook_sheets(self.part(&workbook_part)?, &workbook_part, |reader, e| {
-            let a = attrs(e)?;
+            let mut a = attrs(e)?;
             let name = a
-                .get("name")
+                .remove("name")
                 .filter(|s| !s.is_empty())
-                .cloned()
                 .ok_or_else(|| fail(OpcError::MissingSheetName))?;
+            let name = crate::spreadsheet_string::decode_attribute(name, |name| {
+                fail(OpcError::InvalidSheetNameEncoding { name })
+            })?;
             let sheet_id = a
                 .get("sheetId")
                 .filter(|s| s.parse::<u32>().is_ok_and(|id| id > 0))

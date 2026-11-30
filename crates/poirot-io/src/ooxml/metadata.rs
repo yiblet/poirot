@@ -1,6 +1,7 @@
 //! SpreadsheetML workbook metadata and builtin number formats.
 use super::workbook_metadata::WorkbookMetadata;
 use super::xml::{attr, children, ns_text, spreadsheet_reader, xml};
+use crate::spreadsheet_string::decode_attribute;
 use crate::{
     DateSystem, ImportDiagnostic, ImportDiagnosticKind, IoError, NamedRange, SheetVisibility,
     WorkbookReadError,
@@ -51,6 +52,8 @@ pub(crate) fn read_workbook_metadata(
         sheets: vec![crate::SheetPresentation::default(); plan.sheets.len()],
         ..WorkbookMetadata::default()
     };
+    // OPC planning retains the ordinal of every declared sheet, including omitted sheets.
+    let mut sheet_index = 0usize;
     children(&mut reader, |reader, entry| {
         match entry.local_name().as_ref() {
             "workbookPr" => {
@@ -67,15 +70,12 @@ pub(crate) fn read_workbook_metadata(
                 reader.read_to_end(entry.name()).map_err(xml)?;
             }
             "sheets" => children(reader, |reader, sheet| {
-                if sheet.local_name().as_ref() == "sheet"
-                    && let Some((name, visibility)) = sheet_visibility(&sheet)?
-                    && let Some(index) = plan
-                        .sheets
-                        .iter()
-                        .position(|identity| identity.name == name && identity.supported)
-                    && let Some(presentation) = metadata.sheets.get_mut(index)
-                {
-                    presentation.visibility = visibility;
+                if sheet.local_name().as_ref() == "sheet" {
+                    let visibility = sheet_visibility(&sheet)?;
+                    if let Some(presentation) = metadata.sheets.get_mut(sheet_index) {
+                        presentation.visibility = visibility;
+                    }
+                    sheet_index = sheet_index.saturating_add(1);
                 }
                 reader.read_to_end(sheet.name()).map_err(xml)?;
                 Ok(())
@@ -99,17 +99,13 @@ pub(crate) fn read_workbook_metadata(
     Ok(metadata)
 }
 
-fn sheet_visibility(entry: &BytesStart<'_>) -> Result<Option<(String, SheetVisibility)>, IoError> {
-    let Some(name) = attr(entry, "name")? else {
-        return Ok(None);
-    };
-    let visibility = match attr(entry, "state")?.as_deref() {
+fn sheet_visibility(entry: &BytesStart<'_>) -> Result<SheetVisibility, IoError> {
+    Ok(match attr(entry, "state")?.as_deref() {
         None | Some("visible") => SheetVisibility::Visible,
         Some("hidden") => SheetVisibility::Hidden,
         Some("veryHidden") => SheetVisibility::VeryHidden,
         Some(_) => return Err(IoError::Read(WorkbookReadError::InvalidWorksheetVisibility)),
-    };
-    Ok(Some((name, visibility)))
+    })
 }
 
 fn read_defined_name(
@@ -120,6 +116,9 @@ fn read_defined_name(
 ) -> Result<Option<NamedRange>, IoError> {
     let name =
         attr(entry, "name")?.ok_or(IoError::Read(WorkbookReadError::DefinedNameWithoutName))?;
+    let name = decode_attribute(name, |name| {
+        IoError::Read(WorkbookReadError::InvalidDefinedNameEncoding { name })
+    })?;
     let scope = attr(entry, "localSheetId")?
         .map(|n| n.parse::<usize>().map_err(xml))
         .transpose()?;

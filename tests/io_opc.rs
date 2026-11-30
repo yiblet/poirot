@@ -146,6 +146,73 @@ fn workbook_sheet_list_rejects_wrong_namespaces_on_declared_elements() {
 }
 
 #[test]
+fn workbook_identity_decodes_escaped_names_with_visibility_and_local_scope() {
+    use poirot::model::{SheetVisibility, Workbook};
+
+    for encoded in ["A_x000D_B", "A&#13;B"] {
+        let mut p = inventory();
+        let workbook = p.parts.get_mut("documents/book.xml").unwrap();
+        *workbook = String::from_utf8(workbook.clone())
+            .unwrap()
+            .replace(
+                r#"name="Values" sheetId="42""#,
+                &format!(r#"name="{encoded}" sheetId="42" state="hidden""#),
+            )
+            .replace(
+                r#"name="Same" localSheetId="1""#,
+                r#"name="Local_x005F_x000D_B" localSheetId="1""#,
+            )
+            .into_bytes();
+        let plan = p.plan().unwrap();
+        assert_eq!(plan.sheets[1].name, "A\rB");
+        let book = read_workbook_bytes::<Workbook>(&bytes(p)).unwrap();
+        let sheet = book.sheet(0).unwrap();
+        assert_eq!(sheet.name(), "A\rB");
+        assert_eq!(sheet.presentation().visibility, SheetVisibility::Hidden);
+        assert_eq!(
+            book.defined_name("Local_x000D_B", 0).unwrap().sheet_scope,
+            Some(0)
+        );
+    }
+}
+
+#[test]
+fn workbook_rejects_duplicate_decoded_sheet_names_and_invalid_name_units() {
+    use poirot::model::Workbook;
+    use poirot_io::WorkbookReadError;
+
+    let mut p = inventory();
+    let workbook = p.parts.get_mut("documents/book.xml").unwrap();
+    *workbook = String::from_utf8(workbook.clone())
+        .unwrap()
+        .replace(r#"name="Chart""#, r#"name="A_x000D_B""#)
+        .replace(r#"name="Values""#, r#"name="A&#13;B""#)
+        .into_bytes();
+    assert!(matches!(
+        read_workbook_bytes::<Workbook>(&bytes(p)),
+        Err(IoError::Opc(OpcError::DuplicateIdentity { identity })) if identity == "A\rB"
+    ));
+
+    let invalid = |name| {
+        let mut p = inventory();
+        let workbook = p.parts.get_mut("documents/book.xml").unwrap();
+        *workbook = String::from_utf8(workbook.clone())
+            .unwrap()
+            .replace(name, r#"name="A_xD800_B""#)
+            .into_bytes();
+        bytes(p)
+    };
+    assert!(matches!(
+        read_workbook_bytes::<Workbook>(&invalid(r#"name="Values""#)),
+        Err(IoError::Opc(OpcError::InvalidSheetNameEncoding { name })) if name == "A_xD800_B"
+    ));
+    assert!(matches!(
+        read_workbook_bytes::<Workbook>(&invalid(r#"name="Same""#)),
+        Err(IoError::Read(WorkbookReadError::InvalidDefinedNameEncoding { name })) if name == "A_xD800_B"
+    ));
+}
+
+#[test]
 fn workbook_admission_checks_xml_after_the_sheet_list_and_root() {
     let fixture = |tail: &str| {
         let mut p = inventory();

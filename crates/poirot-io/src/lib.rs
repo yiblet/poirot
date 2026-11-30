@@ -114,6 +114,7 @@ mod io_resource;
 mod model_error;
 mod numeric_fidelity_error;
 mod opc_error;
+mod spreadsheet_string;
 mod style_decode_error;
 mod workbook_feature_error;
 mod workbook_read_error;

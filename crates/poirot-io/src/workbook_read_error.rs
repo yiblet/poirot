@@ -78,6 +78,12 @@ pub enum WorkbookReadError {
     /// Defined name without name.
     #[error("defined name without name")]
     DefinedNameWithoutName,
+    /// The defined name's SpreadsheetML escapes decode to invalid UTF-16.
+    #[error("invalid SpreadsheetML escape encoding for defined name {name:?}")]
+    InvalidDefinedNameEncoding {
+        /// Original name attribute after XML normalization.
+        name: String,
+    },
     /// Unregistered export style.
     #[error("unregistered export style")]
     UnregisteredExportStyle,

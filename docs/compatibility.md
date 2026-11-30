@@ -253,6 +253,8 @@ an exported copy.
 
 XLSX saves use Excel's stored spelling for recognized future functions in cell
 formulas, defined names and table formulas.
+Worksheet and defined-name attributes use SpreadsheetML escaping to preserve
+literal escape sequences and whitespace.
 
 Input size quotas default to unlimited. Set import limits with `Workbook::load()`
 and `files::ReadOptions` or `files::ResourceBudget`; configure export limits with

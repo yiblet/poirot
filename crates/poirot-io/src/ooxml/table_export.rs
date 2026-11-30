@@ -1,8 +1,8 @@
 //! Write worksheet table definitions and their package relationships.
 
 use super::formula::stored_formula;
-use super::text;
 use super::xml::{OFFICE_REL_NS, empty, write_event, xml_writer};
+use crate::spreadsheet_string::encode_attribute;
 use crate::{IoError, TableAutoFilter, TotalsRowFunction, WorksheetTable};
 use quick_xml::{
     Writer,
@@ -64,7 +64,7 @@ pub(super) fn write_table(output: impl Write, table: &WorksheetTable) -> Result<
     if let Some(name) = &table.name {
         push_escaped_attr(&mut root, "name", name);
     }
-    let display_name = text::encode_attribute(&table.display_name);
+    let display_name = encode_attribute(&table.display_name);
     for attribute in [
         ("xmlns", MAIN),
         ("id", id.as_str()),
@@ -168,7 +168,7 @@ fn totals_function_name(function: TotalsRowFunction) -> &'static str {
 
 /// Write an ST_Xstring attribute with both Excel and XML escaping.
 fn push_escaped_attr(element: &mut BytesStart<'_>, key: &str, value: &str) {
-    element.push_attribute((key, text::encode_attribute(value).as_ref()));
+    element.push_attribute((key, encode_attribute(value)));
 }
 
 /// Write an explicitly stored boolean without introducing missing attributes.

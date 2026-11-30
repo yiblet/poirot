@@ -151,7 +151,7 @@ impl<'a> CellEncoding<'a> {
             }
             CellValueRef::Text(text) => (
                 Some(if has_formula { "str" } else { "inlineStr" }),
-                Some(crate::ooxml::text::encode(text)),
+                Some(crate::spreadsheet_string::encode(text)),
             ),
             CellValueRef::Boolean(b) => (Some("b"), Some(Cow::Borrowed(if b { "1" } else { "0" }))),
             CellValueRef::Error(e) => (Some("e"), Some(Cow::Owned(e.to_string()))),

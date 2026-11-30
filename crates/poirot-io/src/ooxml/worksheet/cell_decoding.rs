@@ -1,7 +1,8 @@
 //! Decode a worksheet cell's typed value, style and formula text.
 
-use crate::ooxml::text::{decode, rich};
+use crate::ooxml::text::rich;
 use crate::ooxml::xml::{attr, children, ns_text, xml};
+use crate::spreadsheet_string::decode;
 use crate::{
     Cell, CellError, CellStyle, CellValue, ExcelText, IoError, ModelError, WorkbookFeatureError,
     WorkbookReadError, XmlCodecError,

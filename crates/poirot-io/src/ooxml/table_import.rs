@@ -1,9 +1,9 @@
 //! Resolve worksheet-owned table parts and restore their modeled metadata.
 
 use super::package::ImportPackage;
-use super::text;
 use super::xml::{attr, children, ns_text, xml};
 use crate::opc::{OpcError, OpcImportPolicy};
+use crate::spreadsheet_string::decode_attribute;
 use crate::{
     CalculatedColumnFormula, CellAddress, ImportDiagnostic, ImportDiagnosticKind, IoError,
     ModelError, TableAutoFilter, TableColumn, TableFilterColumn, TableFilterValues, TableStyleInfo,
@@ -294,13 +294,9 @@ fn escaped_attr(
     key: &str,
     path: &str,
 ) -> Result<Option<String>, IoError> {
-    let mut value = attr(element, key)?;
-    if let Some(value) = &mut value
-        && value.contains("_x")
-    {
-        *value = text::decode(value).to_utf8().map_err(|_| invalid(path))?;
-    }
-    Ok(value)
+    attr(element, key)?
+        .map(|value| decode_attribute(value, |_| invalid(path).into()))
+        .transpose()
 }
 
 /// Read a mandatory nonempty attribute.

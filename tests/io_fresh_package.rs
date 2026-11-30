@@ -157,7 +157,7 @@ fn formula_and_name_markup_carriage_returns_and_excel_text_survive_save() {
     assert!(worksheet.contains("&lt;a&amp;b&gt;&#13;\n"));
     assert!(worksheet.contains("a_x0001__xD800__x000D_"));
     let workbook = text("xl/workbook.xml");
-    assert!(workbook.contains("Imported&lt;&amp;&quot;&#9;&#13;&#10;Name"));
+    assert!(workbook.contains("Imported&lt;&amp;&quot;_x0009__x000D__x000A_Name"));
     assert!(workbook.contains("&lt;name&amp;value&gt;&#13;\n"));
     let reopened = read_workbook_bytes::<Workbook>(&bytes).unwrap();
     assert_eq!(reopened.named_ranges, [name]);
@@ -166,6 +166,76 @@ fn formula_and_name_markup_carriage_returns_and_excel_text_survive_save() {
     assert_eq!(cell.formula.as_deref(), Some(formula));
     assert_eq!(cell.value, raw);
     assert_eq!(sheet.get("B1").unwrap().unwrap().value, raw);
+}
+
+#[test]
+fn xlsx_name_attributes_round_trip_literal_escape_shapes_and_sheet_references() {
+    use poirot::model::{SheetPresentation, SheetVisibility};
+
+    let literal = "A_x000D_B";
+    let carriage_return = "A\rB";
+    let special = "Alpha\t\n\r & < > ' \" Ω";
+    let name = "Rate_x000D_B";
+    let mut book = Workbook::new();
+    let summary = book.add_sheet("Summary").unwrap();
+    summary
+        .set_formula("A1", "'A_x000D_B'!A1+'A\rB'!A1")
+        .unwrap();
+    summary.set_formula("A2", name).unwrap();
+    summary
+        .set_formula("A3", "'A_x000D_B'!Rate_x000D_B")
+        .unwrap();
+    let sheet = book.add_sheet(literal).unwrap();
+    sheet.set_value("A1", 11.).unwrap();
+    sheet.set_presentation(SheetPresentation {
+        visibility: SheetVisibility::Hidden,
+        ..Default::default()
+    });
+    book.add_sheet(carriage_return)
+        .unwrap()
+        .set_value("A1", 17.)
+        .unwrap();
+    book.add_sheet(special).unwrap();
+    book.define_name(name, "2", None).unwrap();
+    book.define_name(name, "3", Some(1)).unwrap();
+
+    let bytes = write_xlsx_to_buffer(&book).unwrap();
+    let package = parts(&bytes);
+    let workbook = std::str::from_utf8(&package["xl/workbook.xml"]).unwrap();
+    assert!(workbook.contains(r#"name="A_x005F_x000D_B""#));
+    assert!(workbook.contains(r#"name="A_x000D_B""#));
+    assert!(workbook.contains("Alpha_x0009__x000A__x000D_ &amp; &lt; &gt; &apos; &quot; Ω"));
+    assert!(workbook.contains(r#"<definedName name="Rate_x005F_x000D_B">2</definedName>"#));
+    assert!(
+        workbook
+            .contains(r#"<definedName name="Rate_x005F_x000D_B" localSheetId="1">3</definedName>"#)
+    );
+    let formulas = std::str::from_utf8(&package["xl/worksheets/sheet1.xml"]).unwrap();
+    assert!(formulas.contains("&apos;A_x000D_B&apos;!A1+&apos;A&#13;B&apos;!A1"));
+
+    let mut reopened = read_workbook_bytes::<Workbook>(&bytes).unwrap();
+    assert_eq!(
+        reopened
+            .sheets()
+            .iter()
+            .map(|sheet| sheet.name())
+            .collect::<Vec<_>>(),
+        ["Summary", literal, carriage_return, special]
+    );
+    assert_eq!(
+        reopened.sheet(1).unwrap().presentation().visibility,
+        SheetVisibility::Hidden
+    );
+    assert_eq!(reopened.named_ranges, book.named_ranges);
+    reopened.recalculate().unwrap();
+    let summary = reopened.sheet(0).unwrap();
+    for (address, expected) in [("A1", 28.), ("A2", 2.), ("A3", 3.)] {
+        assert_eq!(
+            summary.get(address).unwrap().unwrap().value,
+            CellValue::Number(expected),
+            "{address}"
+        );
+    }
 }
 
 #[test]
