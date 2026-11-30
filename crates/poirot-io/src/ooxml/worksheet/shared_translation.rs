@@ -58,7 +58,9 @@ pub(super) fn translate(source: &str, master: CellAddress, follower: CellAddress
     let row_delta = i64::from(follower.row) - i64::from(master.row);
     let mut output = String::with_capacity(source.len());
     let mut tail = source;
+    let mut qualified = false;
     while let Some(first) = tail.chars().next() {
+        let follows_qualifier = std::mem::take(&mut qualified);
         if matches!(first, '"' | '\'') {
             let rest = after_quoted(tail, first);
             copy_prefix(&mut output, tail, rest);
@@ -75,12 +77,15 @@ pub(super) fn translate(source: &str, master: CellAddress, follower: CellAddress
         if word.is_empty() {
             let rest = tail.strip_prefix(first).unwrap_or_default();
             output.push(first);
+            qualified = first == '!' || (follows_qualifier && first.is_whitespace());
             tail = rest;
             continue;
         }
-        if let Some(qualified) = after_sheet_span(rest) {
-            copy_prefix(&mut output, tail, qualified);
-            tail = qualified;
+        // A range endpoint following a qualifier already belongs to that sheet.
+        if !follows_qualifier && let Some(after) = after_sheet_span(rest) {
+            copy_prefix(&mut output, tail, after);
+            tail = after;
+            qualified = true;
             continue;
         }
         if rest.starts_with(['!', '[']) {

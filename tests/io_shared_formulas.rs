@@ -130,6 +130,45 @@ fn forward_shared_followers_translate_from_actual_master() {
         Some("A1+$C2+C$4+$E$5")
     );
 }
+
+#[test]
+fn shared_followers_translate_qualified_ranges_and_real_sheet_spans() {
+    for (source, follower, expected) in [
+        ("SUM(Sheet1!A1:Sheet1!B2)", "D2", "SUM(Sheet1!A2:Sheet1!B3)"),
+        ("SUM(Sheet1!A1:B2)", "D2", "SUM(Sheet1!A2:B3)"),
+        ("SUM(A1:B2!C3)", "D2", "SUM(A1:B2!C4)"),
+        ("SUM(A1:'B2'!C3)", "D2", "SUM(A1:'B2'!C4)"),
+        ("SUM('A1:B2'!C3)", "D2", "SUM('A1:B2'!C4)"),
+        (
+            "SUM('Bob''s Data'!$a1:Sheet1!b$2)",
+            "E2",
+            "SUM('Bob''s Data'!$a2:Sheet1!C$2)",
+        ),
+        (
+            "SUM(Sheet1!A1:'Bob''s Data'!B2)",
+            "D2",
+            "SUM(Sheet1!A2:'Bob''s Data'!B3)",
+        ),
+    ] {
+        let rows = format!(
+            concat!(
+                r#"<row r="1"><c r="D1"><f t="shared" si="3" ref="D1:{follower}">{source}</f><v>1</v></c></row>"#,
+                r#"<row r="2"><c r="{follower}"><f t="shared" si="3"/><v>2</v></c></row>"#,
+            ),
+            follower = follower,
+            source = source
+        );
+        let book = read_workbook_bytes::<Workbook>(&package(&[&rows, ""])).unwrap();
+        let sheet = book.sheet(0).unwrap();
+        assert_eq!(
+            sheet.get(at("D1")).unwrap().unwrap().formula.as_deref(),
+            Some(source)
+        );
+        let cell = sheet.get(at(follower)).unwrap().unwrap();
+        assert_eq!(cell.formula.as_deref(), Some(expected), "{source}");
+        assert_eq!(cell.value, CellValue::Number(2.));
+    }
+}
 #[test]
 fn shared_and_array_formulas_remain_distinct() {
     let book = read_workbook_bytes::<poirot::model::Workbook>(&package(&[r#"<row><c r="A1"><f t="shared" si="0" ref="A1:B1">1</f><v>1</v></c><c r="B1"><f t="shared" si="0"/><v>1</v></c><c r="D1"><f t="array" ref="D1:E1">{2,3}</f><v>2</v></c><c r="E1"><v>3</v></c></row>"#])).unwrap();
