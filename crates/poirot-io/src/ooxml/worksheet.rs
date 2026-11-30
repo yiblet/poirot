@@ -2,7 +2,7 @@
 use super::xml::{attr, element, events, write_event, xml};
 use crate::IoError;
 use crate::data::SheetSource;
-use crate::{CellAddress, CellValue};
+use crate::{CellAddress, CellValue, MergedRange};
 use quick_xml::{
     Writer,
     events::{BytesEnd, BytesStart, BytesText, Event},
@@ -181,6 +181,24 @@ fn write_cells<W: Write>(
     }
     Ok(())
 }
+/// Serialize checked merge geometry in worksheet schema order.
+fn write_merges<W: Write>(writer: &mut Writer<W>, ranges: &[MergedRange]) -> Result<(), IoError> {
+    if ranges.is_empty() {
+        return Ok(());
+    }
+    let mut node = BytesStart::new("mergeCells");
+    let count = ranges.len().to_string();
+    node.push_attribute(("count", count.as_str()));
+    write_event(writer, Event::Start(node))?;
+    for range in ranges {
+        let mut node = BytesStart::new("mergeCell");
+        let address = format!("{}:{}", range.first, range.last);
+        node.push_attribute(("ref", address.as_str()));
+        write_event(writer, Event::Empty(node))?;
+    }
+    write_event(writer, Event::End(BytesEnd::new("mergeCells")))
+}
+
 impl<S: SheetSource> SheetPatch<'_, S> {
     /// Rewrite worksheet XML using canonical cell types and saved results.
     pub(super) fn execute<W: Write>(&self, output: W) -> Result<W, IoError> {
@@ -191,6 +209,8 @@ impl<S: SheetSource> SheetPatch<'_, S> {
             styles,
             stored_formulas,
         } = *self;
+        let merges = sheet.merged_ranges();
+        MergedRange::validate_all(merges)?;
         let filter = sheet.auto_filter();
         if let Some(filter) = filter {
             filter.validate()?;
@@ -237,6 +257,7 @@ impl<S: SheetSource> SheetPatch<'_, S> {
                             &filter.columns,
                         )?;
                     }
+                    write_merges(&mut writer, merges)?;
                 }
                 Event::Eof => break,
                 _ => write_event(&mut writer, event.into_owned())?,

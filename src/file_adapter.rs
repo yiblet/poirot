@@ -7,6 +7,10 @@ use poirot_io::ModelError;
 use poirot_io::data::{SheetSink, SheetSource, WorkbookSink, WorkbookSource};
 
 impl SheetSource for Worksheet {
+    fn merged_ranges(&self) -> &[poirot_io::MergedRange] {
+        self.merged_ranges()
+    }
+
     fn auto_filter(&self) -> Option<&poirot_io::WorksheetAutoFilter> {
         self.auto_filter()
     }
@@ -53,6 +57,14 @@ impl SheetSource for Worksheet {
     }
 }
 impl SheetSink for Worksheet {
+    fn import_merged_ranges(
+        &mut self,
+        ranges: Vec<poirot_io::MergedRange>,
+    ) -> Result<(), ModelError> {
+        self.merged_ranges = ranges;
+        Ok(())
+    }
+
     fn import_auto_filter(
         &mut self,
         filter: poirot_io::WorksheetAutoFilter,

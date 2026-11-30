@@ -67,6 +67,16 @@ impl<'s, 'a> SpillPublisher<'s, 'a> {
         if last != at
             && let Some(worksheet) = self.session.sources.workbook.sheet(sheet)
         {
+            for range in worksheet.merged_ranges() {
+                self.session
+                    .state
+                    .runtime
+                    .budget
+                    .charge(WorkKind::SparseScan, 1)?;
+                if range.intersects(at, last) {
+                    return Ok(ComputedCell::scalar(Error(CellError::Spill)));
+                }
+            }
             for table in worksheet.tables() {
                 self.session
                     .state

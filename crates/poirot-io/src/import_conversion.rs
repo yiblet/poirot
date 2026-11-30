@@ -159,7 +159,11 @@ fn read_xlsx<W: WorkbookSink<Sheet: SheetSink>>(
             .ok_or(IoError::Read(
                 crate::WorkbookReadError::MissingTextWorksheet,
             ))?;
-        if let Some(filter) = ooxml::read_sheet_filter(&bytes, &identity.part, &mut warnings)? {
+        let features = ooxml::WorksheetFeatures::read(&bytes, &identity.part, &mut warnings)?;
+        if !features.merged_ranges.is_empty() {
+            sheet.import_merged_ranges(features.merged_ranges)?;
+        }
+        if let Some(filter) = features.auto_filter {
             sheet.import_auto_filter(filter)?;
         }
         for table in tables {
