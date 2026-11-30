@@ -233,11 +233,10 @@ fn rewrite_lexical(expression: &mut Expr, bindings: &mut Vec<String>, depth: usi
             let base = bindings.len();
             let mut changed = false;
             if let Some((result, pairs)) = args.split_last_mut() {
-                for pair in pairs.chunks_exact_mut(2) {
-                    if let [declaration, initializer] = pair {
-                        changed |= rewrite_lexical(initializer, bindings, depth);
-                        changed |= encode_declaration(declaration, bindings);
-                    }
+                let (bindings_and_initializers, _) = pairs.as_chunks_mut::<2>();
+                for [declaration, initializer] in bindings_and_initializers {
+                    changed |= rewrite_lexical(initializer, bindings, depth);
+                    changed |= encode_declaration(declaration, bindings);
                 }
                 changed |= rewrite_lexical(result, bindings, depth);
             }
