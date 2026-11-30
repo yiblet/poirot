@@ -1355,3 +1355,24 @@ fn table_growth_refuses_partial_and_conflicting_edits_atomically() {
         Err(Error::ArrayFormula { .. })
     ));
 }
+
+#[test]
+fn calculated_column_formulas_store_lexical_names() {
+    let input = rewrite_table(|xml| {
+        xml.replace(
+            r#"<tableColumn id="2" name="Twice"/>"#,
+            r#"<tableColumn id="2" name="Twice"><calculatedColumnFormula>LET(amount,[@Amount],amount*2)</calculatedColumnFormula></tableColumn>"#,
+        )
+    });
+    let workbook = read_workbook_bytes::<Workbook>(&input).unwrap();
+    let exported = write_xlsx_to_buffer(&workbook).unwrap();
+    let reopened = read_workbook_bytes::<Workbook>(&exported).unwrap();
+    let formula = reopened.sheet(0).unwrap().tables()[0].columns[1]
+        .calculated_formula
+        .as_ref()
+        .unwrap();
+    assert_eq!(
+        formula.text,
+        "_xlfn.LET(_xlpm.amount,[@Amount],_xlpm.amount*2)"
+    );
+}

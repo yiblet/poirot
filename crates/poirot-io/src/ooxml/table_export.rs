@@ -122,13 +122,14 @@ fn encode(table: &WorksheetTable) -> Result<Vec<u8>, IoError> {
             let mut definition = BytesStart::new("calculatedColumnFormula");
             push_flag(&mut definition, "array", formula.array);
             write_event(&mut writer, Event::Start(definition))?;
-            let text = if formula.text.contains('\r') {
+            let formula = super::formula::stored_formula(&formula.text)?;
+            let text = if formula.contains('\r') {
                 // Preserve carriage returns decoded from character references in the source.
                 BytesText::from_escaped(
-                    quick_xml::escape::escape(formula.text.as_str()).replace('\r', "&#13;"),
+                    quick_xml::escape::escape(formula.as_ref()).replace('\r', "&#13;"),
                 )
             } else {
-                BytesText::new(&formula.text)
+                BytesText::new(formula.as_ref())
             };
             write_event(&mut writer, Event::Text(text))?;
             write_event(
