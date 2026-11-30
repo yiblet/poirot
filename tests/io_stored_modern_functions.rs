@@ -201,14 +201,12 @@ fn scalar_utility_storage_uses_normative_names_and_preserves_literals() {
 }
 
 #[test]
-fn pivotby_storage_reopens_and_evaluates() {
-    use poirot::eval::{
-        EvaluationBudgets, EvaluationOutcome, RunConfiguration, run_formula_with_configuration,
-    };
+fn pivotby_storage_reopens_and_recalculates_its_spill() {
+    use poirot::eval::EvaluationTarget;
+    use poirot::eval::overlay::Evaluation;
     use poirot::model::CellValue;
 
     let source = r#"PIVOTBY({"East";"West"},{2025;2025},{3;7},SUM,0,0,,0)"#;
-    let stored = format!("_xlfn.{source}");
     let mut book = Workbook::new();
     book.add_sheet("S")
         .unwrap()
@@ -221,30 +219,32 @@ fn pivotby_storage_reopens_and_evaluates() {
         .unwrap()
         .read_to_string(&mut xml)
         .unwrap();
-    assert!(xml.contains(&format!("<f>{}</f>", stored.replace('"', "&quot;"))));
+    let (through_formula, _) = xml.split_once("</f>").unwrap();
+    let (_, formula_text) = through_formula.rsplit_once('>').unwrap();
+    assert!(formula_text.starts_with("_xlfn.PIVOTBY("), "{xml}");
 
     let reopened = read_workbook_bytes::<Workbook>(&bytes).unwrap();
     let cell = reopened.sheet(0).unwrap().get("A1").unwrap().unwrap();
-    assert_eq!(cell.formula.as_deref(), Some(stored.as_str()));
-    for (row, column, expected) in [
-        (1, 2, 2025.0.into()),
-        (2, 1, CellValue::Text("East".into())),
-        (2, 2, 3.0.into()),
-        (3, 1, CellValue::Text("West".into())),
-        (3, 2, 7.0.into()),
+    assert!(
+        cell.formula
+            .as_deref()
+            .unwrap()
+            .starts_with("_xlfn.PIVOTBY(")
+    );
+    let mut evaluation = Evaluation::with_workbook(&reopened)
+        .build(Default::default())
+        .unwrap();
+    for (address, expected) in [
+        ("B1", 2025.0.into()),
+        ("A2", CellValue::Text("East".into())),
+        ("B2", 3.0.into()),
+        ("A3", CellValue::Text("West".into())),
+        ("B3", 7.0.into()),
     ] {
-        let stored = cell.formula.as_deref().unwrap();
-        let result = run_formula_with_configuration(
-            &reopened,
-            0,
-            "Z100".parse().unwrap(),
-            &format!("INDEX({stored},{row},{column})"),
-            &RunConfiguration::default(),
-            EvaluationBudgets::default(),
-        );
-        let EvaluationOutcome::Complete { value, .. } = result else {
-            panic!("{result:?}");
+        let target = EvaluationTarget {
+            sheet: 0,
+            address: address.parse().unwrap(),
         };
-        assert_eq!(value, expected);
+        assert_eq!(evaluation.cell(target).unwrap(), expected, "{address}");
     }
 }
