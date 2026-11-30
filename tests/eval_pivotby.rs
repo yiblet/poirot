@@ -237,11 +237,14 @@ fn automatic_headers_allow_multilevel_groups_with_or_without_source_headers() {
         assert_eq!(result(&book, &format!("ROWS({source})")), 4.0.into());
         assert_eq!(result(&book, &format!("COLUMNS({source})")), 4.0.into());
         for (row, column, expected) in [
+            (1, 1, CellValue::Text(String::new())),
+            (1, 2, CellValue::Text(String::new())),
             (1, 3, 2025.0.into()),
             (2, 2, CellValue::Text("Coffee".into())),
             (2, 3, 7.0.into()),
             (3, 2, CellValue::Text("Tea".into())),
             (3, 3, 3.0.into()),
+            (4, 1, CellValue::Text("Total".into())),
             (4, 4, 10.0.into()),
         ] {
             assert_eq!(
@@ -250,6 +253,22 @@ fn automatic_headers_allow_multilevel_groups_with_or_without_source_headers() {
                 "{source}"
             );
         }
+    }
+
+    // Optional-argument example 01 shows empty labels beside subtotals and
+    // uses “Grand Total” when the same axis includes subtotals.
+    let by_units = "PIVOTBY(A1:B3,C1:C3,D1:D3,SUM,,,-3)";
+    assert_eq!(result(&book, &format!("ROWS({by_units})")), 5.0.into());
+    for (row, column, expected) in [
+        (4, 1, CellValue::Text("East".into())),
+        (4, 2, CellValue::Text(String::new())),
+        (4, 4, 10.0.into()),
+        (5, 1, CellValue::Text("Grand Total".into())),
+    ] {
+        assert_eq!(
+            result(&book, &format!("INDEX({by_units},{row},{column})")),
+            expected
+        );
     }
 
     for source in [

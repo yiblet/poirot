@@ -264,7 +264,13 @@ impl<'h, 'call, 'workbook> PivotExecutor<'h, 'call, 'workbook> {
     }
 
     /// Copy one grouping label with host text accounting or generate a total marker.
-    fn label(&mut self, axis: &PivotAxis, index: usize, field: usize) -> FunctionResult<CellValue> {
+    fn label(
+        &mut self,
+        axis: &PivotAxis,
+        index: usize,
+        field: usize,
+        has_subtotals: bool,
+    ) -> FunctionResult<CellValue> {
         let group = axis.groups.get(index).ok_or(CellError::Value)?;
         if field < group.depth {
             let row = *axis
@@ -277,17 +283,15 @@ impl<'h, 'call, 'workbook> PivotExecutor<'h, 'call, 'workbook> {
                 .get(row, field)
                 .map_err(|error| matrices::failure(self.host, error))?;
             Ok(normalized(self.host.copy_cell_value(value)?))
-        } else if field == group.depth {
-            generated_text(
-                self.host,
-                &[crate::model::TextRef::Utf8(if group.depth == 0 {
-                    "Total"
-                } else {
-                    "Subtotal"
-                })],
-            )
+        } else if group.depth == 0 && field == 0 {
+            let label = if has_subtotals {
+                "Grand Total"
+            } else {
+                "Total"
+            };
+            generated_text(self.host, &[crate::model::TextRef::Utf8(label)])
         } else {
-            Ok(CellValue::Blank)
+            generated_text(self.host, &[])
         }
     }
 
@@ -515,18 +519,31 @@ impl<'h, 'call, 'workbook> PivotExecutor<'h, 'call, 'workbook> {
             };
         let (output_rows, output_cols, count) =
             self.output_shape(&rows, &columns, row_layout.len(), col_layout.len())?;
+        let subtotals_in = |axis: &PivotAxis, layout: &[usize]| {
+            layout.iter().any(|&index| {
+                axis.groups
+                    .get(index)
+                    .is_some_and(|group| group.depth > 0 && group.depth < axis.keys.cols())
+            })
+        };
+        let row_subtotals = subtotals_in(&rows, &row_layout);
+        let col_subtotals = subtotals_in(&columns, &col_layout);
+
         let mut output = reserve(self.host, count)?;
         for field in 0..columns.keys.cols() {
             for _ in 0..rows.keys.cols() {
-                append(&mut output, CellValue::Blank)?;
+                append(&mut output, generated_text(self.host, &[])?)?;
             }
             for &column in &col_layout {
-                append(&mut output, self.label(&columns, column, field)?)?;
+                append(
+                    &mut output,
+                    self.label(&columns, column, field, col_subtotals)?,
+                )?;
             }
         }
         for &row in &row_layout {
             for field in 0..rows.keys.cols() {
-                append(&mut output, self.label(&rows, row, field)?)?;
+                append(&mut output, self.label(&rows, row, field, row_subtotals)?)?;
             }
             for &column in &col_layout {
                 let cached = match (row, column) {
