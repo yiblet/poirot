@@ -9,9 +9,9 @@ use std::borrow::Cow;
 /// <https://docs.rs/rust_xlsxwriter/0.101.0/rust_xlsxwriter/struct.Formula.html>
 /// This is writer-author format documentation, not Microsoft normative proof.
 /// No upstream implementation or tests were copied or adapted.
-/// Unchanged formulas borrow the source without its leading `=`.
+/// Unchanged formulas borrow the complete source.
 pub(crate) fn stored_formula(source: &str) -> Result<Cow<'_, str>, IoError> {
-    let unchanged = Cow::Borrowed(source.trim_start_matches('='));
+    let unchanged = Cow::Borrowed(source);
     // Only calls and postfix spill references can require storage spelling.
     if !source.contains(['(', '#']) {
         return Ok(unchanged);
@@ -303,7 +303,7 @@ mod tests {
     fn ordinary_formula_borrows_its_source_and_modern_calls_still_rewrite() {
         assert!(matches!(
             stored_formula("=A1*$B$2"),
-            Ok(Cow::Borrowed("A1*$B$2"))
+            Ok(Cow::Borrowed("=A1*$B$2"))
         ));
         assert_eq!(
             stored_formula("=filter(A1:A2,B1:B2)").unwrap(),
@@ -316,7 +316,7 @@ mod tests {
             stored_formula("SUM('Quoted sheet'!A1#)+LEN(\"A1#\")").unwrap(),
             "SUM(_xlfn.ANCHORARRAY('Quoted sheet'!A1))+LEN(\"A1#\")"
         );
-        assert_eq!(stored_formula("=\"A1#\"").unwrap(), "\"A1#\"");
+        assert_eq!(stored_formula("=\"A1#\"").unwrap(), "=\"A1#\"");
         assert_eq!(
             stored_formula("SUM(A1#,(B1#))").unwrap(),
             "SUM(_xlfn.ANCHORARRAY(A1),_xlfn.ANCHORARRAY(B1))"

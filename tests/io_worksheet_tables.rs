@@ -1503,6 +1503,7 @@ fn table_formulas_use_excel_function_spellings_and_preserve_other_sources() {
     use poirot::model::CellValue;
 
     let opaque = "Sales[[#Headers],[#Totals],[Amount]]";
+    let opaque_with_equals = "=Sales[[#Headers],[#Totals],[Amount]]";
     for (calculated, total, stored_calculated, stored_total) in [
         (
             "BASE(15,16)",
@@ -1518,6 +1519,14 @@ fn table_formulas_use_excel_function_spellings_and_preserve_other_sources() {
         ),
         ("SUM(1, 2)", "SUM(3, 4)", "SUM(1, 2)", "SUM(3, 4)"),
         (opaque, opaque, opaque, opaque),
+        ("=SUM(1, 2)", "=", "=SUM(1, 2)", "="),
+        (opaque_with_equals, "==", opaque_with_equals, "=="),
+        (
+            "=BASE(15,16)",
+            "=BASE(8,2)",
+            "_xlfn.BASE(15,16)",
+            "_xlfn.BASE(8,2)",
+        ),
     ] {
         let input = rewrite_table(|xml| {
             xml.replace(

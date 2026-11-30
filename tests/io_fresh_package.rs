@@ -199,6 +199,22 @@ fn defined_names_use_excel_function_spellings_and_preserve_other_sources() {
     for (name, source, _, _) in definitions {
         book.define_name(name, source, None).unwrap();
     }
+    let raw_definitions = [
+        ("RawBasicName", "=SUM(1, 2)", "SUM(1, 2)"),
+        (
+            "RawOpaqueName",
+            "=Sales[[#Headers],[#Totals],[Amount]]",
+            "Sales[[#Headers],[#Totals],[Amount]]",
+        ),
+        ("RawEqualsName", "==", ""),
+    ];
+    for (name, formula, _) in raw_definitions {
+        book.named_ranges.push(NamedRange {
+            name: name.into(),
+            formula: formula.into(),
+            sheet_scope: None,
+        });
+    }
     let bytes = write_xlsx_to_buffer(&book).unwrap();
     let package = parts(&bytes);
     let xml = std::str::from_utf8(&package["xl/workbook.xml"]).unwrap();
@@ -208,6 +224,15 @@ fn defined_names_use_excel_function_spellings_and_preserve_other_sources() {
             r#"<definedName name="{name}">{stored}</definedName>"#
         )));
         assert_eq!(reopened.defined_name(name, 0).unwrap().formula, source);
+    }
+    for (name, stored, reopened_source) in raw_definitions {
+        assert!(xml.contains(&format!(
+            r#"<definedName name="{name}">{stored}</definedName>"#
+        )));
+        assert_eq!(
+            reopened.defined_name(name, 0).unwrap().formula,
+            reopened_source
+        );
     }
     reopened.recalculate().unwrap();
     let sheet = reopened.sheet(0).unwrap();
