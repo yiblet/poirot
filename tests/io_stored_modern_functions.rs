@@ -199,3 +199,52 @@ fn scalar_utility_storage_uses_normative_names_and_preserves_literals() {
         );
     }
 }
+
+#[test]
+fn pivotby_storage_reopens_and_evaluates() {
+    use poirot::eval::{
+        EvaluationBudgets, EvaluationOutcome, RunConfiguration, run_formula_with_configuration,
+    };
+    use poirot::model::CellValue;
+
+    let source = r#"PIVOTBY({"East";"West"},{2025;2025},{3;7},SUM,0,0,,0)"#;
+    let stored = format!("_xlfn.{source}");
+    let mut book = Workbook::new();
+    book.add_sheet("S")
+        .unwrap()
+        .set_formula("A1", source)
+        .unwrap();
+    let bytes = write_xlsx_to_buffer(&book).unwrap();
+    let mut zip = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
+    let mut xml = String::new();
+    zip.by_name("xl/worksheets/sheet1.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    assert!(xml.contains(&format!("<f>{}</f>", stored.replace('"', "&quot;"))));
+
+    let reopened = read_workbook_bytes::<Workbook>(&bytes).unwrap();
+    let cell = reopened.sheet(0).unwrap().get("A1").unwrap().unwrap();
+    assert_eq!(cell.formula.as_deref(), Some(stored.as_str()));
+    for (row, column, expected) in [
+        (1, 2, 2025.0.into()),
+        (2, 1, CellValue::Text("East".into())),
+        (2, 2, 3.0.into()),
+        (3, 1, CellValue::Text("West".into())),
+        (3, 2, 7.0.into()),
+    ] {
+        let stored = cell.formula.as_deref().unwrap();
+        let result = run_formula_with_configuration(
+            &reopened,
+            0,
+            "Z100".parse().unwrap(),
+            &format!("INDEX({stored},{row},{column})"),
+            &RunConfiguration::default(),
+            EvaluationBudgets::default(),
+        );
+        let EvaluationOutcome::Complete { value, .. } = result else {
+            panic!("{result:?}");
+        };
+        assert_eq!(value, expected);
+    }
+}

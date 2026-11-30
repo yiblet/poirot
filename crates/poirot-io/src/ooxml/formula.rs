@@ -155,6 +155,7 @@ fn modern_stored_name(name: &str) -> Option<&'static str> {
         "_xlfn.REGEXEXTRACT",
         "_xlfn.REGEXREPLACE",
         "_xlfn.GROUPBY",
+        "_xlfn.PIVOTBY",
         "_xlfn.TRIMRANGE",
         "_xlfn.PERCENTOF",
         "_xlfn.REGEXTEST",
