@@ -117,6 +117,7 @@ mod opc_error;
 mod style_decode_error;
 mod workbook_feature_error;
 mod workbook_read_error;
+mod xml_character;
 mod xml_codec_error;
 
 mod saved_array_kind;

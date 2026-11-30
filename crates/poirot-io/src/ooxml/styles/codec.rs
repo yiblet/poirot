@@ -103,10 +103,10 @@ pub(super) fn color(e: &BytesStart<'_>) -> Result<StyleColor, IoError> {
 
 /// Reject source strings that XML 1.0 cannot represent.
 pub(super) fn valid(value: &str) -> Result<(), IoError> {
-    if value.chars().any(|c| {
-        !matches!(c, '\u{9}' | '\u{a}' | '\u{d}' | '\u{20}'..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..='\u{10ffff}')
-    }) {
-        return Err(IoError::Unsupported(crate::WorkbookFeatureError::StyleStringContainsInvalidXmlCharacter));
+    if crate::xml_character::first_forbidden(value).is_some() {
+        return Err(IoError::Unsupported(
+            crate::WorkbookFeatureError::StyleStringContainsInvalidXmlCharacter,
+        ));
     }
     Ok(())
 }

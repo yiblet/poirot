@@ -31,6 +31,32 @@ pub enum WorkbookFeatureError {
     /// Style string contains invalid XML character.
     #[error("style string contains invalid XML character")]
     StyleStringContainsInvalidXmlCharacter,
+    /// A cell formula has a character forbidden in XML text.
+    #[error("formula at {sheet}!{address} contains invalid XML character {character:?}")]
+    InvalidCellFormulaXmlCharacter {
+        /// Worksheet containing the formula.
+        sheet: String,
+        /// Formula cell coordinate.
+        address: crate::CellAddress,
+        /// First character forbidden by XML.
+        character: char,
+    },
+    /// A defined-name caption has a character forbidden in XML attributes.
+    #[error("defined name {name:?} contains invalid XML character {character:?}")]
+    InvalidDefinedNameCaptionXmlCharacter {
+        /// Defined-name caption.
+        name: String,
+        /// First character forbidden by XML.
+        character: char,
+    },
+    /// A defined-name formula has a character forbidden in XML text.
+    #[error("formula for defined name {name:?} contains invalid XML character {character:?}")]
+    InvalidDefinedNameFormulaXmlCharacter {
+        /// Defined-name caption.
+        name: String,
+        /// First character forbidden by XML.
+        character: char,
+    },
     /// Source package repeats an entry identity.
     #[error("duplicate ZIP entry {name:?}")]
     DuplicateZipEntry {

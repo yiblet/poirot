@@ -82,14 +82,12 @@ impl WorksheetTable {
         for column in &self.columns {
             if column.id == 0
                 || column.name.is_empty()
-                || column
-                    .calculated_formula
-                    .as_ref()
-                    .is_some_and(|formula| !xml_text(&formula.text))
-                || column
-                    .totals_formula
-                    .as_ref()
-                    .is_some_and(|formula| !xml_text(&formula.text))
+                || column.calculated_formula.as_ref().is_some_and(|formula| {
+                    crate::xml_character::first_forbidden(&formula.text).is_some()
+                })
+                || column.totals_formula.as_ref().is_some_and(|formula| {
+                    crate::xml_character::first_forbidden(&formula.text).is_some()
+                })
                 || !ids.insert(column.id)
                 || !captions.insert(crate::identifiers::known_case_key(&column.name))
             {
@@ -123,9 +121,4 @@ impl WorksheetTable {
         }
         Ok(())
     }
-}
-
-/// Check text that will be serialized directly to an XML 1.0 document.
-fn xml_text(value: &str) -> bool {
-    value.chars().all(|character| matches!(character, '\t' | '\n' | '\r' | '\u{20}'..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..='\u{10ffff}'))
 }

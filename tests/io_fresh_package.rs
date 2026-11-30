@@ -1,7 +1,8 @@
 //! Locally authored SpreadsheetML fixtures: ECMA-376 CT_Cell, CT_Row, CT_Xf,
 //! shared formula linkage, OPC parts, and XML namespace semantics.
-use poirot::model::{CellAddress, CellValue, Workbook};
-use poirot_io::{read_workbook_bytes, write_xlsx_to_buffer};
+use poirot::files::XlsxSaveError;
+use poirot::model::{CellAddress, CellValue, ExcelText, NamedRange, Workbook};
+use poirot_io::{IoError, WorkbookFeatureError, read_workbook_bytes, write_xlsx_to_buffer};
 use std::{
     collections::BTreeMap,
     io::{Cursor, Read, Write},
@@ -60,6 +61,112 @@ fn fixture(sheet: &str) -> Vec<u8> {
     pack(package)
 }
 const SHEET: &str = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:x="urn:unknown"><dimension ref="A1:C2"/><sheetData><row r="1" ht="31" customHeight="1" x:flag="row"><c r="A1" x:flag="cell"><v>1</v><extLst><x:extra/></extLst></c><c r="B1" t="inlineStr"><is><r><rPr><b/></rPr><t>Rich</t></r><r><t> text</t></r></is></c><c r="C1"><f>1+2</f><v>3</v></c></row><row r="2"><c r="A2"><v>2</v></c></row></sheetData><drawing xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="drawing"/><extLst><x:preserve/></extLst></worksheet>"#;
+
+#[test]
+fn invalid_formula_and_name_characters_fail_before_opening_the_destination() {
+    let mut base = Workbook::new();
+    base.add_sheet("Data").unwrap();
+    let mut cell = base.clone();
+    cell.sheet_mut(0)
+        .unwrap()
+        .set_formula("B2", "\"forbidden\u{1}\"")
+        .unwrap();
+    let mut caption = base.clone();
+    caption.named_ranges.push(NamedRange {
+        name: "Invalid\u{fffe}Name".into(),
+        formula: "1".into(),
+        sheet_scope: None,
+    });
+    let mut name_formula = base;
+    name_formula
+        .define_name("Useful", "\"forbidden\u{0}\"", None)
+        .unwrap();
+    let cases = [
+        (
+            cell,
+            WorkbookFeatureError::InvalidCellFormulaXmlCharacter {
+                sheet: "Data".into(),
+                address: at("B2"),
+                character: '\u{1}',
+            },
+        ),
+        (
+            caption,
+            WorkbookFeatureError::InvalidDefinedNameCaptionXmlCharacter {
+                name: "Invalid\u{fffe}Name".into(),
+                character: '\u{fffe}',
+            },
+        ),
+        (
+            name_formula,
+            WorkbookFeatureError::InvalidDefinedNameFormulaXmlCharacter {
+                name: "Useful".into(),
+                character: '\u{0}',
+            },
+        ),
+    ];
+    for (index, (book, expected)) in cases.into_iter().enumerate() {
+        assert!(matches!(
+            poirot_io::plan_xlsx_export(&book, poirot_io::WriteOptions::default()),
+            Err(IoError::Unsupported(error)) if error == expected
+        ));
+        let path = std::env::temp_dir().join(format!(
+            "poirot-xlsx-xml-character-{}-{index}.xlsx",
+            std::process::id(),
+        ));
+        assert!(!path.exists());
+        assert!(matches!(
+            book.save_xlsx().write_file(&path),
+            Err(XlsxSaveError::Io(IoError::Unsupported(error))) if error == expected
+        ));
+        assert!(!path.exists());
+        std::fs::File::create_new(&path)
+            .unwrap()
+            .write_all(b"preexisting sentinel")
+            .unwrap();
+        assert!(matches!(
+            book.save_xlsx().write_file(&path),
+            Err(XlsxSaveError::Io(IoError::Unsupported(error))) if error == expected
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), b"preexisting sentinel");
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
+fn formula_and_name_markup_carriage_returns_and_excel_text_survive_save() {
+    let mut book = Workbook::new();
+    let sheet = book.add_sheet("Data").unwrap();
+    let formula = "\"<a&b>\r\nc\"";
+    let raw = CellValue::TextUtf16(ExcelText::from_units(vec![0x61, 0x1, 0xd800, 0xd]));
+    sheet
+        .set_formula_with_cached_value("A1", formula, raw.clone())
+        .unwrap();
+    sheet.set_value("B1", raw.clone()).unwrap();
+    // Imported names can have raw captions outside the authored-name grammar.
+    let name = NamedRange {
+        name: "Imported<&\"\t\r\nName".into(),
+        formula: "\"<name&value>\r\nnext\"".into(),
+        sheet_scope: Some(0),
+    };
+    book.named_ranges.push(name.clone());
+    let bytes = book.save_xlsx().to_buffer().unwrap();
+    let package = parts(&bytes);
+    let text = |path: &str| std::str::from_utf8(&package[path]).unwrap();
+    let worksheet = text("xl/worksheets/sheet1.xml");
+    assert!(worksheet.contains("&lt;a&amp;b&gt;&#13;\n"));
+    assert!(worksheet.contains("a_x0001__xD800__x000D_"));
+    let workbook = text("xl/workbook.xml");
+    assert!(workbook.contains("Imported&lt;&amp;&quot;&#9;&#13;&#10;Name"));
+    assert!(workbook.contains("&lt;name&amp;value&gt;&#13;\n"));
+    let reopened = read_workbook_bytes::<Workbook>(&bytes).unwrap();
+    assert_eq!(reopened.named_ranges, [name]);
+    let sheet = reopened.sheet(0).unwrap();
+    let cell = sheet.get("A1").unwrap().unwrap();
+    assert_eq!(cell.formula.as_deref(), Some(formula));
+    assert_eq!(cell.value, raw);
+    assert_eq!(sheet.get("B1").unwrap().unwrap().value, raw);
+}
 
 #[test]
 fn direct_package_declares_sparse_worksheets_and_selects_the_first_visible_tab() {

@@ -2,7 +2,8 @@
 use crate::TextRef;
 use crate::data::{CellValueRef, SheetSource, WorkbookSource};
 use crate::ooxml::write_xlsx;
-use crate::{IoError, WriteOptions};
+use crate::xml_character::first_forbidden;
+use crate::{IoError, WorkbookFeatureError, WriteOptions};
 
 /// Container produced by the XLSX export adapter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -238,6 +239,15 @@ pub fn plan_xlsx_export<W: WorkbookSource>(
             }
             if let Some(formula) = cell.formula {
                 charge(formula.len())?;
+                if let Some(character) = first_forbidden(formula) {
+                    return Err(IoError::Unsupported(
+                        WorkbookFeatureError::InvalidCellFormulaXmlCharacter {
+                            sheet: sheet.name().into(),
+                            address,
+                            character,
+                        },
+                    ));
+                }
             }
             if let Some(style) = cell.style {
                 charge(
@@ -256,6 +266,22 @@ pub fn plan_xlsx_export<W: WorkbookSource>(
     for name in workbook.named_ranges() {
         charge(name.name.len())?;
         charge(name.formula.len())?;
+        if let Some(character) = first_forbidden(&name.name) {
+            return Err(IoError::Unsupported(
+                WorkbookFeatureError::InvalidDefinedNameCaptionXmlCharacter {
+                    name: name.name.clone(),
+                    character,
+                },
+            ));
+        }
+        if let Some(character) = first_forbidden(&name.formula) {
+            return Err(IoError::Unsupported(
+                WorkbookFeatureError::InvalidDefinedNameFormulaXmlCharacter {
+                    name: name.name.clone(),
+                    character,
+                },
+            ));
+        }
     }
     Ok(ExportPlan {
         workbook,
