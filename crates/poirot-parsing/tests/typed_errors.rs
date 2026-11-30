@@ -15,7 +15,7 @@ fn syntax_rejections_expose_exact_categories_and_error_causes() {
         (".", ParseReasonError::InvalidNumber),
         ("1+)", ParseReasonError::ExpectedExpression),
         ("'A'!B!C1", ParseReasonError::RepeatedQualifier),
-        ("'A'!FOO()", ParseReasonError::InvalidFunctionName),
+        ("$tool()", ParseReasonError::InvalidFunctionName),
         ("$BAD$", ParseReasonError::InvalidAbsoluteReference),
         ("'A'!1048577", ParseReasonError::InvalidSheetReference),
         ("A:B!", ParseReasonError::ExpectedSpanCell),

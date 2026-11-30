@@ -9,9 +9,23 @@ use crate::model::ShapeBounds;
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FormulaTyping {
     pub(super) expressions: Vec<TypedExpression>,
+    may_use_table_context: bool,
 }
 
 impl FormulaTyping {
+    /// Summarize which programs need to determine their worksheet table context.
+    pub(super) fn new(expressions: Vec<TypedExpression>) -> Self {
+        Self {
+            may_use_table_context: requires_table_context(&expressions),
+            expressions,
+        }
+    }
+
+    /// Whether table membership can change operator demand or result publication.
+    pub(in crate::eval) fn may_use_table_context(&self) -> bool {
+        self.may_use_table_context
+    }
+
     /// Root properties of this prepared formula/cell, when it contains an expression.
     pub fn root(&self) -> Option<ExpressionProperties> {
         self.expressions.first().map(|e| e.properties)
@@ -36,8 +50,20 @@ impl FormulaTyping {
         }
         typed.next().is_none()
             && !self.expressions.is_empty()
+            && self.may_use_table_context == requires_table_context(&self.expressions)
             && self.expressions.iter().all(|entry| {
                 entry.properties.result.may_spill() || entry.properties.shape == ShapeBounds::SCALAR
             })
     }
+}
+
+/// A multi-cell intermediate can expand at an operator even if the root is scalar.
+/// Root references can also change publication, including one-cell range areas.
+fn requires_table_context(expressions: &[TypedExpression]) -> bool {
+    expressions
+        .first()
+        .is_some_and(|entry| !entry.properties.result.single_reference.is_empty())
+        || expressions
+            .iter()
+            .any(|entry| entry.properties.result.may_spill())
 }

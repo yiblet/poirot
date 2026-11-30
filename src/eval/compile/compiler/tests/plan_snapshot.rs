@@ -396,12 +396,26 @@ fn snapshot_rejects_inconsistent_scalar_geometry() {
     let workbook = fixture();
     let plan = FormulaCompiler::new().compile_workbook(&workbook, &PreparationPolicy::default());
     let mut dto = PlanSnapshot::capture(&plan).unwrap();
-    let mut entries = dto.programs[0].typing.expressions().to_vec();
+    let typing = dto.programs[0].typing.as_ref();
+    let mut entries = typing.expressions().to_vec();
     entries.first_mut().unwrap().properties.shape = crate::model::ShapeBounds::new(2, 1);
-    // FormulaTyping encodes one sequence field. Forge that field through the
-    // serialization boundary instead of adding an unchecked mutation API.
-    *dto.programs[0].typing.to_mut() =
-        postcard::from_bytes(&postcard::to_allocvec(&entries).unwrap()).unwrap();
+    // Forge the persisted typing fields without adding an unchecked mutation API.
+    let wire = postcard::to_allocvec(&(&entries, typing.may_use_table_context())).unwrap();
+    *dto.programs[0].typing.to_mut() = postcard::from_bytes(&wire).unwrap();
+    assert!(matches!(
+        dto.restore().unwrap_err(),
+        super::super::plan_snapshot_error::PlanSnapshotError::SnapshotTypingBoundaries
+    ));
+}
+
+#[test]
+fn snapshot_rejects_inconsistent_table_context_summary() {
+    let plan = FormulaCompiler::new().compile_workbook(&fixture(), &PreparationPolicy::default());
+    let mut dto = PlanSnapshot::capture(&plan).unwrap();
+    let typing = dto.programs[0].typing.as_ref();
+    let wire =
+        postcard::to_allocvec(&(typing.expressions(), !typing.may_use_table_context())).unwrap();
+    *dto.programs[0].typing.to_mut() = postcard::from_bytes(&wire).unwrap();
     assert!(matches!(
         dto.restore().unwrap_err(),
         super::super::plan_snapshot_error::PlanSnapshotError::SnapshotTypingBoundaries

@@ -129,11 +129,12 @@ fn encode(table: &WorksheetTable) -> Result<Vec<u8>, IoError> {
         }
         write_event(&mut writer, Event::Start(node))?;
         if let Some(formula) = &column.calculated_formula {
+            let stored = super::formula::stored_formula(&formula.text)?;
             write_formula(
                 &mut writer,
                 "calculatedColumnFormula",
                 formula.array,
-                &formula.text,
+                &stored,
             )?;
         }
         if let Some(formula) = &column.totals_formula {

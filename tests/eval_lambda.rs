@@ -308,13 +308,18 @@ fn registered_extension_stays_authoritative_in_named_call_position() {
     sheet
         .set_formula("B2", "LET(Bump,LAMBDA(x,100),LAMBDA(x,Bump(x)))(7)")
         .unwrap();
-    let mut scenario = book.overlay().extensions(&extensions).build().unwrap();
-    let named = scenario.target("Data!B1").unwrap();
-    let lexical = scenario.target("Data!B2").unwrap();
+    let bytes = poirot_io::write_xlsx_to_buffer(&book).unwrap();
+    let reopened = Workbook::load().from_bytes(&bytes).unwrap();
     let context = poirot::calculation::EvaluationContext::default();
-    let mut eval = scenario.evaluation(&context).unwrap();
-    assert_eq!(eval.cell(named).unwrap(), CellValue::Number(41.));
-    assert_eq!(eval.cell(lexical).unwrap(), CellValue::Number(41.));
+    for workbook in [&book, &reopened] {
+        let mut scenario = workbook.overlay().extensions(&extensions).build().unwrap();
+        let named = scenario.target("Data!B1").unwrap();
+        let lexical = scenario.target("Data!B2").unwrap();
+        let mut eval = scenario.evaluation(&context).unwrap();
+        assert_eq!(eval.cell(named).unwrap(), CellValue::Number(41.));
+        assert_eq!(eval.cell(lexical).unwrap(), CellValue::Number(41.));
+    }
+    assert_eq!(value(&reopened, "B2"), CellValue::Number(100.));
 }
 
 #[test]
@@ -804,5 +809,74 @@ fn stored_optional_lambda_survives_xlsx_and_prepared_snapshot_roundtrips() {
             .cell(output)
             .unwrap(),
         9.0.into()
+    );
+}
+
+#[test]
+fn authored_lexical_formulas_use_excel_storage_syntax() {
+    use std::io::{Cursor, Read};
+
+    let mut book = worksheet();
+    book.define_name("Rate", "2", None).unwrap();
+    book.define_name("StepFn", "LAMBDA(x,[y],IF(ISOMITTED(y),x*Rate,x+y))", None)
+        .unwrap();
+    let sheet = book.sheet_mut(0).unwrap();
+    sheet
+        .set_formula(
+            "B1",
+            "LET(Rate,Rate+1,callback,LAMBDA(n,LET(Rate,n,Rate*2)),callback(Rate))",
+        )
+        .unwrap();
+    sheet.set_formula("B2", "StepFn(4)").unwrap();
+    sheet
+        .set_formula("B3", "LAMBDA(x,[y],IF(ISOMITTED(y),x,y))(5)")
+        .unwrap();
+    sheet.set_formula("B4", "LET(SUM,5,SUM(1)+SUM)").unwrap();
+    let expected = [("B1", 6.), ("B2", 8.), ("B3", 5.), ("B4", 6.)];
+    let mut bytes = poirot_io::write_xlsx_to_buffer(&book).unwrap();
+    for _ in 0..2 {
+        let mut zip = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
+        let mut part = |path| {
+            let mut xml = String::new();
+            zip.by_name(path).unwrap().read_to_string(&mut xml).unwrap();
+            xml
+        };
+        let sheet = part("xl/worksheets/sheet1.xml");
+        for formula in [
+            "_xlfn.LET(_xlpm.Rate,Rate+1,_xlpm.callback,_xlfn.LAMBDA(_xlpm.n,_xlfn.LET(_xlpm.Rate,_xlpm.n,_xlpm.Rate*2)),_xlpm.CALLBACK(_xlpm.Rate))",
+            "_xlfn.LAMBDA(_xlpm.x,_xlop.y,IF(_xlfn.ISOMITTED(_xlpm.y),_xlpm.x,_xlpm.y))(5)",
+            "_xlfn.LET(_xlpm.SUM,5,SUM(1)+_xlpm.SUM)",
+        ] {
+            assert!(sheet.contains(formula), "{sheet}");
+        }
+        let workbook = part("xl/workbook.xml");
+        assert!(workbook.contains(
+            "_xlfn.LAMBDA(_xlpm.x,_xlop.y,IF(_xlfn.ISOMITTED(_xlpm.y),_xlpm.x*Rate,_xlpm.x+_xlpm.y))",
+        ));
+        let reopened = Workbook::load().from_bytes(&bytes).unwrap();
+        for (address, expected) in expected {
+            assert_eq!(value(&reopened, address), CellValue::Number(expected));
+        }
+        bytes = poirot_io::write_xlsx_to_buffer(&reopened).unwrap();
+    }
+}
+
+#[test]
+fn explicitly_qualified_lambda_calls_select_the_named_sheet() {
+    let mut book = worksheet();
+    book.add_sheet("Other Data").unwrap();
+    book.define_name("LocalFn", "LAMBDA(x,x+100)", Some(0))
+        .unwrap();
+    book.define_name("LocalFn", "LAMBDA(x,LAMBDA(y,x+y))", Some(1))
+        .unwrap();
+    assert_eq!(value(&book, "Data!LocalFn(4)"), CellValue::Number(104.));
+    assert_eq!(
+        value(&book, "'Other Data'!LocalFn(4)(5)"),
+        CellValue::Number(9.)
+    );
+    let expr = poirot_parsing::formula::parse_formula("'Other Data'!LocalFn(4)(5)").unwrap();
+    assert_eq!(
+        poirot_parsing::formula::FormulaPrinter::print(&expr).unwrap(),
+        "'Other Data'!LocalFn(4)(5)"
     );
 }

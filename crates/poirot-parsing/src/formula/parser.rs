@@ -243,7 +243,8 @@ impl Parser<'_> {
         } else {
             self.atom(range_rhs)?
         };
-        let mut postfix = grouped_callee || matches!(left, Expr::Function { .. });
+        let mut postfix =
+            grouped_callee || matches!(left, Expr::Function { .. } | Expr::Invoke { .. });
         loop {
             if postfix && min <= 11 && self.peek() == Some('(') {
                 self.bump();
@@ -526,10 +527,16 @@ impl Parser<'_> {
             return Ok(Expr::Cell(cell));
         }
         if self.take('(') {
-            if sheet.is_some() || text.contains('$') {
+            if text.contains('$') {
                 return self.fail(ParseReasonError::InvalidFunctionName);
             }
             let args = self.arguments()?;
+            if let Some(sheet) = sheet {
+                return Ok(Expr::Invoke {
+                    callee: Box::new(Expr::QualifiedName { sheet, name: text }),
+                    args,
+                });
+            }
             // No successful function branch rolls back its position. Failed outer
             // expressions discard these entries at their metadata checkpoint.
             self.function_invocations.push(FunctionInvocation {
@@ -542,11 +549,10 @@ impl Parser<'_> {
             });
             return Ok(Expr::Function {
                 // ATP lookup strips only the exact lowercase `_xlfn.` prefix.
-                // Keep that source spelling available to the namespace adapter.
-                name: if text
-                    .get(..6)
-                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("_xlfn."))
-                {
+                // Preserve stored prefixes for namespace lookup and lexical export.
+                name: if text.get(..6).is_some_and(|prefix| {
+                    prefix.eq_ignore_ascii_case("_xlfn.") || prefix.eq_ignore_ascii_case("_xlpm.")
+                }) {
                     text
                 } else {
                     text.to_uppercase()

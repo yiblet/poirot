@@ -1,6 +1,6 @@
 //! AST-aware storage spelling for modern functions and spill-range references.
 use crate::IoError;
-use poirot_parsing::formula::{Expr, FormulaPrinter, UnaryOp, parse_formula};
+use poirot_parsing::formula::{Expr, FormulaPrinter, LambdaForm, LetForm, UnaryOp, parse_formula};
 use std::borrow::Cow;
 
 /// Encode modern function names and postfix spill syntax for XLSX storage.
@@ -213,14 +213,18 @@ fn rewrite(expression: &mut Expr) -> Result<bool, IoError> {
     let mut pending = Vec::new();
     pending.try_reserve(1).map_err(allocation)?;
     // SAFETY: try_reserve(1) just succeeded on the empty stack.
-    pending.push(expression);
+    pending.push(&mut *expression);
     let mut changed = false;
+    let mut lexical = false;
     while let Some(expression) = pending.pop() {
         if let Expr::Function { name, .. } = expression
             && let Some(stored) = modern_stored_name(name.as_str())
         {
             *name = stored.into();
             changed = true;
+        }
+        if let Expr::Function { name, .. } = expression {
+            lexical |= LetForm::matches(name) || LambdaForm::matches(name);
         }
         if matches!(
             expression,
@@ -288,6 +292,10 @@ fn rewrite(expression: &mut Expr) -> Result<bool, IoError> {
             }
             _ => {}
         }
+    }
+    drop(pending);
+    if lexical {
+        changed |= super::stored_locals::rewrite(expression)?;
     }
     Ok(changed)
 }
