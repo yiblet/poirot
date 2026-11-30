@@ -114,11 +114,8 @@ impl WorksheetTable {
             } else {
                 width
             };
-            let mut filtered = std::collections::HashSet::new();
-            for column in &filter.columns {
-                if column.index >= filter_width || !filtered.insert(column.index) {
-                    return Err(invalid());
-                }
+            if !crate::TableFilterColumn::valid_indices(&filter.columns, filter_width) {
+                return Err(invalid());
             }
         }
         Ok(())

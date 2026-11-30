@@ -21,6 +21,10 @@ pub trait SheetSource {
     fn row_visibility(&self, row: u32) -> RowVisibility;
     /// Read persisted worksheet presentation.
     fn presentation(&self) -> SheetPresentation;
+    /// Borrow the saved worksheet-level AutoFilter, if enabled.
+    fn auto_filter(&self) -> Option<&crate::WorksheetAutoFilter> {
+        None
+    }
     /// Borrow saved table definitions.
     fn tables(&self) -> &[crate::WorksheetTable] {
         &[]
@@ -53,6 +57,13 @@ pub trait SheetSink: SheetSource {
     -> Result<(), ModelError>;
     /// Attach persisted worksheet presentation.
     fn set_presentation(&mut self, presentation: SheetPresentation);
+    /// Attach a checked worksheet-level AutoFilter.
+    fn import_auto_filter(
+        &mut self,
+        _filter: crate::WorksheetAutoFilter,
+    ) -> Result<(), ModelError> {
+        Err(ModelError::InvalidWorksheetAutoFilter)
+    }
     /// Attach a checked imported table definition.
     fn import_table(&mut self, table: crate::WorksheetTable) -> Result<(), ModelError> {
         Err(ModelError::InvalidWorksheetTable {

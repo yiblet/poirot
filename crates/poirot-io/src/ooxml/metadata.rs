@@ -83,10 +83,9 @@ pub(crate) fn apply_workbook_metadata(
                     .map(|n| n.parse::<usize>().map_err(xml))
                     .transpose()?;
                 let formula = text(&mut reader, e.name())?;
-                if matches!(
-                    name.as_str(),
-                    "_xlnm.Print_Area" | "_xlnm.Print_Titles" | "_xlnm._FilterDatabase"
-                ) {
+                if matches!(name.as_str(), "_xlnm.Print_Area" | "_xlnm.Print_Titles")
+                    || name.eq_ignore_ascii_case("_xlnm._FilterDatabase")
+                {
                     continue;
                 }
                 let scope = match scope {

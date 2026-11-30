@@ -33,7 +33,7 @@ use std::sync::Arc;
 /// Source snapshot wire revision, checked by the public artifact envelope before decoding.
 /// Bump whenever the serialized source layout changes; provide an explicit migration or
 /// reject older revisions. Prepared engine compatibility is versioned separately.
-pub const SCHEMA_VERSION: u16 = 14;
+pub const SCHEMA_VERSION: u16 = 15;
 
 /// Borrowed-or-owned Serde transport for source state, separate from runtime workbook types.
 /// See the [module example](crate::model::snapshot) for capturing an owned copy before editing the source.
@@ -60,6 +60,7 @@ type SnapshotCell<'a> = (
 struct Sheet<'a> {
     name: Cow<'a, str>,
     presentation: SheetPresentation,
+    auto_filter: Option<Cow<'a, super::WorksheetAutoFilter>>,
     tables: Cow<'a, [super::WorksheetTable]>,
     rows: Vec<u32>,
     visibility: Vec<(u32, RowVisibility)>,
@@ -117,6 +118,7 @@ impl<'a> Snapshot<'a> {
             && self.sheets.iter().zip(&other.sheets).all(|(a, b)| {
                 a.name == b.name
                     && a.presentation == b.presentation
+                    && a.auto_filter == b.auto_filter
                     && a.tables == b.tables
                     && a.rows == b.rows
                     && a.visibility == b.visibility
@@ -152,6 +154,7 @@ impl<'a> Snapshot<'a> {
                 .map(|s| Sheet {
                     name: Cow::Borrowed(s.name()),
                     presentation: s.presentation(),
+                    auto_filter: s.auto_filter().map(Cow::Borrowed),
                     tables: Cow::Borrowed(s.tables()),
                     rows: s.row_indices().collect(),
                     visibility: s.row_visibility_entries().collect(),
@@ -214,6 +217,7 @@ impl<'a> Snapshot<'a> {
                 .map(|s| Sheet {
                     name: Cow::Owned(s.name.into_owned()),
                     presentation: s.presentation,
+                    auto_filter: s.auto_filter.map(|filter| Cow::Owned(filter.into_owned())),
                     tables: Cow::Owned(s.tables.into_owned()),
                     rows: s.rows,
                     visibility: s.visibility,
@@ -321,6 +325,7 @@ impl<'a> Snapshot<'a> {
                 )?;
             }
             let sheet = workbook.import_sheet(s.name.into_owned())?;
+            sheet.set_auto_filter(s.auto_filter.map(Cow::into_owned))?;
             sheet.tables = s.tables.into_owned();
             sheet.set_presentation(s.presentation);
             for row in s.rows {
@@ -469,6 +474,7 @@ mod tests {
             .map(|index| Sheet {
                 name: Cow::Owned(format!("S{index}")),
                 presentation: SheetPresentation::default(),
+                auto_filter: None,
                 tables: Cow::Borrowed(&[]),
                 rows: vec![],
                 visibility: vec![],
