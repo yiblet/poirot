@@ -246,8 +246,6 @@ impl<'a> InferenceMachine<'a> {
         {
             return Err(CompileError::InvalidReference);
         }
-        Ok(FormulaTyping {
-            expressions: self.expressions,
-        })
+        Ok(FormulaTyping::new(self.expressions))
     }
 }

@@ -152,7 +152,7 @@ impl<'s, 'a> FormulaExecution<'s, 'a> {
                 .runtime
                 .budget
                 .text(prepared.source().len())?;
-            self.select_table_demand(target)?;
+            self.select_table_demand(target, prepared.may_use_table_context())?;
             let value = self.prepared_expression(target.sheet, target.address, prepared)?;
             let value = ResultProjection::new(self.session).finish_expression(
                 target.sheet,
@@ -174,7 +174,7 @@ impl<'s, 'a> FormulaExecution<'s, 'a> {
         target: EvaluationTarget,
         prepared: &PreparedFormula,
     ) -> EvalResult<crate::eval::spill::ComputedCell> {
-        let in_table = self.select_table_demand(target)?;
+        let in_table = self.select_table_demand(target, prepared.may_use_table_context())?;
         let value = self.prepared_expression(target.sheet, target.address, prepared)?;
         ResultProjection::new(self.session).publish_worksheet_result(
             target.sheet,
@@ -185,8 +185,13 @@ impl<'s, 'a> FormulaExecution<'s, 'a> {
     }
 
     /// Table formulas use scalar reference operators at the root.
-    fn select_table_demand(&mut self, target: EvaluationTarget) -> EvalResult<bool> {
-        let in_table = self.session.policies.array_result_policy == ArrayResultPolicy::DynamicSpill
+    fn select_table_demand(
+        &mut self,
+        target: EvaluationTarget,
+        may_use_table_context: bool,
+    ) -> EvalResult<bool> {
+        let in_table = may_use_table_context
+            && self.session.policies.array_result_policy == ArrayResultPolicy::DynamicSpill
             && TableResolver::new(self.session)
                 .enclosing_table(target.sheet, target.address)?
                 .is_some();
@@ -229,9 +234,9 @@ impl<'s, 'a> FormulaExecution<'s, 'a> {
                 .saturating_add(1);
         }
         let result = (|| {
-            self.select_table_demand(target)?;
-            let value =
-                Vm::new(self.session).run(target.sheet, target.address, formula.bytecode())?;
+            let program = formula.bytecode();
+            self.select_table_demand(target, program.typing.may_use_table_context())?;
+            let value = Vm::new(self.session).run(target.sheet, target.address, program)?;
             ResultProjection::new(self.session).finish_expression(
                 target.sheet,
                 target.address,

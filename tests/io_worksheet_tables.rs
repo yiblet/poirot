@@ -1603,3 +1603,37 @@ fn calculated_column_formulas_use_lexical_storage_names() {
         "_xlfn.LET(_xlpm.amount,[[#This Row],[Amount]],_xlpm.amount*2)"
     );
 }
+
+#[test]
+fn unrelated_scalar_formulas_skip_table_context_lookups() {
+    use poirot::eval::{EvaluationOutcome, run_formula};
+    use poirot::model::{CellAddress, CellValue};
+    use poirot_io::data::SheetSink;
+
+    let mut book = read_workbook_bytes::<Workbook>(FIXTURE).unwrap();
+    let sheet = book.sheet_mut(0).unwrap();
+    for id in 2..=8 {
+        let mut table = sheet.tables()[0].clone();
+        table.id = id;
+        table.name = None;
+        table.display_name = format!("PeerTable{id}");
+        table.first = CellAddress::new(id * 4, 0).unwrap();
+        table.last = CellAddress::new(id * 4 + 3, 1).unwrap();
+        sheet.import_table(table).unwrap();
+    }
+    for (formula, expected) in [("1", 1.), ("A2+1", 4.), ("SUM(A2*2)", 6.)] {
+        let outcome = run_formula(
+            &book,
+            0,
+            "H2".parse().unwrap(),
+            formula,
+            Default::default(),
+            Default::default(),
+        );
+        let EvaluationOutcome::Complete { value, usage } = outcome else {
+            panic!("{formula}: {outcome:?}");
+        };
+        assert_eq!(value, CellValue::Number(expected), "{formula}");
+        assert_eq!(usage.namespace_entries, 0, "{formula}");
+    }
+}

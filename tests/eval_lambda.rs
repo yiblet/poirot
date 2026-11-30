@@ -308,13 +308,18 @@ fn registered_extension_stays_authoritative_in_named_call_position() {
     sheet
         .set_formula("B2", "LET(Bump,LAMBDA(x,100),LAMBDA(x,Bump(x)))(7)")
         .unwrap();
-    let mut scenario = book.overlay().extensions(&extensions).build().unwrap();
-    let named = scenario.target("Data!B1").unwrap();
-    let lexical = scenario.target("Data!B2").unwrap();
+    let bytes = poirot_io::write_xlsx_to_buffer(&book).unwrap();
+    let reopened = Workbook::load().from_bytes(&bytes).unwrap();
     let context = poirot::calculation::EvaluationContext::default();
-    let mut eval = scenario.evaluation(&context).unwrap();
-    assert_eq!(eval.cell(named).unwrap(), CellValue::Number(41.));
-    assert_eq!(eval.cell(lexical).unwrap(), CellValue::Number(41.));
+    for workbook in [&book, &reopened] {
+        let mut scenario = workbook.overlay().extensions(&extensions).build().unwrap();
+        let named = scenario.target("Data!B1").unwrap();
+        let lexical = scenario.target("Data!B2").unwrap();
+        let mut eval = scenario.evaluation(&context).unwrap();
+        assert_eq!(eval.cell(named).unwrap(), CellValue::Number(41.));
+        assert_eq!(eval.cell(lexical).unwrap(), CellValue::Number(41.));
+    }
+    assert_eq!(value(&reopened, "B2"), CellValue::Number(100.));
 }
 
 #[test]
