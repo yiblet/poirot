@@ -1355,3 +1355,92 @@ fn table_growth_refuses_partial_and_conflicting_edits_atomically() {
         Err(Error::ArrayFormula { .. })
     ));
 }
+
+#[test]
+fn table_totals_choices_and_custom_formulas_survive_round_trips() {
+    use poirot::model::{CellValue, TotalsRowFunction};
+
+    // The worksheet formulas and table definitions are separate TableColumn records.
+    // https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.spreadsheet.tablecolumn
+    let input = rewrite_table(|xml| {
+        xml.replace(
+            r#"<tableColumn id="1" name="Amount"/>"#,
+            r#"<tableColumn id="1" name="Amount" totalsRowFunction="custom"><totalsRowFormula array="0">MAX(Sales[Amount])-MIN(Sales[Amount])</totalsRowFormula></tableColumn>"#,
+        )
+        .replace(
+            r#"<tableColumn id="2" name="Twice"/>"#,
+            r#"<tableColumn id="2" name="Twice" totalsRowFunction="sum" totalsRowLabel="Grand &amp; total"/>"#,
+        )
+    });
+    let mut book = read_workbook_bytes::<Workbook>(&input).unwrap();
+    book.sheet_mut(0)
+        .unwrap()
+        .set_formula("A4", "MAX(Sales[Amount])-MIN(Sales[Amount])")
+        .unwrap();
+    book.recalculate().unwrap();
+    let sheet = book.sheet(0).unwrap();
+    assert_eq!(
+        sheet.get("A4").unwrap().unwrap().value,
+        CellValue::Number(4.)
+    );
+    let table = &sheet.tables()[0];
+    let amount = &table.columns[0];
+    assert_eq!(amount.totals_function, Some(TotalsRowFunction::Custom));
+    let formula = amount.totals_formula.as_ref().unwrap();
+    assert_eq!(formula.array, Some(false));
+    assert_eq!(formula.text, "MAX(Sales[Amount])-MIN(Sales[Amount])");
+    let twice = &table.columns[1];
+    assert_eq!(twice.totals_function, Some(TotalsRowFunction::Sum));
+    assert_eq!(twice.totals_label.as_deref(), Some("Grand & total"));
+
+    let xlsx = write_xlsx_to_buffer(&book).unwrap();
+    let mut package = zip::ZipArchive::new(Cursor::new(&xlsx)).unwrap();
+    let mut xml = String::new();
+    package
+        .by_name("xl/tables/table1.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    assert!(xml.contains(r#"totalsRowFunction="custom"><totalsRowFormula array="0">MAX(Sales[Amount])-MIN(Sales[Amount])</totalsRowFormula>"#));
+    assert!(xml.contains(r#"totalsRowFunction="sum" totalsRowLabel="Grand &amp; total""#));
+
+    for mut restored in [
+        read_workbook_bytes::<Workbook>(&xlsx).unwrap(),
+        Workbook::restore_snapshot()
+            .from_bytes(&book.save_snapshot().to_buffer().unwrap())
+            .unwrap()
+            .into_evaluation(Default::default())
+            .unwrap()
+            .evaluation
+            .into_workbook(),
+    ] {
+        assert_eq!(restored.sheet(0).unwrap().tables(), sheet.tables());
+        restored.sheet_mut(0).unwrap().set_value("A3", 11).unwrap();
+        restored.recalculate().unwrap();
+        assert_eq!(
+            restored.stored_cell("Data", "A4").unwrap().unwrap().value,
+            CellValue::Number(8.)
+        );
+    }
+}
+
+#[test]
+fn invalid_totals_modes_and_duplicate_formulas_are_rejected() {
+    for totals in [
+        r#"totalsRowFunction="median"><totalsRowFormula>1</totalsRowFormula>"#,
+        r#"totalsRowFunction="custom"><totalsRowFormula>1</totalsRowFormula><totalsRowFormula>2</totalsRowFormula>"#,
+    ] {
+        let input = rewrite_table(|xml| {
+            xml.replace(
+                r#"<tableColumn id="1" name="Amount"/>"#,
+                &format!(r#"<tableColumn id="1" name="Amount" {totals}</tableColumn>"#),
+            )
+        });
+        assert!(matches!(
+            read_workbook_bytes::<Workbook>(&input),
+            Err(IoError::Model(
+                poirot_io::ModelError::InvalidWorksheetTable { .. }
+            ))
+        ));
+    }
+}
