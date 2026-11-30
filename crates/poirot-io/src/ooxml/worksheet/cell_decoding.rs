@@ -54,9 +54,17 @@ pub(super) fn read_cell(
 }
 
 fn cell_value(kind: Option<&str>, raw: String, shared: &[ExcelText]) -> Result<CellValue, IoError> {
+    // Compatibility behavior from Calamine 0.38.0, used by the previous reader.
+    // Untyped nonnumeric values retain their text. Boolean words ignore ASCII case
+    // and an empty Boolean value is blank. The implementation is Poirot's own.
+    // https://github.com/tafia/calamine/blob/a4dba3b5309d81b2774018a13be39e68d938c3c7/src/xlsx/cells_reader.rs
     Ok(match kind {
         None | Some("n") if raw.trim().is_empty() => CellValue::Blank,
-        None | Some("n") => CellValue::Number(
+        None => match raw.trim().parse() {
+            Ok(number) => CellValue::Number(number),
+            Err(_) => CellValue::Text(raw),
+        },
+        Some("n") => CellValue::Number(
             raw.trim()
                 .parse()
                 .map_err(XmlCodecError::Number)
@@ -72,8 +80,11 @@ fn cell_value(kind: Option<&str>, raw: String, shared: &[ExcelText]) -> Result<C
         Some("str" | "inlineStr") => CellValue::TextUtf16(decode(&raw)),
         Some("e") => CellValue::Error(raw.trim().parse::<CellError>().map_err(ModelError::from)?),
         Some("b") => match raw.trim() {
-            "0" | "false" => CellValue::Boolean(false),
-            "1" | "true" => CellValue::Boolean(true),
+            "" => CellValue::Blank,
+            "0" => CellValue::Boolean(false),
+            "1" => CellValue::Boolean(true),
+            word if word.eq_ignore_ascii_case("false") => CellValue::Boolean(false),
+            word if word.eq_ignore_ascii_case("true") => CellValue::Boolean(true),
             _ => {
                 return Err(IoError::Read(WorkbookReadError::InvalidCellBoolean {
                     input: raw,

@@ -137,3 +137,79 @@ fn malformed_numeric_cache_returns_a_typed_xml_error() {
         Err(poirot_io::IoError::Xml(poirot_io::XmlCodecError::Number(_)))
     ));
 }
+
+#[test]
+fn worksheet_import_preserves_untyped_text_and_numeric_values() {
+    let bytes = package_with_sheet(
+        r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+            <sheetData><row>
+                <c><v>  text _x0041_  </v></c>
+                <c><v>12.5</v></c>
+                <c><f>"cached"</f><v>cached</v></c>
+            </row></sheetData>
+        </worksheet>"#,
+    );
+    // The legacy reader kept untyped nonnumeric values as literal text.
+    let book = read_workbook_bytes::<Workbook>(&bytes).unwrap();
+    let sheet = book.sheet(0).unwrap();
+    assert_eq!(
+        sheet.get("A1").unwrap().unwrap().value,
+        CellValue::Text("  text _x0041_  ".into()),
+    );
+    assert_eq!(
+        sheet.get("B1").unwrap().unwrap().value,
+        CellValue::Number(12.5)
+    );
+    let cached = sheet.get("C1").unwrap().unwrap();
+    assert_eq!(cached.formula.as_deref(), Some("\"cached\""));
+    assert_eq!(cached.value, CellValue::Text("cached".into()));
+}
+
+#[test]
+fn worksheet_import_preserves_legacy_boolean_spellings_and_empty_caches() {
+    let bytes = package_with_sheet(
+        r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+            <sheetData><row>
+                <c t="b"><v> TRUE </v></c>
+                <c t="b"><v>FaLsE</v></c>
+                <c t="b"><v>true</v></c>
+                <c t="b"><v>0</v></c>
+                <c t="b"><f>TRUE()</f><v/></c>
+                <c t="b"><v>   </v></c>
+                <c t="b"><v>1</v></c>
+                <c t="b"/>
+            </row></sheetData>
+        </worksheet>"#,
+    );
+    let book = read_workbook_bytes::<Workbook>(&bytes).unwrap();
+    let sheet = book.sheet(0).unwrap();
+    for (address, expected) in [
+        ("A1", CellValue::Boolean(true)),
+        ("B1", CellValue::Boolean(false)),
+        ("C1", CellValue::Boolean(true)),
+        ("D1", CellValue::Boolean(false)),
+        ("E1", CellValue::Blank),
+        ("F1", CellValue::Blank),
+        ("G1", CellValue::Boolean(true)),
+        ("H1", CellValue::Blank),
+    ] {
+        assert_eq!(sheet.get(address).unwrap().unwrap().value, expected);
+    }
+    assert_eq!(
+        sheet.get("E1").unwrap().unwrap().formula.as_deref(),
+        Some("TRUE()"),
+    );
+}
+
+#[test]
+fn worksheet_import_rejects_malformed_boolean_values() {
+    let bytes = package_with_sheet(
+        r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row><c t="b"><v>yes</v></c></row></sheetData></worksheet>"#,
+    );
+    assert!(matches!(
+        read_workbook_bytes::<Workbook>(&bytes),
+        Err(poirot_io::IoError::Read(
+            poirot_io::WorkbookReadError::InvalidCellBoolean { input }
+        )) if input == "yes"
+    ));
+}
