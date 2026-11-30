@@ -1357,6 +1357,102 @@ fn table_growth_refuses_partial_and_conflicting_edits_atomically() {
 }
 
 #[test]
+fn table_edits_match_fresh_and_reopened_indirect_spills_at_each_checkpoint() {
+    use poirot::calculation::{EvaluationContext, Overlay};
+    use poirot::model::CellValue;
+
+    let mut book = growable_table("A2*2", "B3", false);
+    let sheet = book.sheet_mut(0).unwrap();
+    for (address, formula) in [
+        ("F2", r#"INDIRECT("Sales[Amount]")"#),
+        ("H2", "SUM(Sales[Amount])"),
+        ("H3", "ROWS(F2#)"),
+    ] {
+        sheet.set_formula(address, formula).unwrap();
+    }
+    let mut scenario = Overlay::with_workbook(book.clone()).build().unwrap();
+    let context = EvaluationContext::default();
+
+    for (stage, total, rows, first, second, third) in [
+        (0, 10.0, 2.0, 3.0.into(), 7.0, CellValue::Blank),
+        (1, 14.0, 2.0, 3.0.into(), 11.0, CellValue::Blank),
+        (2, 27.0, 3.0, 3.0.into(), 11.0, 13.0.into()),
+        (3, 24.0, 3.0, 0.0.into(), 11.0, 13.0.into()),
+    ] {
+        let sheet = book.sheet_mut(0).unwrap();
+        match stage {
+            1 => {
+                sheet.set_value("A3", 11.0).unwrap();
+                scenario
+                    .set_value(scenario.target("Data!A3").unwrap(), 11.0)
+                    .unwrap();
+            }
+            2 => {
+                // Structural edits require a new overlay over the expanded table.
+                sheet.grow_table_rows("Sales", 1).unwrap();
+                sheet.set_value("A4", 13.0).unwrap();
+                scenario = Overlay::with_workbook(book.clone()).build().unwrap();
+            }
+            3 => {
+                sheet.remove("A2").unwrap();
+                scenario
+                    .remove_cell(scenario.target("Data!A2").unwrap())
+                    .unwrap();
+            }
+            _ => {}
+        }
+        let outputs = [
+            ("Data!H2", total.into()),
+            ("Data!H3", rows.into()),
+            ("Data!F2", first),
+            ("Data!F3", second.into()),
+            ("Data!F4", third),
+        ];
+
+        {
+            let mut fresh = book.evaluation().build().unwrap();
+            let targets = outputs
+                .each_ref()
+                .map(|(address, _)| scenario.target(address).unwrap());
+            let mut retained = scenario.evaluation(&context).unwrap();
+            for ((address, expected), target) in outputs.iter().zip(targets) {
+                assert_eq!(
+                    &retained.cell(target).unwrap(),
+                    expected,
+                    "incremental {stage} {address}"
+                );
+                assert_eq!(
+                    &fresh.cell(target).unwrap(),
+                    expected,
+                    "fresh {stage} {address}"
+                );
+            }
+        }
+
+        let bytes = scenario.save_xlsx().to_buffer().unwrap();
+        let mut reopened = read_workbook_bytes::<Workbook>(&bytes).unwrap();
+        let last = if rows == 2.0 { "F3" } else { "F4" };
+        assert_eq!(
+            reopened
+                .sheet(0)
+                .unwrap()
+                .spill_extent("F2".parse().unwrap()),
+            Some(last.parse().unwrap()),
+            "reopened extent at checkpoint {stage}"
+        );
+        reopened.recalculate().unwrap();
+        for (address, expected) in &outputs {
+            let (_, cell) = address.split_once('!').unwrap();
+            let actual = reopened
+                .stored_cell("Data", cell)
+                .unwrap()
+                .map_or(CellValue::Blank, |cell| cell.value.clone());
+            assert_eq!(&actual, expected, "reopened {stage} {address}");
+        }
+    }
+}
+
+#[test]
 fn table_totals_choices_and_custom_formulas_survive_round_trips() {
     use poirot::model::{CellValue, TotalsRowFunction};
 
