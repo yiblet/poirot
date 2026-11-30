@@ -1,5 +1,5 @@
 use poirot_io::{
-    IoError,
+    IoError, XmlCodecError,
     opc::{OpcError, PackageInventory, resolve_target},
     read_workbook_bytes,
 };
@@ -141,6 +141,34 @@ fn workbook_sheet_list_rejects_wrong_namespaces_on_declared_elements() {
         assert!(matches!(
             read_workbook_bytes::<poirot::model::Workbook>(&bytes(p)),
             Err(IoError::Opc(OpcError::InvalidNamespace { path })) if path == "documents/book.xml"
+        ));
+    }
+}
+
+#[test]
+fn workbook_admission_checks_xml_after_the_sheet_list_and_root() {
+    let fixture = |tail: &str| {
+        let mut p = inventory();
+        p.parts
+            .get_mut("documents/book.xml")
+            .unwrap()
+            .extend_from_slice(tail.as_bytes());
+        bytes(p)
+    };
+    let allowed = fixture(" \t\r\n<!-- end of workbook --><?fixture end?>\n");
+    let book = read_workbook_bytes::<poirot::model::Workbook>(&allowed).unwrap();
+    assert_eq!(book.sheets()[0].name(), "Values");
+
+    for tail in ["<sheet/>", "unknown", "&#x20;"] {
+        assert!(matches!(
+            read_workbook_bytes::<poirot::model::Workbook>(&fixture(tail)),
+            Err(IoError::Xml(XmlCodecError::UnexpectedWorkbookDocumentTail))
+        ));
+    }
+    for tail in ["</workbook>", "<!-- truncated"] {
+        assert!(matches!(
+            read_workbook_bytes::<poirot::model::Workbook>(&fixture(tail)),
+            Err(IoError::Xml(XmlCodecError::Parse(_)))
         ));
     }
 }

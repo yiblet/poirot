@@ -362,9 +362,21 @@ fn visit_workbook_sheets<'a>(
                 }
             }
             (_, Event::End(_)) if in_sheets => in_sheets = false,
-            (_, Event::End(_)) => return Ok(()),
+            (_, Event::End(_)) => break,
             (_, Event::Eof) => return Err(xml(XmlCodecError::TruncatedSpreadsheetElement)),
             _ => {}
+        }
+    }
+    loop {
+        match reader.read_event().map_err(xml)? {
+            Event::Eof => return Ok(()),
+            Event::Comment(_) | Event::PI(_) => {}
+            Event::Text(text)
+                if text
+                    .as_ref()
+                    .bytes()
+                    .all(|byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n')) => {}
+            _ => return Err(xml(XmlCodecError::UnexpectedWorkbookDocumentTail)),
         }
     }
 }

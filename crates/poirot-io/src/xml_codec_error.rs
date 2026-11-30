@@ -22,6 +22,9 @@ pub enum XmlCodecError {
     /// SpreadsheetML element has no closing tag.
     #[error("truncated SpreadsheetML element")]
     TruncatedSpreadsheetElement,
+    /// Content following the workbook root violates XML's document structure.
+    #[error("unexpected XML content after the workbook root")]
+    UnexpectedWorkbookDocumentTail,
     /// A simple SpreadsheetML text element contains child markup.
     #[error("unexpected XML content inside SpreadsheetML text element {element}")]
     UnexpectedSpreadsheetTextContent {
