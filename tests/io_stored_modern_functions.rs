@@ -208,9 +208,12 @@ fn pivotby_storage_reopens_and_recalculates_its_spill() {
 
     let source = r#"PIVOTBY({"East";"West"},{2025;2025},{3;7},SUM,0,0,,0)"#;
     let mut book = Workbook::new();
-    book.add_sheet("S")
-        .unwrap()
-        .set_formula("A1", source)
+    let sheet = book.add_sheet("S").unwrap();
+    sheet.set_formula("A1", source).unwrap();
+    let native = r#"_xlfn.PIVOTBY({"East";"West"},{2025;2025},{3;7},_xleta.SUM,0,0,,0)"#;
+    sheet.set_formula("D1", native).unwrap();
+    sheet
+        .set_spill_extent("D1".parse().unwrap(), "E3".parse().unwrap(), native)
         .unwrap();
     let bytes = write_xlsx_to_buffer(&book).unwrap();
     let mut zip = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
@@ -224,7 +227,16 @@ fn pivotby_storage_reopens_and_recalculates_its_spill() {
     assert!(formula_text.starts_with("_xlfn.PIVOTBY("), "{xml}");
 
     let reopened = read_workbook_bytes::<Workbook>(&bytes).unwrap();
-    let cell = reopened.sheet(0).unwrap().get("A1").unwrap().unwrap();
+    let sheet = reopened.sheet(0).unwrap();
+    assert_eq!(
+        sheet.get("D1").unwrap().unwrap().formula.as_deref(),
+        Some(native)
+    );
+    assert_eq!(
+        sheet.spill_extent("D1".parse().unwrap()),
+        Some("E3".parse().unwrap())
+    );
+    let cell = sheet.get("A1").unwrap().unwrap();
     assert!(
         cell.formula
             .as_deref()
@@ -240,6 +252,9 @@ fn pivotby_storage_reopens_and_recalculates_its_spill() {
         ("B2", 3.0.into()),
         ("A3", CellValue::Text("West".into())),
         ("B3", 7.0.into()),
+        ("E1", 2025.0.into()),
+        ("E2", 3.0.into()),
+        ("E3", 7.0.into()),
     ] {
         let target = EvaluationTarget {
             sheet: 0,

@@ -58,6 +58,11 @@ impl Aggregators {
             2 if allow_relative => GroupReducer::RelativeCallback(callback.clone()),
             _ => return Err(CellError::Value.into()),
         };
+        Self::single(host, reducer)
+    }
+
+    /// Retain a single reducer in the scalar aggregation layout.
+    fn single(host: &CallHost<'_, '_>, reducer: GroupReducer) -> FunctionResult<Self> {
         let mut members = Vec::new();
         members
             .try_reserve_exact(1)
@@ -141,10 +146,18 @@ impl Aggregators {
         depth: usize,
         allow_relative: bool,
     ) -> FunctionResult<Aggregators> {
+        host.check_text(candidate.name.len())?;
+        if candidate.sheet.is_none()
+            && let Some((prefix, name)) = candidate.name.split_once('.')
+            && prefix.eq_ignore_ascii_case("_xleta")
+        {
+            // Excel stores eta-reduced grouping functions as qualified builtin names.
+            let operation = BuiltinAggregator::from_name(name).ok_or(CellError::Name)?;
+            return Self::single(host, GroupReducer::Builtin(operation));
+        }
         let scope = NameResolver::new(host.session)
             .sheet_named(host.sheet, candidate.sheet.as_deref())?
             .ok_or(CellError::Ref)?;
-        host.check_text(candidate.name.len())?;
         host.charge_work(
             (host.session.sources.workbook.named_ranges.len() as u64).saturating_mul(2),
         )?;
@@ -224,16 +237,6 @@ impl Aggregators {
             return Err(CellError::Name.into());
         }
         let operation = BuiltinAggregator::from_name(&candidate.name).ok_or(CellError::Name)?;
-        let mut members = Vec::new();
-        members
-            .try_reserve_exact(1)
-            .map_err(|reservation_source| host.reservation_failure(reservation_source))?;
-        // SAFETY: One slot was reserved locally and the vector is still empty.
-        members.push(GroupReducer::Builtin(operation));
-        Ok(Self {
-            rows: 1,
-            columns: 1,
-            members,
-        })
+        Self::single(host, GroupReducer::Builtin(operation))
     }
 }
