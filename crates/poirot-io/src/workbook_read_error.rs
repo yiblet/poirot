@@ -12,6 +12,9 @@ pub enum WorkbookReadError {
     /// A required SpreadsheetML part has an unexpected root.
     #[error("invalid SpreadsheetML root element")]
     InvalidSpreadsheetRoot,
+    /// A SpreadsheetML worksheet has no sheetData element.
+    #[error("worksheet is missing its sheetData element")]
+    MissingWorksheetData,
     /// Shared formula has no worksheet-local group index.
     #[error("shared formula is missing its group index")]
     MissingSharedFormulaIndex,

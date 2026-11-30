@@ -1,6 +1,9 @@
 //! Original SpreadsheetML fixtures for typed worksheet record import.
 use poirot::model::{CellValue, Workbook};
-use poirot_io::{read_workbook_bytes, write_xlsx_to_buffer};
+use poirot_io::{
+    IoError, ReadIntoError, ReadOptions, WorkbookReadError, read_workbook_bytes,
+    read_workbook_bytes_into, write_xlsx_to_buffer,
+};
 use std::io::{Cursor, Read, Write};
 
 fn package_with_sheet(sheet: &str) -> Vec<u8> {
@@ -228,4 +231,30 @@ fn worksheet_import_rejects_malformed_boolean_values() {
             poirot_io::WorkbookReadError::InvalidCellBoolean { input }
         )) if input == "yes"
     ));
+}
+
+#[test]
+fn worksheet_import_accepts_explicitly_empty_sheet_data() {
+    let bytes = package_with_sheet(
+        r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/></worksheet>"#,
+    );
+    let book = read_workbook_bytes::<Workbook>(&bytes).unwrap();
+    assert!(book.sheet(0).unwrap().cells().is_empty());
+}
+
+#[test]
+fn worksheet_import_reports_missing_sheet_data_before_emitting_sheet() {
+    for content in ["", "<ext:sheetData/>"] {
+        let bytes = package_with_sheet(&format!(
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:ext="urn:fixture">{content}</worksheet>"#,
+        ));
+        let mut sink = Workbook::new();
+        assert!(matches!(
+            read_workbook_bytes_into(&bytes, ReadOptions::default(), &mut sink),
+            Err(ReadIntoError::Codec(IoError::Read(
+                WorkbookReadError::MissingWorksheetData
+            )))
+        ));
+        assert!(sink.sheets().is_empty());
+    }
 }

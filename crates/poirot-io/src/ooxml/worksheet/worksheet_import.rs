@@ -27,8 +27,11 @@ pub(in crate::ooxml) fn decode_worksheet(
     let mut omitted_panes = false;
     let mut omitted_column_settings = false;
     let mut next_row = 0;
+    let mut saw_sheet_data = false;
     children(&mut reader, |reader, e| {
-        match e.local_name().as_ref() {
+        let name = e.local_name();
+        saw_sheet_data |= name.as_ref() == "sheetData";
+        match name.as_ref() {
             "sheetPr" => {
                 if let Some(color) = read_tab_color(reader)? {
                     presentation.tab_color = Some(color);
@@ -120,6 +123,9 @@ pub(in crate::ooxml) fn decode_worksheet(
         }
         Ok(())
     })?;
+    if !saw_sheet_data {
+        return Err(IoError::Read(WorkbookReadError::MissingWorksheetData));
+    }
     formulas.finish(&mut sheet.cells)?;
     let mut ranges: Vec<_> = sheet
         .arrays
