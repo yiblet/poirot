@@ -1,5 +1,5 @@
 //! XLSX spellings for LET bindings and LAMBDA parameters. Adapted from Poirot's
-//! lexical formula export at https://github.com/yiblet/poirot/commit/121f398.
+//! [lexical formula export](https://github.com/yiblet/poirot/commit/121f398).
 
 use super::formula::modern_stored_name;
 use crate::{AllocationError, IoError};
