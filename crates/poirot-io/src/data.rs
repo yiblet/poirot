@@ -1,7 +1,7 @@
 //! Borrowed source and streaming import contracts, independent of workbook storage.
 use crate::{
-    Cell, CellAddress, CellValue, DateSystem, FileMetadata, ModelError, NamedRange, RowVisibility,
-    SheetPresentation, StyleContext,
+    ArrayFormulaKind, Cell, CellAddress, CellValue, DateSystem, FileMetadata, ModelError,
+    NamedRange, RowVisibility, SheetPresentation, StyleContext,
 };
 
 /// Sparse worksheet data consumed by Excel encoders.
@@ -37,6 +37,8 @@ pub trait SheetSource {
     fn spill_extents(&self) -> impl Iterator<Item = (CellAddress, CellAddress)>;
     /// Read a saved array's final coordinate.
     fn spill_extent(&self, anchor: CellAddress) -> Option<CellAddress>;
+    /// Read the formula kind at a saved array anchor.
+    fn array_formula_kind(&self, anchor: CellAddress) -> Option<ArrayFormulaKind>;
     /// Read the saved array anchor owning this cell.
     fn spill_owner(&self, address: CellAddress) -> Option<CellAddress>;
     /// Iterate only stored cells within an inclusive rectangular range.
@@ -86,11 +88,12 @@ pub trait SheetSink: SheetSource {
         value: CellValue,
     ) -> Result<(), ModelError>;
     /// Attach a checked saved array extent to its source formula.
-    fn set_spill_extent(
+    fn set_array_formula_extent(
         &mut self,
         anchor: CellAddress,
         last: CellAddress,
         formula: &str,
+        kind: ArrayFormulaKind,
     ) -> Result<(), ModelError>;
     /// Attach one stored saved array child without expanding its rectangle.
     fn set_spill_cached_value(

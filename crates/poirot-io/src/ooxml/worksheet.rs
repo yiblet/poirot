@@ -113,7 +113,9 @@ fn write_cells<W: Write>(
                 start.push_attribute(("s", style.as_str()));
             }
             if spills.contains_key(address) {
-                start.push_attribute(("cm", "1"));
+                if sheet.array_formula_kind(*address) != Some(crate::ArrayFormulaKind::Fixed) {
+                    start.push_attribute(("cm", "1"));
+                }
             } else if let Some(index) = metadata.get(address) {
                 start.push_attribute(("cm", index.as_str()));
             }

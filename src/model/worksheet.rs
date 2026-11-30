@@ -3,7 +3,7 @@ use crate::model::cell::normalize_formula;
 use crate::model::{
     Cell, CellAddress, CellStyle, CellValue, RowVisibility, WorksheetCells, cell_pages,
 };
-use poirot_io::{ModelError, SheetPresentation, WorksheetAutoFilter};
+use poirot_io::{ArrayFormulaKind, ModelError, SheetPresentation, WorksheetAutoFilter};
 use std::collections::BTreeMap;
 
 /// Validate sheet-name spelling before storing it in the workbook.
@@ -203,10 +203,7 @@ impl Worksheet {
 
     /// Store an already validated authored cell through normal spill and row handling.
     fn store_validated(&mut self, address: CellAddress, cell: Cell) -> Option<Cell> {
-        self.clear_spill_cache(address);
-        if let Some(child) = self.spill_cache.remove(&address) {
-            self.spill_extents.remove(&child.owner);
-        }
+        self.invalidate_cell_array(address);
         self.rows.insert(address.row);
         self.cells.insert(address, cell)
     }
@@ -247,10 +244,7 @@ impl Worksheet {
     {
         let address = address.try_into().map_err(Into::into)?;
         address.validate()?;
-        self.clear_spill_cache(address);
-        if let Some(child) = self.spill_cache.remove(&address) {
-            self.spill_extents.remove(&child.owner);
-        }
+        self.invalidate_cell_array(address);
         self.rows.insert(address.row);
         if self.get_validated(address).is_none() {
             self.cells.insert(address, Cell::default());
@@ -292,10 +286,7 @@ impl Worksheet {
         let address = address.try_into().map_err(Into::into)?;
         address.validate()?;
         let formula = normalize_formula(formula.into())?;
-        self.clear_spill_cache(address);
-        if let Some(child) = self.spill_cache.remove(&address) {
-            self.spill_extents.remove(&child.owner);
-        }
+        self.invalidate_cell_array(address);
         self.rows.insert(address.row);
         if self.get_validated(address).is_none() {
             self.cells.insert(address, Cell::default());
@@ -317,10 +308,7 @@ impl Worksheet {
     {
         let address = address.try_into().map_err(Into::into)?;
         address.validate()?;
-        self.clear_spill_cache(address);
-        if let Some(child) = self.spill_cache.remove(&address) {
-            self.spill_extents.remove(&child.owner);
-        }
+        self.invalidate_cell_array(address);
         Ok(self.cells.remove(&address))
     }
 }
@@ -331,6 +319,7 @@ impl Worksheet {
 pub(in crate::model) struct SavedSpillExtent {
     pub(super) last: CellAddress,
     pub(super) formula: String,
+    pub(super) kind: ArrayFormulaKind,
 }
 
 /// Derived child data retains the prior source cell so clearing a footprint never
@@ -358,12 +347,36 @@ impl Worksheet {
         let extent = self.spill_extents.get(&anchor)?;
         (self.get_validated(anchor)?.formula.as_deref()? == extent.formula).then_some(extent.last)
     }
-    /// Save declared geometry without asserting that every cached child is present.
+    /// Read the saved array kind while its exact anchor formula still matches.
+    pub fn array_formula_kind(&self, anchor: CellAddress) -> Option<ArrayFormulaKind> {
+        let extent = self.spill_extents.get(&anchor)?;
+        (self.get_validated(anchor)?.formula.as_deref()? == extent.formula).then_some(extent.kind)
+    }
+    /// Return the fixed range for the current effective formula at this anchor.
+    pub(crate) fn fixed_array_extent(
+        &self,
+        anchor: CellAddress,
+        formula: &str,
+    ) -> Option<CellAddress> {
+        let extent = self.spill_extents.get(&anchor)?;
+        (extent.kind == ArrayFormulaKind::Fixed && extent.formula == formula).then_some(extent.last)
+    }
+    /// Save a dynamic spill extent without asserting that every cached child is present.
     pub fn set_spill_extent(
         &mut self,
         anchor: CellAddress,
         last: CellAddress,
         expected_formula: &str,
+    ) -> Result<(), ModelError> {
+        self.set_array_formula_extent(anchor, last, expected_formula, ArrayFormulaKind::Dynamic)
+    }
+    /// Associate an authored formula with a fixed or dynamic array rectangle.
+    pub fn set_array_formula_extent(
+        &mut self,
+        anchor: CellAddress,
+        last: CellAddress,
+        expected_formula: &str,
+        kind: ArrayFormulaKind,
     ) -> Result<(), ModelError> {
         anchor.validate()?;
         last.validate()?;
@@ -381,6 +394,7 @@ impl Worksheet {
             SavedSpillExtent {
                 last,
                 formula: expected_formula.into(),
+                kind,
             },
         );
         Ok(())
@@ -431,9 +445,24 @@ impl Worksheet {
     pub fn spill_owner(&self, address: CellAddress) -> Option<CellAddress> {
         self.spill_cache.get(&address).map(|s| s.owner)
     }
-    /// Remove one anchor's derived values and restore original authored cells.
+    /// Remove array ownership invalidated by an authored cell replacement.
+    fn invalidate_cell_array(&mut self, address: CellAddress) {
+        self.spill_extents.remove(&address);
+        self.clear_spill_children(address);
+        if let Some(child) = self.spill_cache.remove(&address) {
+            self.spill_extents.remove(&child.owner);
+        }
+    }
+    /// Remove one anchor's derived values and dynamic extent, restoring authored cells.
     pub fn clear_spill_cache(&mut self, owner: CellAddress) {
-        self.spill_extents.remove(&owner);
+        if self.array_formula_kind(owner) != Some(ArrayFormulaKind::Fixed) {
+            self.spill_extents.remove(&owner);
+        }
+        self.clear_spill_children(owner);
+    }
+
+    /// Restore authored cells under one anchor's cached result.
+    fn clear_spill_children(&mut self, owner: CellAddress) {
         let children = self
             .spill_cache
             .iter()
