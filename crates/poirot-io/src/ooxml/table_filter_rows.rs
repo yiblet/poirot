@@ -46,7 +46,13 @@ pub(crate) fn recover_table_filtered_rows(sheet: &mut impl SheetSink) -> Result<
             let col = first.col + column.index;
             for &row in hidden.get(start..end).unwrap_or_default() {
                 let address = CellAddress { row, col };
-                let value = sheet.get(address).map(|cell| &cell.value);
+                let cell = sheet.get(address);
+                // An empty formula cache can mean that the filter value was never saved.
+                if cell.is_some_and(|cell| cell.formula.is_some() && cell.value == CellValue::Blank)
+                {
+                    continue;
+                }
+                let value = cell.map(|cell| &cell.value);
                 if fails_selection(value, &values, selection.blank == Some(true)) {
                     excluded.insert(row);
                 }
