@@ -329,13 +329,13 @@ fn worksheet_auto_filter_survives_xlsx_and_snapshot_round_trips() {
         .evaluation
         .into_workbook();
     assert_eq!(restored.sheet(0).unwrap(), input);
-    workbook.rename_sheet(0, "Bob's Sales").unwrap();
+    workbook.rename_sheet(0, "Bob's Sales").apply().unwrap();
 
     let output = write_xlsx_to_buffer(&workbook).unwrap();
     let sheet_xml = xml(&output, "xl/worksheets/sheet1.xml");
     assert!(sheet_xml.contains(r#"<sheetPr filterMode="1""#));
     assert!(sheet_xml.contains(r#"<autoFilter ref="A1:D51"><filterColumn colId="0"><filters><filter val="East"/></filters></filterColumn></autoFilter>"#));
-    let book_xml = xml(&output, "xl/workbook.xml");
+    let book_xml = xml(&output, "xl/workbook.xml").replace("&apos;", "'");
     assert!(book_xml.contains(r#"<definedName name="_xlnm._FilterDatabase" localSheetId="0" hidden="1">'Bob''s Sales'!$A$1:$D$51</definedName>"#));
     let reopened = read_workbook_bytes::<Workbook>(&output).unwrap();
     let expected = workbook.sheet(0).unwrap();
