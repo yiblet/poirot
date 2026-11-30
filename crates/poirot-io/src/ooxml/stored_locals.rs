@@ -103,7 +103,10 @@ fn lambda_parameter(parameter: &mut Expr, names: &mut Vec<String>) -> Result<boo
                 declare(name, names)
             }
         }
-        Expr::Table(table) if let TableColumns::One(name) = &table.columns => {
+        Expr::Table(table) => {
+            let TableColumns::One(name) = &table.columns else {
+                return Ok(false);
+            };
             remember(names, name)?;
             *parameter = Expr::Name(format!("_xlop.{name}"));
             Ok(true)
