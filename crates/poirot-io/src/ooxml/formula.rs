@@ -3,7 +3,7 @@ use crate::IoError;
 use poirot_parsing::formula::{Expr, FormulaPrinter, UnaryOp, parse_formula};
 use std::borrow::Cow;
 
-/// Encode modern function names and postfix spill syntax for XLSX storage.
+/// Encode modern functions, lexical bindings and postfix spills for XLSX storage.
 /// Format evidence: rust_xlsxwriter 0.101.0 Formula documentation, section
 /// "The Spilled Range Operator #" and its future-function table:
 /// <https://docs.rs/rust_xlsxwriter/0.101.0/rust_xlsxwriter/struct.Formula.html>
@@ -20,7 +20,8 @@ pub(crate) fn stored_formula(source: &str) -> Result<Cow<'_, str>, IoError> {
         // Existing export accepts formulas beyond Poirot's executable grammar.
         return Ok(unchanged);
     };
-    if !rewrite(&mut expression)? {
+    let locals_changed = super::stored_locals::rewrite(&mut expression)?;
+    if !rewrite(&mut expression)? && !locals_changed {
         return Ok(unchanged);
     }
     FormulaPrinter::print(&expression)
@@ -37,7 +38,7 @@ pub(crate) fn stored_formula(source: &str) -> Result<Cow<'_, str>, IoError> {
 /// REGEXTEST/EXTRACT/REPLACE and TRIMRANGE postdate those tables and use `_xlfn.`
 /// future-function convention; native Excel storage verification is still pending.
 /// Storage support does not make an unsupported function executable.
-fn modern_stored_name(name: &str) -> Option<&'static str> {
+pub(super) fn modern_stored_name(name: &str) -> Option<&'static str> {
     const NAMES: &[&str] = &[
         "_xlfn._xlws.FILTER",
         "_xlfn._xlws.SORT",

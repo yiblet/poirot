@@ -1374,6 +1374,44 @@ fn table_calculated_columns_follow_sheet_rename_and_fill_new_rows() {
 }
 
 #[test]
+fn lexical_calculated_column_storage_can_fill_new_rows_after_reopening() {
+    use poirot::model::CellValue;
+
+    // Adapted from Poirot's XLSX tests at https://github.com/yiblet/poirot/commit/121f398.
+    let book = growable_table("LET(amount,[@Amount],amount*2)", "B3", false);
+    let bytes = write_xlsx_to_buffer(&book).unwrap();
+    let mut package = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
+    let mut xml = String::new();
+    package
+        .by_name("xl/tables/table1.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    let source = "_xlfn.LET(_xlpm.amount,[[#This Row],[Amount]],_xlpm.amount*2)";
+    assert!(xml.contains(&format!(
+        r#"<calculatedColumnFormula array="0">{source}</calculatedColumnFormula>"#
+    )));
+
+    let mut reopened = read_workbook_bytes::<Workbook>(&bytes).unwrap();
+    let sheet = reopened.sheet_mut(0).unwrap();
+    assert_eq!(
+        sheet.tables()[0].columns[1]
+            .calculated_formula
+            .as_ref()
+            .unwrap()
+            .text,
+        source
+    );
+    sheet.grow_table_rows("Sales", 1).unwrap();
+    sheet.set_value("A4", 5.).unwrap();
+    reopened.recalculate().unwrap();
+    assert_eq!(
+        reopened.stored_cell("Data", "B4").unwrap().unwrap().value,
+        CellValue::Number(10.)
+    );
+}
+
+#[test]
 fn translating_a_calculated_column_changes_its_definition() {
     use poirot::editing::{FormulaLocation, FormulaSource, TranslationRequest};
 
