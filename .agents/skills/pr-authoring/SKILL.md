@@ -1,9 +1,11 @@
 ---
 name: pr-authoring
-description: Write or revise Poirot pull request titles and descriptions for reviewers familiar with spreadsheet specifications and new to the codebase.
+description: Write or revise Poirot pull request titles and descriptions for reviewers who know Excel at a high level and are new to the feature implementation.
 ---
 
 ## Pull request descriptions
+
+Write for someone opening this PR without the issue, prior conversation, or knowledge of Poirot’s architecture. Assume high-level familiarity with Excel. Introduce the relevant workbook behavior before its internal representation, and explain the role of any implementation detail the reviewer needs.
 
 Give the PR a Conventional Commit title that names the change. Use durable workbook, specification, and code terminology in the description and in any proposed tests or code comments. Leave ephemeral board IDs and planning shorthand out of the diff and description.
 
