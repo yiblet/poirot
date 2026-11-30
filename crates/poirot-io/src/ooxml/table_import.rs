@@ -7,7 +7,7 @@ use crate::opc::{OpcError, OpcImportPolicy};
 use crate::{
     CalculatedColumnFormula, CellAddress, ImportDiagnostic, ImportDiagnosticKind, IoError,
     ModelError, TableAutoFilter, TableColumn, TableFilterColumn, TableFilterValues, TableStyleInfo,
-    WorksheetTable,
+    TotalsRowFormula, TotalsRowFunction, WorksheetTable,
 };
 use quick_xml::{
     NsReader,
@@ -218,9 +218,15 @@ fn decode_table(
                                 name: escaped_attr(&element, "name", path)?
                                     .ok_or_else(|| invalid(path))?,
                                 calculated_formula: None,
+                                totals_function: totals_function(&element, path)?,
+                                totals_label: escaped_attr(&element, "totalsRowLabel", path)?,
+                                totals_formula: None,
                             });
                         in_column = true;
-                        omitted |= unmodeled_attributes(&element, &["id", "name"])?;
+                        omitted |= unmodeled_attributes(
+                            &element,
+                            &["id", "name", "totalsRowFunction", "totalsRowLabel"],
+                        )?;
                     }
                     (3, "calculatedColumnFormula", true) if in_column => {
                         let column = table
@@ -231,6 +237,21 @@ fn decode_table(
                             return Err(invalid(path).into());
                         }
                         column.calculated_formula = Some(CalculatedColumnFormula {
+                            array: flag(&element, "array", path)?,
+                            text: formula_text(&mut reader, path)?,
+                        });
+                        omitted |= unmodeled_attributes(&element, &["array", "xml:space"])?;
+                        continue;
+                    }
+                    (3, "totalsRowFormula", true) if in_column => {
+                        let column = table
+                            .as_mut()
+                            .and_then(|table| table.columns.last_mut())
+                            .ok_or_else(|| invalid(path))?;
+                        if column.totals_formula.is_some() {
+                            return Err(invalid(path).into());
+                        }
+                        column.totals_formula = Some(TotalsRowFormula {
                             array: flag(&element, "array", path)?,
                             text: formula_text(&mut reader, path)?,
                         });
@@ -329,6 +350,28 @@ fn row_flag(
 /// Describe malformed table records and relationship references.
 fn invalid(name: &str) -> ModelError {
     ModelError::InvalidWorksheetTable { name: name.into() }
+}
+
+/// Decode the explicit function selection on a totals cell.
+fn totals_function(
+    element: &BytesStart<'_>,
+    path: &str,
+) -> Result<Option<TotalsRowFunction>, IoError> {
+    attr(element, "totalsRowFunction")?
+        .map(|name| match name.as_str() {
+            "none" => Ok(TotalsRowFunction::None),
+            "average" => Ok(TotalsRowFunction::Average),
+            "count" => Ok(TotalsRowFunction::Count),
+            "countNums" => Ok(TotalsRowFunction::CountNumbers),
+            "max" => Ok(TotalsRowFunction::Max),
+            "min" => Ok(TotalsRowFunction::Min),
+            "sum" => Ok(TotalsRowFunction::Sum),
+            "stdDev" => Ok(TotalsRowFunction::StandardDeviation),
+            "var" => Ok(TotalsRowFunction::Variance),
+            "custom" => Ok(TotalsRowFunction::Custom),
+            _ => Err(invalid(path).into()),
+        })
+        .transpose()
 }
 
 /// Decode the defined bool spellings while retaining absence of the attribute.
