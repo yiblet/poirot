@@ -1155,6 +1155,79 @@ fn empty_filters_are_distinct_from_missing_filters_and_unmodeled_criteria_warn()
 }
 
 #[test]
+fn literal_table_filters_preserve_values_across_xml_formatting() {
+    let input = |criteria: &str| {
+        rewrite_table(|xml| {
+            xml.replace("<tableColumns", &format!(concat!(
+                r#"<autoFilter ref="A1:B3"><filterColumn colId="0"><filters blank="1" calendarType="gregorian">"#,
+                "{}",
+                "</filters></filterColumn></autoFilter><tableColumns",
+            ), criteria))
+        })
+    };
+    let canonical =
+        read_workbook_bytes::<Workbook>(&input(r#"<filter val=" 10 &amp; 20 "/>"#)).unwrap();
+    let tables = canonical.sheet(0).unwrap().tables();
+    let values = tables[0].auto_filter.as_ref().unwrap().columns[0]
+        .filters
+        .as_ref()
+        .unwrap();
+    assert_eq!(values.blank, Some(true));
+    assert_eq!(values.values, [" 10 & 20 "]);
+    for formatting in [
+        "",
+        "\r\n   \t",
+        "<!-- producer -->",
+        "<?producer format?><![CDATA[ \t]]>&#x20;&#13;",
+    ] {
+        let explicit = format!(r#"<filter val=" 10 &amp; 20 ">{formatting}</filter>"#);
+        let book = read_workbook_bytes::<Workbook>(&input(&explicit)).unwrap();
+        assert_eq!(book.sheet(0).unwrap().tables(), tables);
+        assert_eq!(book.file_metadata, canonical.file_metadata);
+        let reopened =
+            read_workbook_bytes::<Workbook>(&write_xlsx_to_buffer(&book).unwrap()).unwrap();
+        assert_eq!(reopened.sheet(0).unwrap().tables(), tables);
+    }
+
+    for unsupported in [
+        r#"<filter val="10"><child/></filter>"#,
+        r#"<filter val="10">&amp;</filter>"#,
+        r#"<filter val="10">&#xA0;</filter>"#,
+        r#"<filter val="10"/><dateGroupItem year="2026" dateTimeGrouping="year"/>"#,
+    ] {
+        let book = read_workbook_bytes::<Workbook>(&input(unsupported)).unwrap();
+        let filter = book.sheet(0).unwrap().tables()[0]
+            .auto_filter
+            .as_ref()
+            .unwrap();
+        assert_eq!(filter.columns[0].filters, None);
+        assert!(
+            book.file_metadata
+                .unwrap()
+                .import_warnings
+                .iter()
+                .any(|warning| {
+                    warning.kind == poirot_io::ImportDiagnosticKind::RepresentationLoss
+                        && warning
+                            .detail
+                            .contains("unmodeled metadata for Excel table")
+                })
+        );
+    }
+
+    assert!(matches!(
+        read_workbook_bytes::<Workbook>(&input(r#"<filter val="10">&unknown;</filter>"#)),
+        Err(IoError::Model(
+            poirot_io::ModelError::InvalidWorksheetTable { .. }
+        ))
+    ));
+    assert!(matches!(
+        read_workbook_bytes::<Workbook>(&input(r#"<filter val="10"></wrong>"#)),
+        Err(IoError::Xml(poirot_io::XmlCodecError::Parse(_)))
+    ));
+}
+
+#[test]
 fn malformed_table_filter_geometry_or_columns_are_rejected() {
     for filter in [
         r#"<autoFilter ref="A1:C3"/>"#,

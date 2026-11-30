@@ -490,7 +490,7 @@ fn read_filter_values(
                     .values
                     .push(escaped_attr(&element, "val", path)?.ok_or_else(|| invalid(path))?);
                 lost |= unmodeled_attributes(&element, &["val"])?;
-                lost |= !reader.read_to_end(element.name()).map_err(xml)?.is_empty();
+                lost |= filter_has_content(reader, element.name(), path)?;
             }
             Event::Start(element) => {
                 lost = true;
@@ -500,5 +500,37 @@ fn read_filter_values(
             Event::Eof => return Err(invalid(path).into()),
             _ => {}
         }
+    }
+}
+
+/// Consume one value criterion, detecting content beyond XML formatting.
+fn filter_has_content(
+    reader: &mut NsReader<&[u8]>,
+    name: QName<'_>,
+    path: &str,
+) -> Result<bool, IoError> {
+    let whitespace = |character| matches!(character, ' ' | '\t' | '\r' | '\n');
+    let mut content = false;
+    loop {
+        content |= match reader.read_event().map_err(xml)? {
+            Event::Text(value) => !value.as_ref().chars().all(whitespace),
+            Event::CData(value) => !value.as_ref().chars().all(whitespace),
+            Event::GeneralRef(reference) => match reference.resolve_char_ref().map_err(xml)? {
+                Some(character) => !whitespace(character),
+                None if quick_xml::escape::resolve_predefined_entity(reference.as_ref())
+                    .is_some() =>
+                {
+                    true
+                }
+                None => return Err(invalid(path).into()),
+            },
+            Event::Comment(_) | Event::PI(_) => false,
+            Event::Start(element) => {
+                reader.read_to_end(element.name()).map_err(xml)?;
+                true
+            }
+            Event::End(end) if end.name() == name => return Ok(content),
+            _ => return Err(invalid(path).into()),
+        };
     }
 }
