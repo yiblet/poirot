@@ -1499,6 +1499,82 @@ fn table_totals_choices_and_custom_formulas_survive_round_trips() {
 }
 
 #[test]
+fn table_formulas_use_excel_function_spellings_and_preserve_other_sources() {
+    use poirot::model::CellValue;
+
+    let opaque = "Sales[[#Headers],[#Totals],[Amount]]";
+    for (calculated, total, stored_calculated, stored_total) in [
+        (
+            "BASE(15,16)",
+            "BASE(8,2)",
+            "_xlfn.BASE(15,16)",
+            "_xlfn.BASE(8,2)",
+        ),
+        (
+            "_xlfn.BASE(15,16)",
+            "_xlfn.BASE(8,2)",
+            "_xlfn.BASE(15,16)",
+            "_xlfn.BASE(8,2)",
+        ),
+        ("SUM(1, 2)", "SUM(3, 4)", "SUM(1, 2)", "SUM(3, 4)"),
+        (opaque, opaque, opaque, opaque),
+    ] {
+        let input = rewrite_table(|xml| {
+            xml.replace(
+                r#"<tableColumn id="2" name="Twice"/>"#,
+                &format!(
+                    concat!(
+                        r#"<tableColumn id="2" name="Twice" totalsRowFunction="custom">"#,
+                        "<calculatedColumnFormula>{}</calculatedColumnFormula>",
+                        "<totalsRowFormula>{}</totalsRowFormula></tableColumn>",
+                    ),
+                    calculated, total
+                ),
+            )
+        });
+        let book = read_workbook_bytes::<Workbook>(&input).unwrap();
+        let bytes = write_xlsx_to_buffer(&book).unwrap();
+        let mut package = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
+        let mut xml = String::new();
+        package
+            .by_name("xl/tables/table1.xml")
+            .unwrap()
+            .read_to_string(&mut xml)
+            .unwrap();
+        assert!(xml.contains(&format!(
+            "<calculatedColumnFormula>{stored_calculated}</calculatedColumnFormula>"
+        )));
+        assert!(xml.contains(&format!(
+            "<totalsRowFormula>{stored_total}</totalsRowFormula>"
+        )));
+
+        let mut reopened = read_workbook_bytes::<Workbook>(&bytes).unwrap();
+        let sheet = reopened.sheet_mut(0).unwrap();
+        let column = &sheet.tables()[0].columns[1];
+        let calculated = &column.calculated_formula.as_ref().unwrap().text;
+        let total = &column.totals_formula.as_ref().unwrap().text;
+        assert_eq!(calculated, stored_calculated);
+        assert_eq!(total, stored_total);
+        if stored_calculated == "_xlfn.BASE(15,16)" {
+            let calculated = calculated.clone();
+            let total = total.clone();
+            sheet.set_formula("B2", calculated).unwrap();
+            sheet.set_formula("B4", total).unwrap();
+            reopened.recalculate().unwrap();
+            let sheet = reopened.sheet(0).unwrap();
+            assert_eq!(
+                sheet.get("B2").unwrap().unwrap().value,
+                CellValue::Text("F".into())
+            );
+            assert_eq!(
+                sheet.get("B4").unwrap().unwrap().value,
+                CellValue::Text("1000".into())
+            );
+        }
+    }
+}
+
+#[test]
 fn invalid_totals_modes_and_duplicate_formulas_are_rejected() {
     for totals in [
         r#"totalsRowFunction="median"><totalsRowFormula>1</totalsRowFormula>"#,

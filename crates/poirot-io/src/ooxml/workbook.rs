@@ -1,4 +1,5 @@
 //! Authoring for the canonical SpreadsheetML workbook part.
+use super::formula::stored_formula;
 use super::xml::{MAIN_NS, OFFICE_REL_NS, empty, write_event, xml_writer};
 use crate::data::{SheetSource, WorkbookSource};
 use crate::{DateSystem, IoError, SheetVisibility};
@@ -62,7 +63,8 @@ pub(super) fn write_workbook(
                 start.push_attribute(("localSheetId", scope.as_str()));
             }
             write_event(&mut writer, Event::Start(start))?;
-            write_event(&mut writer, Event::Text(BytesText::new(&name.formula)))?;
+            let formula = stored_formula(&name.formula)?;
+            write_event(&mut writer, Event::Text(BytesText::new(&formula)))?;
             write_event(&mut writer, Event::End(BytesEnd::new("definedName")))?;
         }
         write_event(&mut writer, Event::End(BytesEnd::new("definedNames")))?;

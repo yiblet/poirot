@@ -247,6 +247,9 @@ Inspect `Workbook::file_metadata.import_warnings` for content that import change
 or omitted. Some losses have no warning; check the table below before relying on
 an exported copy.
 
+XLSX saves use Excel's stored spelling for recognized future functions in cell
+formulas, defined names and table formulas.
+
 Input size quotas default to unlimited. Set import limits with `Workbook::load()`
 and `files::ReadOptions` or `files::ResourceBudget`; configure export limits with
 `files::WriteOptions`. See [resource configuration](resources.md) for defaults and

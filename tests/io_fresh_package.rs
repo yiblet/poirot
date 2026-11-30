@@ -169,6 +169,58 @@ fn formula_and_name_markup_carriage_returns_and_excel_text_survive_save() {
 }
 
 #[test]
+fn defined_names_use_excel_function_spellings_and_preserve_other_sources() {
+    let mut book = Workbook::new();
+    let sheet = book.add_sheet("Data").unwrap();
+    sheet.set_formula("A1", "ModernName").unwrap();
+    sheet.set_formula("A2", "PrefixedName").unwrap();
+    sheet.set_formula("A3", "BasicName").unwrap();
+    let definitions = [
+        (
+            "ModernName",
+            r#"CONCAT("left","right")"#,
+            r#"_xlfn.CONCAT("left","right")"#,
+            "_xlfn.CONCAT(&quot;left&quot;,&quot;right&quot;)",
+        ),
+        (
+            "PrefixedName",
+            "_xlfn.BASE(15,16)",
+            "_xlfn.BASE(15,16)",
+            "_xlfn.BASE(15,16)",
+        ),
+        ("BasicName", "SUM(1, 2)", "SUM(1, 2)", "SUM(1, 2)"),
+        (
+            "OpaqueName",
+            "Sales[[#Headers],[#Totals],[Amount]]",
+            "Sales[[#Headers],[#Totals],[Amount]]",
+            "Sales[[#Headers],[#Totals],[Amount]]",
+        ),
+    ];
+    for (name, source, _, _) in definitions {
+        book.define_name(name, source, None).unwrap();
+    }
+    let bytes = write_xlsx_to_buffer(&book).unwrap();
+    let package = parts(&bytes);
+    let xml = std::str::from_utf8(&package["xl/workbook.xml"]).unwrap();
+    let mut reopened = read_workbook_bytes::<Workbook>(&bytes).unwrap();
+    for (name, _, source, stored) in definitions {
+        assert!(xml.contains(&format!(
+            r#"<definedName name="{name}">{stored}</definedName>"#
+        )));
+        assert_eq!(reopened.defined_name(name, 0).unwrap().formula, source);
+    }
+    reopened.recalculate().unwrap();
+    let sheet = reopened.sheet(0).unwrap();
+    for (address, expected) in [
+        ("A1", CellValue::Text("leftright".into())),
+        ("A2", CellValue::Text("F".into())),
+        ("A3", CellValue::Number(3.)),
+    ] {
+        assert_eq!(sheet.get(address).unwrap().unwrap().value, expected);
+    }
+}
+
+#[test]
 fn direct_package_declares_sparse_worksheets_and_selects_the_first_visible_tab() {
     use poirot::model::{SheetPresentation, SheetVisibility};
 

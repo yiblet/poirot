@@ -1,5 +1,6 @@
 //! Write worksheet table definitions and their package relationships.
 
+use super::formula::stored_formula;
 use super::text;
 use super::xml::{OFFICE_REL_NS, empty, write_event, xml_writer};
 use crate::{IoError, TableAutoFilter, TotalsRowFunction, WorksheetTable};
@@ -141,10 +142,11 @@ fn write_formula(
     array: Option<bool>,
     text: &str,
 ) -> Result<(), IoError> {
+    let formula = stored_formula(text)?;
     let mut definition = BytesStart::new(name);
     push_flag(&mut definition, "array", array);
     write_event(writer, Event::Start(definition))?;
-    write_event(writer, Event::Text(BytesText::new(text)))?;
+    write_event(writer, Event::Text(BytesText::new(&formula)))?;
     write_event(writer, Event::End(BytesEnd::new(name)))
 }
 
