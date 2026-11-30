@@ -642,7 +642,7 @@ impl Workbook {
                 if kind == super::ArrayFormulaKind::Fixed
                     && worksheet.spill_extent(anchor) != Some(last)
                 {
-                    return Err(ModelError::InvalidSpillExtent { anchor, last });
+                    return Err(io::ModelError::InvalidSpillExtent { anchor, last }.into());
                 }
                 worksheet.set_array_formula_extent(anchor, last, &expected_formula, kind)?;
                 let cell = worksheet
