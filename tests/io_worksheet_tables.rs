@@ -1413,3 +1413,161 @@ fn imported_subtotals_distinguish_table_filters_from_manually_hidden_rows() {
         }
     }
 }
+
+#[test]
+fn table_totals_choices_and_custom_formulas_survive_round_trips() {
+    use poirot::model::{CellValue, TotalsRowFunction};
+
+    // The worksheet formulas and table definitions are separate TableColumn records.
+    // https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.spreadsheet.tablecolumn
+    let input = rewrite_table(|xml| {
+        xml.replace(r#"ref="A1:B4""#, r#"ref="A1:D4""#)
+            .replace(r#"<tableColumns count="2">"#, r#"<tableColumns count="4">"#)
+            .replace(
+                r#"<tableColumn id="1" name="Amount"/>"#,
+                r#"<tableColumn id="1" name="Amount" totalsRowFunction="custom"><totalsRowFormula array="0">MAX(Sales[Amount])-MIN(Sales[Amount])</totalsRowFormula></tableColumn>"#,
+            )
+            .replace(
+                r#"<tableColumn id="2" name="Twice"/>"#,
+                concat!(
+                    r#"<tableColumn id="2" name="Twice" totalsRowFunction="sum"/>"#,
+                    r#"<tableColumn id="3" name="Quantity" totalsRowFunction="count"/>"#,
+                    r#"<tableColumn id="4" name="Label" totalsRowLabel="Grand &amp; total"/>"#,
+                ),
+            )
+    });
+    let mut book = read_workbook_bytes::<Workbook>(&input).unwrap();
+    let sheet = book.sheet_mut(0).unwrap();
+    sheet.set_value("C1", "Quantity").unwrap();
+    sheet.set_value("C2", 1).unwrap();
+    sheet.set_value("C3", 2).unwrap();
+    sheet.set_value("D1", "Label").unwrap();
+    sheet.remove("D2").unwrap();
+    sheet
+        .set_formula("A4", "MAX(Sales[Amount])-MIN(Sales[Amount])")
+        .unwrap();
+    sheet
+        .set_formula("B4", "SUBTOTAL(109,Sales[Twice])")
+        .unwrap();
+    sheet
+        .set_formula("C4", "SUBTOTAL(103,Sales[Quantity])")
+        .unwrap();
+    sheet.set_value("D4", "Grand & total").unwrap();
+    book.recalculate().unwrap();
+    let sheet = book.sheet(0).unwrap();
+    let totals = [
+        ("A4", CellValue::Number(4.)),
+        ("B4", CellValue::Number(20.)),
+        ("C4", CellValue::Number(2.)),
+        ("D4", CellValue::Text("Grand & total".into())),
+    ];
+    for (address, expected) in &totals {
+        assert_eq!(&sheet.get(*address).unwrap().unwrap().value, expected);
+    }
+    let table = &sheet.tables()[0];
+    let amount = &table.columns[0];
+    assert_eq!(amount.totals_function, Some(TotalsRowFunction::Custom));
+    let formula = amount.totals_formula.as_ref().unwrap();
+    assert_eq!(formula.array, Some(false));
+    assert_eq!(formula.text, "MAX(Sales[Amount])-MIN(Sales[Amount])");
+    assert_eq!(
+        table.columns[1].totals_function,
+        Some(TotalsRowFunction::Sum)
+    );
+    assert_eq!(
+        table.columns[2].totals_function,
+        Some(TotalsRowFunction::Count)
+    );
+    assert_eq!(
+        table.columns[3].totals_label.as_deref(),
+        Some("Grand & total")
+    );
+
+    let xlsx = write_xlsx_to_buffer(&book).unwrap();
+    let mut package = zip::ZipArchive::new(Cursor::new(&xlsx)).unwrap();
+    let mut xml = String::new();
+    package
+        .by_name("xl/tables/table1.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    assert!(xml.contains(r#"totalsRowFunction="custom"><totalsRowFormula array="0">MAX(Sales[Amount])-MIN(Sales[Amount])</totalsRowFormula>"#));
+    assert!(xml.contains(r#"name="Twice" totalsRowFunction="sum""#));
+    assert!(xml.contains(r#"name="Quantity" totalsRowFunction="count""#));
+    assert!(xml.contains(r#"name="Label" totalsRowLabel="Grand &amp; total""#));
+
+    for mut restored in [
+        read_workbook_bytes::<Workbook>(&xlsx).unwrap(),
+        Workbook::restore_snapshot()
+            .from_bytes(&book.save_snapshot().to_buffer().unwrap())
+            .unwrap()
+            .into_evaluation(Default::default())
+            .unwrap()
+            .evaluation
+            .into_workbook(),
+    ] {
+        let reopened = restored.sheet(0).unwrap();
+        assert_eq!(reopened.tables(), sheet.tables());
+        for (address, expected) in &totals {
+            assert_eq!(&reopened.get(*address).unwrap().unwrap().value, expected);
+        }
+        restored.sheet_mut(0).unwrap().set_value("A3", 11).unwrap();
+        restored.recalculate().unwrap();
+        assert_eq!(
+            restored.stored_cell("Data", "A4").unwrap().unwrap().value,
+            CellValue::Number(8.)
+        );
+    }
+}
+
+#[test]
+fn invalid_totals_modes_and_duplicate_formulas_are_rejected() {
+    for totals in [
+        r#"totalsRowFunction="median"><totalsRowFormula>1</totalsRowFormula>"#,
+        r#"totalsRowFunction="custom"><totalsRowFormula>1</totalsRowFormula><totalsRowFormula>2</totalsRowFormula>"#,
+    ] {
+        let input = rewrite_table(|xml| {
+            xml.replace(
+                r#"<tableColumn id="1" name="Amount"/>"#,
+                &format!(r#"<tableColumn id="1" name="Amount" {totals}</tableColumn>"#),
+            )
+        });
+        assert!(matches!(
+            read_workbook_bytes::<Workbook>(&input),
+            Err(IoError::Model(
+                poirot_io::ModelError::InvalidWorksheetTable { .. }
+            ))
+        ));
+    }
+}
+
+#[test]
+fn totals_definition_text_counts_toward_the_export_source_limit() {
+    use poirot_io::{ExportLimitError, WriteOptions, plan_xlsx_export};
+
+    let baseline = read_workbook_bytes::<Workbook>(FIXTURE).unwrap();
+    let max_source_bytes = plan_xlsx_export(&baseline, WriteOptions::default())
+        .unwrap()
+        .source_bytes();
+    let payload = "x".repeat(512);
+    for column in [
+        format!(r#"<tableColumn id="1" name="Amount" totalsRowLabel="{payload}"/>"#),
+        format!(
+            r#"<tableColumn id="1" name="Amount" totalsRowFunction="custom"><totalsRowFormula>"{payload}"</totalsRowFormula></tableColumn>"#
+        ),
+    ] {
+        let input =
+            rewrite_table(|xml| xml.replace(r#"<tableColumn id="1" name="Amount"/>"#, &column));
+        let book = read_workbook_bytes::<Workbook>(&input).unwrap();
+        assert!(matches!(
+            plan_xlsx_export(
+                &book,
+                WriteOptions {
+                    max_source_bytes,
+                    ..Default::default()
+                }
+            ),
+            Err(IoError::Limit(ExportLimitError::SourceBytes { .. }))
+        ));
+    }
+}

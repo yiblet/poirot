@@ -86,6 +86,10 @@ impl WorksheetTable {
                     .calculated_formula
                     .as_ref()
                     .is_some_and(|formula| !xml_text(&formula.text))
+                || column
+                    .totals_formula
+                    .as_ref()
+                    .is_some_and(|formula| !xml_text(&formula.text))
                 || !ids.insert(column.id)
                 || !captions.insert(crate::identifiers::known_case_key(&column.name))
             {

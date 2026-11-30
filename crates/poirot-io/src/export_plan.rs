@@ -161,6 +161,12 @@ pub fn plan_xlsx_export<W: WorkbookSource>(
                 if let Some(formula) = &column.calculated_formula {
                     charge(formula.text.len())?;
                 }
+                if let Some(label) = &column.totals_label {
+                    charge(label.len())?;
+                }
+                if let Some(formula) = &column.totals_formula {
+                    charge(formula.text.len())?;
+                }
             }
             if let Some(name) = table.style.as_ref().and_then(|style| style.name.as_deref()) {
                 charge(name.len())?;
