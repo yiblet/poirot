@@ -257,6 +257,7 @@ impl Workbook {
     }
 
     /// Normalize and store a defined-name formula in the selected scope.
+    /// Excel reserves `_xlnm._FilterDatabase` for AutoFilter metadata.
     pub fn define_name(
         &mut self,
         name: impl Into<String>,
@@ -275,6 +276,7 @@ impl Workbook {
             || name.parse::<CellAddress>().is_ok()
             || name.eq_ignore_ascii_case("R")
             || name.eq_ignore_ascii_case("C")
+            || name.eq_ignore_ascii_case("_xlnm._FilterDatabase")
         {
             return Err(ModelError::InvalidDefinedName { name });
         }

@@ -192,9 +192,6 @@ impl<S: SheetSource> SheetPatch<'_, S> {
             stored_formulas,
         } = *self;
         let filter = sheet.auto_filter();
-        if let Some(filter) = filter {
-            filter.validate()?;
-        }
         let filter_active = filter
             .is_some_and(|filter| filter.columns.iter().any(|column| column.filters.is_some()));
         let mut needs_filter_mode = filter_active;
