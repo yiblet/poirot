@@ -897,7 +897,7 @@ fn table_definitions_survive_xlsx_and_source_snapshots() {
         )
         .replace(
             r#"<tableColumn id="2" name="Twice"/>"#,
-            r#"<tableColumn id="2" name="Twice"><calculatedColumnFormula array="1">IF([@Amount]&lt;7,&quot;A&amp;B&quot;,&quot;&quot;)&#13;</calculatedColumnFormula></tableColumn>"#,
+            r#"<tableColumn id="2" name="Twice"><calculatedColumnFormula array="1">IF([@Amount]&lt;7,<![CDATA["A&B"]]><!--formula-->,&quot;&quot;)&#13;</calculatedColumnFormula></tableColumn>"#,
         )
         .replace(
             "</table>",

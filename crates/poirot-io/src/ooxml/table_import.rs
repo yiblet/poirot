@@ -2,17 +2,17 @@
 
 use super::package::ImportPackage;
 use super::text;
-use super::xml::{attr, children, xml};
+use super::xml::{attr, children, ns_text, xml};
 use crate::opc::{OpcError, OpcImportPolicy};
 use crate::{
     CalculatedColumnFormula, CellAddress, ImportDiagnostic, ImportDiagnosticKind, IoError,
     ModelError, TableAutoFilter, TableColumn, TableFilterColumn, TableFilterValues, TableStyleInfo,
-    WorksheetTable,
+    WorksheetTable, XmlCodecError,
 };
 use quick_xml::{
     NsReader,
     events::{BytesStart, Event},
-    name::ResolveResult,
+    name::{QName, ResolveResult},
 };
 use std::collections::HashSet;
 
@@ -214,7 +214,7 @@ fn decode_table(
                         }
                         column.calculated_formula = Some(CalculatedColumnFormula {
                             array: flag(&element, "array", path)?,
-                            text: formula_text(&mut reader, path)?,
+                            text: formula_text(&mut reader, element.name(), path)?,
                         });
                         omitted |= unmodeled_attributes(&element, &["array", "xml:space"])?;
                         continue;
@@ -324,26 +324,19 @@ fn flag(element: &BytesStart<'_>, key: &str, path: &str) -> Result<Option<bool>,
 }
 
 /// Read text-only formula definitions while decoding predefined XML entities.
-fn formula_text(reader: &mut NsReader<&[u8]>, path: &str) -> Result<String, IoError> {
-    let mut text = String::new();
-    loop {
-        match reader.read_event().map_err(xml)? {
-            Event::Text(value) => text.push_str(&value.xml10_content()),
-            Event::CData(value) => text.push_str(&value.xml10_content()),
-            Event::GeneralRef(reference) => {
-                if let Some(value) = reference.resolve_char_ref().map_err(xml)? {
-                    text.push(value);
-                } else {
-                    let value = quick_xml::escape::resolve_predefined_entity(reference.as_ref())
-                        .ok_or_else(|| invalid(path))?;
-                    text.push_str(value);
-                }
-            }
-            Event::End(_) => return Ok(text),
-            Event::Comment(_) | Event::PI(_) => {}
-            _ => return Err(invalid(path).into()),
-        }
-    }
+fn formula_text(
+    reader: &mut NsReader<&[u8]>,
+    name: QName<'_>,
+    path: &str,
+) -> Result<String, IoError> {
+    ns_text(reader, name).map_err(|error| match error {
+        IoError::Xml(
+            XmlCodecError::UnexpectedSpreadsheetTextContent { .. }
+            | XmlCodecError::UnknownSpreadsheetTextEntity { .. }
+            | XmlCodecError::TruncatedSpreadsheetElement,
+        ) => invalid(path).into(),
+        error => error,
+    })
 }
 
 /// Return whether a direct filter child has the SpreadsheetML namespace and name.

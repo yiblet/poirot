@@ -1,16 +1,16 @@
 //! Original SpreadsheetML fixtures for typed worksheet record import.
 use poirot::model::{CellValue, Workbook};
 use poirot_io::{
-    IoError, ReadIntoError, ReadOptions, WorkbookReadError, read_workbook_bytes,
+    IoError, ReadIntoError, ReadOptions, WorkbookReadError, XmlCodecError, read_workbook_bytes,
     read_workbook_bytes_into, write_xlsx_to_buffer,
 };
 use std::io::{Cursor, Read, Write};
 
 fn package_with_sheet(sheet: &str) -> Vec<u8> {
-    package_with_sheets(&[sheet])
+    package_with_sheets(&[sheet], None)
 }
 
-fn package_with_sheets(sheets: &[&str]) -> Vec<u8> {
+fn package_with_sheets(sheets: &[&str], workbook: Option<&str>) -> Vec<u8> {
     let mut book = Workbook::new();
     let worksheet_parts: Vec<_> = (1..=sheets.len())
         .map(|index| {
@@ -29,11 +29,15 @@ fn package_with_sheets(sheets: &[&str]) -> Vec<u8> {
         target
             .start_file(&name, zip::write::SimpleFileOptions::default())
             .unwrap();
-        let replacement = worksheet_parts
-            .iter()
-            .zip(sheets)
-            .find(|(path, _)| name == path.as_str())
-            .map(|(_, sheet)| sheet.as_bytes());
+        let replacement = if name == "xl/workbook.xml" {
+            workbook.map(str::as_bytes)
+        } else {
+            worksheet_parts
+                .iter()
+                .zip(sheets)
+                .find(|(path, _)| name == path.as_str())
+                .map(|(_, sheet)| sheet.as_bytes())
+        };
         target.write_all(replacement.unwrap_or(&contents)).unwrap();
     }
     target.finish().unwrap().into_inner()
@@ -353,11 +357,88 @@ fn shared_formula_indices_are_local_to_the_worksheet() {
             </worksheet>"#,
         )
     };
-    let bytes = package_with_sheets(&[&worksheet("C2"), &worksheet("D3")]);
+    let bytes = package_with_sheets(&[&worksheet("C2"), &worksheet("D3")], None);
     let book = read_workbook_bytes::<Workbook>(&bytes).unwrap();
     for (index, expected) in [(0, "D2"), (1, "E3")] {
         let sheet = book.sheet(index).unwrap();
         let follower = sheet.get("B1").unwrap().unwrap();
         assert_eq!(follower.formula.as_deref(), Some(expected));
     }
+}
+
+#[test]
+fn worksheet_text_combines_xml_events_without_losing_literal_data() {
+    // XML 1.0 normalizes literal CR/CRLF in text and CDATA. Character
+    // references are resolved after that normalization (sections 2.11 and 4.6).
+    let worksheet = concat!(
+        r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+            <sheetData><row>
+                <c t="str"><f>&quot;<![CDATA[<&>]]>&quot;<!--formula-->&amp;<?fixture split?>&#34;right&#x22;</f><v>  first"#,
+        "\r\n<![CDATA[second\r<&amp;]]>",
+        r#"<!--cache-->&#13;&amp;lt;  </v></c>
+                <c t="n"><v>1<![CDATA[2]]>.&#53;</v></c>
+                <c t="inlineStr"><is><t xml:space="preserve"> <![CDATA[&lt;<x>]]>&#x1F600;<!--text-->&apos; </t></is></c>
+                <c t="inlineStr"><is><r><t>one<![CDATA[&]]></t></r><r><t>&lt;two&gt;</t></r></is></c>
+            </row></sheetData>
+        </worksheet>"#,
+    );
+    let book = read_workbook_bytes::<Workbook>(&package_with_sheet(worksheet)).unwrap();
+    let sheet = book.sheet(0).unwrap();
+    let formula = sheet.get("A1").unwrap().unwrap();
+    assert_eq!(formula.formula.as_deref(), Some(r#""<&>"&"right""#));
+    assert_eq!(
+        formula.value,
+        CellValue::Text("  first\nsecond\n<&amp;\r&lt;  ".into()),
+    );
+    assert_eq!(
+        sheet.get("B1").unwrap().unwrap().value,
+        CellValue::Number(12.5)
+    );
+    assert_eq!(
+        sheet.get("C1").unwrap().unwrap().value,
+        CellValue::Text(" &lt;<x>😀' ".into()),
+    );
+    assert_eq!(
+        sheet.get("D1").unwrap().unwrap().value,
+        CellValue::Text("one&<two>".into()),
+    );
+}
+
+#[test]
+fn defined_names_decode_text_events_and_ignore_comments() {
+    let workbook = r#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+        xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+            <sheets><sheet name="Data1" sheetId="1" r:id="rId1"/></sheets>
+            <definedNames><definedName name="Useful">Data1!<![CDATA[$A]]><!--name-->&#36;1</definedName></definedNames>
+        </workbook>"#;
+    let worksheet = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/></worksheet>"#;
+    let bytes = package_with_sheets(&[worksheet], Some(workbook));
+    let book = read_workbook_bytes::<Workbook>(&bytes).unwrap();
+    assert_eq!(
+        book.defined_name("Useful", 0).unwrap().formula,
+        "Data1!$A$1"
+    );
+}
+
+#[test]
+fn worksheet_text_reports_unexpected_elements_and_invalid_references() {
+    let bytes = |content| {
+        package_with_sheet(&format!(
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+                <sheetData><row><c t="str"><v>{content}</v></c></row></sheetData>
+            </worksheet>"#,
+        ))
+    };
+    assert!(matches!(
+        read_workbook_bytes::<Workbook>(&bytes("a<nested/>b")),
+        Err(IoError::Xml(XmlCodecError::UnexpectedSpreadsheetTextContent { element })) if element == "v"
+    ));
+    assert!(matches!(
+        read_workbook_bytes::<Workbook>(&bytes("&unknown;")),
+        Err(IoError::Xml(XmlCodecError::UnknownSpreadsheetTextEntity { name })) if name == "unknown"
+    ));
+    assert!(matches!(
+        read_workbook_bytes::<Workbook>(&bytes("&#xzz;")),
+        Err(IoError::Xml(XmlCodecError::Parse(_)))
+    ));
 }

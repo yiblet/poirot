@@ -1,5 +1,5 @@
 //! Shared XML primitives for reading and writing OOXML parts.
-use crate::IoError;
+use crate::{IoError, XmlCodecError};
 use quick_xml::{
     NsReader, Writer,
     events::{BytesEnd, BytesStart, BytesText, Event},
@@ -70,12 +70,36 @@ pub(super) fn children<'a>(
     }
 }
 
-/// Read namespaced element text and decode XML entities.
+/// Read simple element content, resolving XML references and preserving literal CDATA.
 pub(super) fn ns_text(reader: &mut NsReader<&[u8]>, name: QName<'_>) -> Result<String, IoError> {
-    let raw = reader.read_text(name).map_err(xml)?;
-    Ok(quick_xml::escape::unescape(&raw.xml10_content())
-        .map_err(xml)?
-        .into_owned())
+    let mut text = String::new();
+    loop {
+        match reader.read_event().map_err(xml)? {
+            Event::Text(value) => text.push_str(&value.xml10_content()),
+            Event::CData(value) => text.push_str(&value.xml10_content()),
+            Event::GeneralRef(reference) => {
+                if let Some(value) = reference.resolve_char_ref().map_err(xml)? {
+                    text.push(value);
+                } else {
+                    let value = quick_xml::escape::resolve_predefined_entity(reference.as_ref())
+                        .ok_or_else(|| {
+                            xml(XmlCodecError::UnknownSpreadsheetTextEntity {
+                                name: reference.as_ref().to_owned(),
+                            })
+                        })?;
+                    text.push_str(value);
+                }
+            }
+            Event::Comment(_) | Event::PI(_) => {}
+            Event::End(end) if end.name() == name => return Ok(text),
+            Event::Eof => return Err(xml(XmlCodecError::TruncatedSpreadsheetElement)),
+            _ => {
+                return Err(xml(XmlCodecError::UnexpectedSpreadsheetTextContent {
+                    element: name.as_ref().to_owned(),
+                }));
+            }
+        }
+    }
 }
 
 /// Write one XML event using the shared I/O diagnostic conversion.

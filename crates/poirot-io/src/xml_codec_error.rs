@@ -22,6 +22,18 @@ pub enum XmlCodecError {
     /// SpreadsheetML element has no closing tag.
     #[error("truncated SpreadsheetML element")]
     TruncatedSpreadsheetElement,
+    /// A simple SpreadsheetML text element contains child markup.
+    #[error("unexpected XML content inside SpreadsheetML text element {element}")]
+    UnexpectedSpreadsheetTextContent {
+        /// Qualified name of the text element.
+        element: String,
+    },
+    /// An entity reference in SpreadsheetML text is not predefined by XML.
+    #[error("unknown XML entity {name:?} in SpreadsheetML text")]
+    UnknownSpreadsheetTextEntity {
+        /// Referenced entity name without delimiters.
+        name: String,
+    },
     /// Numeric cell value cannot be decoded.
     #[error("invalid SpreadsheetML number")]
     Number(#[source] std::num::ParseFloatError),
