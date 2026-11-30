@@ -1373,6 +1373,6 @@ fn calculated_column_formulas_store_lexical_names() {
         .unwrap();
     assert_eq!(
         formula.text,
-        "_xlfn.LET(_xlpm.amount,[@Amount],_xlpm.amount*2)"
+        "_xlfn.LET(_xlpm.amount,[[#This Row],[Amount]],_xlpm.amount*2)"
     );
 }
