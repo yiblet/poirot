@@ -211,7 +211,6 @@ fn valid_unimplemented_layout_modes_are_operational() {
     let mut book = Workbook::new();
     book.add_sheet("S").unwrap();
     for source in [
-        "PIVOTBY(1,2,{3,4},SUM,0)",
         "PIVOTBY(1,2,3,HSTACK(SUM,AVERAGE),0)",
         "PIVOTBY(1,2,3,SUM,2)",
         r#"PIVOTBY({"Row";1},{"Column";2},{"Value";3},SUM,3)"#,
@@ -350,7 +349,10 @@ fn pivot_layout_and_reducer_rejections_are_typed() {
     use poirot::eval::EvaluationReasonError;
     let mut book = Workbook::new();
     book.add_sheet("S").unwrap();
-    for (formula, category) in [("PIVOTBY(1,2,3,SUM,2)", 0), ("PIVOTBY(1,2,{3,4},SUM,0)", 1)] {
+    for (formula, category) in [
+        ("PIVOTBY(1,2,3,SUM,2)", 0),
+        ("PIVOTBY(1,2,3,HSTACK(SUM,AVERAGE),0)", 1),
+    ] {
         let outcome = run_formula_with_configuration(
             &book,
             0,
@@ -369,7 +371,7 @@ fn pivot_layout_and_reducer_rejections_are_typed() {
         assert!(matches!(
             (category, reason),
             (0, EvaluationReasonError::PivotFieldHeaderPublication)
-                | (1, EvaluationReasonError::PivotMultipleValuesOrReducers)
+                | (1, EvaluationReasonError::PivotMultipleReducers)
         ));
     }
 }
@@ -557,5 +559,118 @@ fn pivotby_sorts_custom_aggregates_and_updates_after_source_edits() {
             run.cell(target("B1")).unwrap(),
             CellValue::Number(first_column)
         );
+    }
+}
+
+#[test]
+fn multiple_value_fields_publish_side_by_side_in_each_column_group() {
+    // Contextures' Excel-authored required-argument example 03 repeats the
+    // column labels and leaves the rightmost total cells as empty text.
+    // https://contextures.com/excelpivotbyfunctionexamples.html
+    let mut book = Workbook::new();
+    let sheet = book.add_sheet("S").unwrap();
+    for (cell, value) in [
+        ("A1", "Region"),
+        ("B1", "Year"),
+        ("C1", "Units"),
+        ("D1", "Revenue"),
+        ("A2", "East"),
+        ("A3", "West"),
+    ] {
+        sheet.set_value(cell, value).unwrap();
+    }
+    for (cell, value) in [
+        ("B2", 2025.0),
+        ("B3", 2025.0),
+        ("C2", 3.0),
+        ("D2", 30.0),
+        ("C3", 7.0),
+        ("D3", 140.0),
+    ] {
+        sheet.set_value(cell, value).unwrap();
+    }
+    let source = "PIVOTBY(A2:A3,B2:B3,C2:D3,SUM,0)";
+    assert_eq!(result(&book, &format!("ROWS({source})")), 4.0.into());
+    assert_eq!(result(&book, &format!("COLUMNS({source})")), 5.0.into());
+    for (row, column, expected) in [
+        (1, 2, 2025.0.into()),
+        (1, 3, 2025.0.into()),
+        (1, 4, CellValue::Text("Total".into())),
+        (1, 5, CellValue::Text("Total".into())),
+        (2, 2, 3.0.into()),
+        (2, 3, 30.0.into()),
+        (3, 2, 7.0.into()),
+        (3, 3, 140.0.into()),
+        (4, 2, 10.0.into()),
+        (4, 3, 170.0.into()),
+    ] {
+        assert_eq!(
+            result(&book, &format!("INDEX({source},{row},{column})")),
+            expected
+        );
+    }
+    assert_eq!(
+        result(&book, &format!("LEN(INDEX({source},4,5))")),
+        0.0.into()
+    );
+    assert_eq!(
+        result(&book, "INDEX(PIVOTBY(A2:A3,B2:B3,C2:C3,SUM,0),4,3)"),
+        10.0.into()
+    );
+}
+
+#[test]
+fn multiple_value_fields_sort_and_reduce_each_measure_independently() {
+    let cases = [
+        // Sort rows by revenue descending although East has more units.
+        (
+            "INDEX(PIVOTBY({1;2},{10;10},{7,30;3,140},SUM,0,0,-3),2,1)",
+            2.0,
+        ),
+        // Sort columns by revenue descending although column 10 has more units.
+        (
+            "INDEX(PIVOTBY({1;1},{10;20},{7,30;3,140},SUM,0,0,,0,-3),1,2)",
+            20.0,
+        ),
+        // Relative reductions use each measure's own total.
+        (
+            "INDEX(PIVOTBY({1;2},{10;10},{3,30;7,140},PERCENTOF,0,0,,0),2,3)",
+            30.0 / 170.0,
+        ),
+        // A callback receives values from one source column at a time.
+        (
+            "INDEX(PIVOTBY({1;1},{10;10},{3,30;7,140},LAMBDA(xs,SUM(xs)*2),0,0,,0),2,3)",
+            340.0,
+        ),
+    ];
+    for (source, expected) in cases {
+        assert_eq!(formula(source), expected.into(), "{source}");
+    }
+    assert_eq!(
+        formula("PIVOTBY(1,2,{3,4},SUM,0,0,4)"),
+        CellValue::Error(CellError::Value)
+    );
+}
+
+#[test]
+fn multiple_value_fields_leave_column_subtotal_cells_empty() {
+    // The EGTools comparison reports that native Excel leaves both column
+    // subtotal and column grand-total cells empty with multiple measures.
+    // https://manual.egtools.kr/en/functions/microsoft-365/PIVOTBY/
+    let pivot = "PIVOTBY({1;1;1},{10,1;10,2;20,1},{2,20;3,30;7,70},SUM,0,1,,2)";
+    assert_eq!(formula(&format!("COLUMNS({pivot})")), 13.0.into());
+    for (column, expected) in [
+        (2, 2.0.into()),
+        (3, 20.0.into()),
+        (4, 3.0.into()),
+        (5, 30.0.into()),
+        (6, CellValue::Text(String::new())),
+        (7, CellValue::Text(String::new())),
+        (8, 7.0.into()),
+        (9, 70.0.into()),
+        (12, CellValue::Text(String::new())),
+        (13, CellValue::Text(String::new())),
+    ] {
+        assert_eq!(formula(&format!("INDEX({pivot},3,{column})")), expected);
     }
 }
