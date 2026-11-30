@@ -4,7 +4,7 @@ use super::budget::next_total;
 use super::package::Package;
 use super::text;
 use super::xml::{events, part, write_event, xml};
-use crate::{IoError, TableAutoFilter, WorksheetTable, WriteOptions};
+use crate::{IoError, TableAutoFilter, TotalsRowFunction, WorksheetTable, WriteOptions};
 use quick_xml::{
     Writer,
     events::{BytesEnd, BytesStart, BytesText, Event},
@@ -117,29 +117,34 @@ fn encode(table: &WorksheetTable) -> Result<Vec<u8>, IoError> {
         let id = column.id.to_string();
         node.push_attribute(("id", id.as_str()));
         push_escaped_attr(&mut node, "name", &column.name);
-        if let Some(formula) = &column.calculated_formula {
-            write_event(&mut writer, Event::Start(node))?;
-            let mut definition = BytesStart::new("calculatedColumnFormula");
-            push_flag(&mut definition, "array", formula.array);
-            write_event(&mut writer, Event::Start(definition))?;
-            let formula = super::formula::stored_formula(&formula.text)?;
-            let text = if formula.contains('\r') {
-                // Preserve carriage returns decoded from character references in the source.
-                BytesText::from_escaped(
-                    quick_xml::escape::escape(formula.as_ref()).replace('\r', "&#13;"),
-                )
-            } else {
-                BytesText::new(formula.as_ref())
-            };
-            write_event(&mut writer, Event::Text(text))?;
-            write_event(
-                &mut writer,
-                Event::End(BytesEnd::new("calculatedColumnFormula")),
-            )?;
-            write_event(&mut writer, Event::End(BytesEnd::new("tableColumn")))?;
-        } else {
-            write_event(&mut writer, Event::Empty(node))?;
+        if let Some(function) = column.totals_function {
+            node.push_attribute(("totalsRowFunction", totals_function_name(function)));
         }
+        if let Some(label) = &column.totals_label {
+            push_escaped_attr(&mut node, "totalsRowLabel", label);
+        }
+        if column.calculated_formula.is_none() && column.totals_formula.is_none() {
+            write_event(&mut writer, Event::Empty(node))?;
+            continue;
+        }
+        write_event(&mut writer, Event::Start(node))?;
+        if let Some(formula) = &column.calculated_formula {
+            write_formula(
+                &mut writer,
+                "calculatedColumnFormula",
+                formula.array,
+                super::formula::stored_formula(&formula.text)?.as_ref(),
+            )?;
+        }
+        if let Some(formula) = &column.totals_formula {
+            write_formula(
+                &mut writer,
+                "totalsRowFormula",
+                formula.array,
+                &formula.text,
+            )?;
+        }
+        write_event(&mut writer, Event::End(BytesEnd::new("tableColumn")))?;
     }
     write_event(&mut writer, Event::End(BytesEnd::new("tableColumns")))?;
     if let Some(style) = &table.style {
@@ -155,6 +160,42 @@ fn encode(table: &WorksheetTable) -> Result<Vec<u8>, IoError> {
     }
     write_event(&mut writer, Event::End(BytesEnd::new("table")))?;
     Ok(writer.into_inner())
+}
+
+/// Write a table formula definition in the schema's text-only format.
+fn write_formula(
+    writer: &mut Writer<Vec<u8>>,
+    name: &str,
+    array: Option<bool>,
+    text: &str,
+) -> Result<(), IoError> {
+    let mut definition = BytesStart::new(name);
+    push_flag(&mut definition, "array", array);
+    write_event(writer, Event::Start(definition))?;
+    let text = if text.contains('\r') {
+        // Preserve carriage returns decoded from character references in the source.
+        BytesText::from_escaped(quick_xml::escape::escape(text).replace('\r', "&#13;"))
+    } else {
+        BytesText::new(text)
+    };
+    write_event(writer, Event::Text(text))?;
+    write_event(writer, Event::End(BytesEnd::new(name)))
+}
+
+/// Return the SpreadsheetML spelling for a configured total.
+fn totals_function_name(function: TotalsRowFunction) -> &'static str {
+    match function {
+        TotalsRowFunction::None => "none",
+        TotalsRowFunction::Average => "average",
+        TotalsRowFunction::Count => "count",
+        TotalsRowFunction::CountNumbers => "countNums",
+        TotalsRowFunction::Max => "max",
+        TotalsRowFunction::Min => "min",
+        TotalsRowFunction::Sum => "sum",
+        TotalsRowFunction::StandardDeviation => "stdDev",
+        TotalsRowFunction::Variance => "var",
+        TotalsRowFunction::Custom => "custom",
+    }
 }
 
 /// Write an ST_Xstring attribute with both Excel and XML escaping.

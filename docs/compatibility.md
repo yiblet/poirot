@@ -206,8 +206,9 @@ them to rendered colors.
 
 XLSX import and export preserve table identity, bounds, column captions, and
 header and totals row presence. They also retain table style names and display
-flags, calculated-column formula definitions, and table AutoFilter controls with
-value-list and blank criteria. Cell formulas are stored separately. Poirot saves
+flags, calculated-column formula definitions, per-column totals functions, labels and
+custom formulas, and table AutoFilter controls with value-list and blank criteria.
+Cell formulas are stored separately. Poirot saves
 filter definitions without applying them to worksheet rows. Custom table-style
 definitions, other filter criteria, sort state, and table extensions are outside
 this preservation scope. A worksheet containing tables cannot be duplicated.
