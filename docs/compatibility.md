@@ -225,13 +225,13 @@ definitions, other filter criteria, sort state, and table extensions are outside
 this preservation scope. A worksheet containing tables cannot be duplicated.
 
 Use `Worksheet::grow_table_rows` to append data rows to an imported table. The
-edit preserves styled blanks, fills ordinary calculated columns using the
-first data row as the formula origin, and extends any filter that reaches the
-current table bottom. Growth requires space free of cell content, other tables
-and saved spills. The edit rejects tables with totals rows, array-style
-calculated columns, or a filter that ends above the table bottom. Ordinary cell
-edits leave table bounds as authored. After growth, start a new evaluation or
-overlay to read the expanded layout.
+edit preserves styled blanks, fills ordinary calculated columns using the first
+data row as the formula origin, and extends any filter that reaches the table
+bottom or ends immediately before its insert placeholder. Growth requires space
+free of cell content, other tables, and saved spills. It rejects tables with
+totals rows or array-style calculated columns. Ordinary cell edits leave table
+bounds as authored. After growth, start a new evaluation or overlay to read the
+expanded layout.
 
 XLSX preserves frozen panes in the primary view, explicit row heights and
 column widths, and merged ranges. Use `Worksheet::layout` and

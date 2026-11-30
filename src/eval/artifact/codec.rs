@@ -29,6 +29,12 @@ const SOURCE_SCHEMA_WITH_LAYOUT: u16 = 10;
 /// Source revision with tables and implicit dynamic arrays.
 const SOURCE_SCHEMA_WITH_TABLES: u16 = 12;
 
+/// Upstream source revision with extended tables and implicit dynamic arrays.
+const SOURCE_SCHEMA_WITH_EXTENDED_TABLES: u16 = 13;
+
+/// Native source revision with basic tables, layout and array kinds.
+const SOURCE_SCHEMA_WITH_TABLES_AND_LAYOUT: u16 = 14;
+
 pub(super) const HEADER: usize = 40;
 
 /// Bytes of the CRC-32 that ends a prepared section, identifying the source section it was
@@ -179,6 +185,12 @@ pub fn decode(
         SOURCE_SCHEMA_WITH_TABLES => {
             deserialize::<crate::model::snapshot::SnapshotV12>(encoded_source, &budget)?.upgrade()
         }
+        SOURCE_SCHEMA_WITH_EXTENDED_TABLES => {
+            deserialize::<crate::model::snapshot::SnapshotV13>(encoded_source, &budget)?.upgrade()
+        }
+        SOURCE_SCHEMA_WITH_TABLES_AND_LAYOUT => {
+            deserialize::<crate::model::snapshot::SnapshotV14>(encoded_source, &budget)?.upgrade()
+        }
         _ => deserialize::<SourcePayload<'static>>(encoded_source, &budget)?.model,
     };
     let workbook = Workbook::from_snapshot(source).map_err(SnapshotError::Source)?;
@@ -276,6 +288,8 @@ pub(super) fn sections(bytes: &[u8], max: usize) -> Result<(&[u8], &[u8], u64), 
             | SOURCE_SCHEMA_WITHOUT_LAYOUT
             | SOURCE_SCHEMA_WITH_LAYOUT
             | SOURCE_SCHEMA_WITH_TABLES
+            | SOURCE_SCHEMA_WITH_EXTENDED_TABLES
+            | SOURCE_SCHEMA_WITH_TABLES_AND_LAYOUT
     ) {
         return Err(invalid(crate::eval::artifact::snapshot_envelope_error::SnapshotEnvelopeError::UnsupportedSourceSchema));
     }

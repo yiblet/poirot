@@ -1,4 +1,4 @@
-//! Source snapshot wire records from before worksheet layout was stored.
+//! Source snapshot wire records from historical worksheet formats.
 
 use super::legacy_sheet::LegacySheet;
 use super::{Sheet, Snapshot};
@@ -8,7 +8,7 @@ use crate::model::{
 use serde::Deserialize;
 use std::borrow::Cow;
 
-/// Workbook source payload shared by schemas 8, 9, 10 and 12.
+/// Workbook source payload shared by schemas 8, 9, 10, 12, 13 and 14.
 #[derive(Deserialize)]
 #[cfg_attr(test, derive(serde::Serialize))]
 pub(super) struct LegacySnapshot<Extent, Tables = (), Layout = ()> {

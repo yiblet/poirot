@@ -400,7 +400,7 @@ fn older_source_schemas_are_rejected_before_decoding() {
     let workbook = Workbook::new();
     let mut bytes = encode_workbook(&workbook, SnapshotLimits::default()).unwrap();
     for schema in (0..crate::model::snapshot::SCHEMA_VERSION)
-        .filter(|schema| !matches!(schema, 8 | 9 | 10 | 12))
+        .filter(|schema| !matches!(schema, 8 | 9 | 10 | 12 | 13 | 14))
     {
         bytes[10..12].copy_from_slice(&schema.to_le_bytes());
         assert!(matches!(

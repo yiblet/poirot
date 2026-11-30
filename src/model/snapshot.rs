@@ -23,10 +23,18 @@
 mod legacy_sheet;
 #[path = "legacy_snapshot.rs"]
 mod legacy_snapshot;
+#[path = "legacy_table.rs"]
+mod legacy_table;
+#[path = "legacy_table_column.rs"]
+mod legacy_table_column;
 #[path = "snapshot_v10.rs"]
 mod snapshot_v10;
 #[path = "snapshot_v12.rs"]
 mod snapshot_v12;
+#[path = "snapshot_v13.rs"]
+mod snapshot_v13;
+#[path = "snapshot_v14.rs"]
+mod snapshot_v14;
 #[path = "snapshot_v8.rs"]
 mod snapshot_v8;
 #[path = "snapshot_v9.rs"]
@@ -35,6 +43,8 @@ pub(crate) use snapshot_v8::SnapshotV8;
 pub(crate) use snapshot_v9::SnapshotV9;
 pub(crate) use snapshot_v10::SnapshotV10;
 pub(crate) use snapshot_v12::SnapshotV12;
+pub(crate) use snapshot_v13::SnapshotV13;
+pub(crate) use snapshot_v14::SnapshotV14;
 
 use crate::model::snapshot_collection::SnapshotCollection;
 use crate::model::{
@@ -50,7 +60,7 @@ use std::sync::Arc;
 /// Source snapshot wire revision, checked by the public artifact envelope before decoding.
 /// Bump whenever the serialized source layout changes; provide an explicit migration or
 /// reject older revisions. Prepared engine compatibility is versioned separately.
-pub const SCHEMA_VERSION: u16 = 16;
+pub const SCHEMA_VERSION: u16 = 15;
 
 /// Borrowed-or-owned Serde transport for source state, separate from runtime workbook types.
 /// See the [module example](crate::model::snapshot) for capturing an owned copy before editing the source.

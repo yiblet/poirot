@@ -48,7 +48,7 @@ pub(super) fn encode_attribute(text: &str) -> Cow<'_, str> {
     encode_in(TextRef::Utf8(text), TextContext::Attribute)
 }
 
-/// Location of an escaped string within an XML document.
+/// Location of a SpreadsheetML escaped string within an XML document.
 #[derive(Clone, Copy)]
 enum TextContext {
     Element,
@@ -61,7 +61,7 @@ fn encode_in(text: TextRef<'_>, context: TextContext) -> Cow<'_, str> {
         && !input.match_indices("_x").any(|(start, _)| {
             input.get(start..).and_then(|suffix| escaped_unit(suffix.encode_utf16())).is_some()
         })
-        && !(matches!(context, TextContext::Attribute) && input.contains(['\t', '\n']))
+        && (!matches!(context, TextContext::Attribute) || !input.contains(['\t', '\n']))
         && input.chars().all(|c| matches!(c, '\t' | '\n' | '\u{20}'..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..='\u{10ffff}'))
     {
         return Cow::Borrowed(input);
@@ -78,7 +78,6 @@ fn encode_in(text: TextRef<'_>, context: TextContext) -> Cow<'_, str> {
             let scalar = 0x10000 + ((u32::from(unit) - 0xd800) << 10) + u32::from(low) - 0xdc00;
             // SAFETY: Valid surrogate pairs encode Unicode scalars U+10000 through U+10FFFF.
             output.push(char::from_u32(scalar).expect("surrogate pair scalar"));
-        // SpreadsheetML also escapes TAB and LF in escaped-string attributes.
         } else if literal_escape
             || (matches!(context, TextContext::Attribute) && matches!(unit, 9 | 10))
             || !matches!(unit, 9 | 10 | 0x20..=0xd7ff | 0xe000..=0xfffd)

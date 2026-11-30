@@ -1282,7 +1282,7 @@ fn explicit_table_growth_fills_calculated_columns_and_updates_spills() {
 #[test]
 fn table_growth_refuses_partial_and_conflicting_edits_atomically() {
     use poirot::model::TableGrowthError as Error;
-    use poirot_io::data::SheetSink;
+    use poirot_io::data::{WorkbookRecord, WorkbookSink};
 
     let mut book = growable_table("A1048574", "B3", false);
     let before = book.clone();
@@ -1331,7 +1331,8 @@ fn table_growth_refuses_partial_and_conflicting_edits_atomically() {
     peer.first = "A5".parse().unwrap();
     peer.last = "B6".parse().unwrap();
     peer.auto_filter = None;
-    SheetSink::import_table(sheet, peer).unwrap();
+    book.record(WorkbookRecord::Table(peer)).unwrap();
+    let sheet = book.sheet_mut(0).unwrap();
     let before = sheet.clone();
     assert!(matches!(
         sheet.grow_table_rows("Sales", 2),
