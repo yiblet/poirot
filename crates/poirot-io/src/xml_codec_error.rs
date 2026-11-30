@@ -19,18 +19,30 @@ pub enum XmlCodecError {
     /// XML attribute contains malformed character references.
     #[error("XML attribute normalization failed")]
     Normalize(#[from] quick_xml::encoding::EncodingError),
-    /// Generated package lacks a required part.
-    #[error("missing generated part {path:?}")]
-    MissingGeneratedPart {
-        /// Missing package path.
-        path: String,
+    /// SpreadsheetML element has no closing tag.
+    #[error("truncated SpreadsheetML element")]
+    TruncatedSpreadsheetElement,
+    /// Content following the workbook root violates XML's document structure.
+    #[error("unexpected XML content after the workbook root")]
+    UnexpectedWorkbookDocumentTail,
+    /// Content following the worksheet root violates XML's document structure.
+    #[error("unexpected XML content after the worksheet root")]
+    UnexpectedWorksheetDocumentTail,
+    /// A simple SpreadsheetML text element contains child markup.
+    #[error("unexpected XML content inside SpreadsheetML text element {element}")]
+    UnexpectedSpreadsheetTextContent {
+        /// Qualified name of the text element.
+        element: String,
     },
-    /// SpreadsheetML text is truncated.
-    #[error("truncated SpreadsheetML text")]
-    TruncatedText,
-    /// Cell text is truncated.
-    #[error("truncated text cell")]
-    TruncatedCell,
+    /// An entity reference in SpreadsheetML text is not predefined by XML.
+    #[error("unknown XML entity {name:?} in SpreadsheetML text")]
+    UnknownSpreadsheetTextEntity {
+        /// Referenced entity name without delimiters.
+        name: String,
+    },
+    /// Numeric cell value cannot be decoded.
+    #[error("invalid SpreadsheetML number")]
+    Number(#[source] std::num::ParseFloatError),
     /// Integer-valued XML attribute cannot be decoded.
     #[error("invalid XML integer attribute")]
     Integer(#[from] std::num::ParseIntError),

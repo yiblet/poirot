@@ -212,18 +212,180 @@ fn invalid_column_metadata_is_refused() {
 
 #[test]
 fn optional_name_and_xml_escaped_caption_round_trip() {
-    let bytes = rewrite_table(|xml| {
-        xml.replace(r#" name="Sales""#, "")
-            .replace(r#"name="Twice""#, r#"name="Quoted &quot;A &amp; B&quot;""#)
+    use poirot::model::CellValue;
+
+    for optional_name in ["", r#" name="""#] {
+        let bytes = rewrite_table(|xml| {
+            xml.replace(r#" name="Sales""#, optional_name)
+                .replace(r#"name="Twice""#, r#"name="Quoted &quot;A &amp; B&quot;""#)
+        });
+        let mut book = read_workbook_bytes::<Workbook>(&bytes).unwrap();
+        book.sheet_mut(0)
+            .unwrap()
+            .set_formula("H1", "SUM(Sales[Amount])")
+            .unwrap();
+        book.recalculate().unwrap();
+        let sheet = book.sheet(0).unwrap();
+        let table = &sheet.tables()[0];
+        assert_eq!(table.name, None);
+        assert_eq!(table.display_name, "Sales");
+        assert_eq!(table.columns[1].name, "Quoted \"A & B\"");
+        assert_eq!(
+            sheet.get("H1").unwrap().unwrap().value,
+            CellValue::Number(10.)
+        );
+        let reopened =
+            read_workbook_bytes::<Workbook>(&write_xlsx_to_buffer(&book).unwrap()).unwrap();
+        assert_eq!(
+            reopened.sheet(0).unwrap().tables(),
+            std::slice::from_ref(table)
+        );
+    }
+    for display_name in ["", r#"displayName="""#] {
+        let bytes = rewrite_table(|xml| xml.replace(r#"displayName="Sales""#, display_name));
+        assert!(matches!(
+            read_workbook_bytes::<Workbook>(&bytes),
+            Err(IoError::Model(
+                poirot_io::ModelError::InvalidWorksheetTable { .. }
+            ))
+        ));
+    }
+}
+
+#[test]
+fn default_internal_table_names_conflict_with_explicit_aliases_in_either_order() {
+    use poirot_io::data::{WorkbookRecord, WorkbookSink};
+
+    let seed = read_workbook_bytes::<Workbook>(FIXTURE).unwrap();
+    let mut default = seed.sheet(0).unwrap().tables()[0].clone();
+    default.name = None;
+    let mut explicit = default.clone();
+    explicit.id = 2;
+    explicit.name = Some("LegacyAlias".into());
+    explicit.display_name = "Other".into();
+    explicit.first = "A6".parse().unwrap();
+    explicit.last = "B9".parse().unwrap();
+
+    for (tables, collision) in [
+        ([default.clone(), explicit.clone()], "Other"),
+        ([explicit, default], "Sales"),
+    ] {
+        let mut book = Workbook::new();
+        book.add_sheet("Data").unwrap();
+        for table in tables {
+            book.record(WorkbookRecord::Table(table)).unwrap();
+        }
+        let control = write_xlsx_to_buffer(&book).unwrap();
+        let reopened = read_workbook_bytes::<Workbook>(&control).unwrap();
+        assert_eq!(
+            reopened.sheet(0).unwrap().tables(),
+            book.sheet(0).unwrap().tables()
+        );
+
+        for alias in ["", r#" name="""#] {
+            let input = rewrite_package_parts(&control, |path, xml| match path {
+                "xl/tables/table1.xml" => {
+                    Some(xml.replacen("<table ", &format!("<table{alias} "), 1))
+                }
+                "xl/tables/table2.xml" => {
+                    Some(xml.replace(r#"name="LegacyAlias""#, r#"name="sALES""#))
+                }
+                _ => None,
+            });
+            assert!(matches!(
+                read_workbook_bytes::<Workbook>(&input),
+                Err(IoError::Model(poirot_io::ModelError::InvalidWorksheetTable { name })) if name == collision
+            ));
+        }
+    }
+}
+
+#[test]
+fn table_display_name_collisions_are_typed_before_xlsx_file_output() {
+    use poirot::files::XlsxSaveError;
+    use poirot::model::{NamedRange, Worksheet};
+    use poirot_io::data::WorkbookSource;
+    use poirot_io::{WorkbookFeatureError, WriteOptions, plan_xlsx_export, write_xlsx};
+
+    /// A downstream workbook provider with independent defined-name storage.
+    struct External<'a> {
+        sheets: &'a [Worksheet],
+        names: [NamedRange; 1],
+    }
+    impl WorkbookSource for External<'_> {
+        type Sheet = Worksheet;
+
+        fn sheets(&self) -> impl ExactSizeIterator<Item = &Worksheet> {
+            self.sheets.iter()
+        }
+
+        fn named_ranges(&self) -> impl Iterator<Item = &NamedRange> {
+            self.names.iter()
+        }
+    }
+
+    for (index, (name, scope)) in [("sALES", None), ("SALES", Some(1))]
+        .into_iter()
+        .enumerate()
+    {
+        let mut book = read_workbook_bytes::<Workbook>(FIXTURE).unwrap();
+        book.add_sheet("Other").unwrap();
+        let source = External {
+            sheets: book.sheets(),
+            names: [NamedRange {
+                name: name.into(),
+                formula: "1".into(),
+                sheet_scope: scope,
+            }],
+        };
+        let expected = WorkbookFeatureError::TableDisplayNameConflictsWithDefinedName {
+            table: "Sales".into(),
+            name: name.into(),
+            sheet_scope: scope,
+        };
+        assert!(matches!(
+            plan_xlsx_export(&source, WriteOptions::default()),
+            Err(IoError::Unsupported(error)) if error == expected
+        ));
+        let path = std::env::temp_dir().join(format!(
+            "poirot-xlsx-table-name-{}-{index}.xlsx",
+            std::process::id()
+        ));
+        assert!(!path.exists());
+        assert!(
+            matches!(write_xlsx(&source, &path), Err(IoError::Unsupported(error)) if error == expected)
+        );
+        assert!(!path.exists());
+
+        book.define_name(name, "1", scope).unwrap();
+        std::fs::File::create_new(&path)
+            .unwrap()
+            .write_all(b"existing file")
+            .unwrap();
+        assert!(matches!(
+            book.save_xlsx().write_file(&path),
+            Err(XlsxSaveError::Io(IoError::Unsupported(error))) if error == expected
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), b"existing file");
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
+fn table_alias_and_unresolved_case_mapping_preserve_distinct_names() {
+    let input = rewrite_table(|xml| {
+        xml.replace(r#" name="Sales""#, r#" name="LegacyAlias""#)
+            .replace(r#"displayName="Sales""#, r#"displayName="Σales""#)
     });
-    let book = read_workbook_bytes::<Workbook>(&bytes).unwrap();
-    let table = &book.sheet(0).unwrap().tables()[0];
-    assert_eq!(table.name, None);
-    assert_eq!(table.columns[1].name, "Quoted \"A & B\"");
-    let reopened = read_workbook_bytes::<Workbook>(&write_xlsx_to_buffer(&book).unwrap()).unwrap();
+    let mut book = read_workbook_bytes::<Workbook>(&input).unwrap();
+    book.define_name("legacyAlias", "1", None).unwrap();
+    book.define_name("σales", "2", Some(0)).unwrap();
+    let bytes = write_xlsx_to_buffer(&book).unwrap();
+    let reopened = read_workbook_bytes::<Workbook>(&bytes).unwrap();
+    assert_eq!(reopened.named_ranges, book.named_ranges);
     assert_eq!(
         reopened.sheet(0).unwrap().tables(),
-        std::slice::from_ref(table)
+        book.sheet(0).unwrap().tables()
     );
 }
 
@@ -301,7 +463,11 @@ fn rewrite_table(rewrite: impl Fn(&str) -> String) -> Vec<u8> {
 }
 
 fn rewrite_fixture_part(path: &str, rewrite: impl Fn(&str) -> String) -> Vec<u8> {
-    let mut input = zip::ZipArchive::new(Cursor::new(FIXTURE)).unwrap();
+    rewrite_package_parts(FIXTURE, |name, xml| (name == path).then(|| rewrite(xml)))
+}
+
+fn rewrite_package_parts(bytes: &[u8], rewrite: impl Fn(&str, &str) -> Option<String>) -> Vec<u8> {
+    let mut input = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
     let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for index in 0..input.len() {
         let mut entry = input.by_index(index).unwrap();
@@ -313,10 +479,10 @@ fn rewrite_fixture_part(path: &str, rewrite: impl Fn(&str) -> String) -> Vec<u8>
             .unwrap();
         let mut xml = String::new();
         entry.read_to_string(&mut xml).unwrap();
-        if entry.name().unwrap() == path {
-            xml = rewrite(&xml);
-        }
-        writer.write_all(xml.as_bytes()).unwrap();
+        let replacement = rewrite(&entry.name().unwrap(), &xml);
+        writer
+            .write_all(replacement.as_deref().unwrap_or(&xml).as_bytes())
+            .unwrap();
     }
     writer.finish().unwrap().into_inner()
 }
@@ -897,7 +1063,7 @@ fn table_definitions_survive_xlsx_and_source_snapshots() {
         )
         .replace(
             r#"<tableColumn id="2" name="Twice"/>"#,
-            r#"<tableColumn id="2" name="Twice"><calculatedColumnFormula array="1">IF([@Amount]&lt;7,&quot;A&amp;B&quot;,&quot;&quot;)&#13;</calculatedColumnFormula></tableColumn>"#,
+            r#"<tableColumn id="2" name="Twice"><calculatedColumnFormula array="1">IF([@Amount]&lt;7,<![CDATA["A&B"]]><!--formula-->,&quot;&quot;)&#13;</calculatedColumnFormula></tableColumn>"#,
         )
         .replace(
             "</table>",
@@ -986,6 +1152,79 @@ fn empty_filters_are_distinct_from_missing_filters_and_unmodeled_criteria_warn()
             std::slice::from_ref(table)
         );
     }
+}
+
+#[test]
+fn literal_table_filters_preserve_values_across_xml_formatting() {
+    let input = |criteria: &str| {
+        rewrite_table(|xml| {
+            xml.replace("<tableColumns", &format!(concat!(
+                r#"<autoFilter ref="A1:B3"><filterColumn colId="0"><filters blank="1" calendarType="gregorian">"#,
+                "{}",
+                "</filters></filterColumn></autoFilter><tableColumns",
+            ), criteria))
+        })
+    };
+    let canonical =
+        read_workbook_bytes::<Workbook>(&input(r#"<filter val=" 10 &amp; 20 "/>"#)).unwrap();
+    let tables = canonical.sheet(0).unwrap().tables();
+    let values = tables[0].auto_filter.as_ref().unwrap().columns[0]
+        .filters
+        .as_ref()
+        .unwrap();
+    assert_eq!(values.blank, Some(true));
+    assert_eq!(values.values, [" 10 & 20 "]);
+    for formatting in [
+        "",
+        "\r\n   \t",
+        "<!-- producer -->",
+        "<?producer format?><![CDATA[ \t]]>&#x20;&#13;",
+    ] {
+        let explicit = format!(r#"<filter val=" 10 &amp; 20 ">{formatting}</filter>"#);
+        let book = read_workbook_bytes::<Workbook>(&input(&explicit)).unwrap();
+        assert_eq!(book.sheet(0).unwrap().tables(), tables);
+        assert_eq!(book.file_metadata, canonical.file_metadata);
+        let reopened =
+            read_workbook_bytes::<Workbook>(&write_xlsx_to_buffer(&book).unwrap()).unwrap();
+        assert_eq!(reopened.sheet(0).unwrap().tables(), tables);
+    }
+
+    for unsupported in [
+        r#"<filter val="10"><child/></filter>"#,
+        r#"<filter val="10">&amp;</filter>"#,
+        r#"<filter val="10">&#xA0;</filter>"#,
+        r#"<filter val="10"/><dateGroupItem year="2026" dateTimeGrouping="year"/>"#,
+    ] {
+        let book = read_workbook_bytes::<Workbook>(&input(unsupported)).unwrap();
+        let filter = book.sheet(0).unwrap().tables()[0]
+            .auto_filter
+            .as_ref()
+            .unwrap();
+        assert_eq!(filter.columns[0].filters, None);
+        assert!(
+            book.file_metadata
+                .unwrap()
+                .import_warnings
+                .iter()
+                .any(|warning| {
+                    warning.kind == poirot_io::ImportDiagnosticKind::RepresentationLoss
+                        && warning
+                            .detail
+                            .contains("unmodeled metadata for Excel table")
+                })
+        );
+    }
+
+    assert!(matches!(
+        read_workbook_bytes::<Workbook>(&input(r#"<filter val="10">&unknown;</filter>"#)),
+        Err(IoError::Model(
+            poirot_io::ModelError::InvalidWorksheetTable { .. }
+        ))
+    ));
+    assert!(matches!(
+        read_workbook_bytes::<Workbook>(&input(r#"<filter val="10"></wrong>"#)),
+        Err(IoError::Xml(poirot_io::XmlCodecError::Parse(_)))
+    ));
 }
 
 #[test]
@@ -1135,6 +1374,44 @@ fn table_calculated_columns_follow_sheet_rename_and_fill_new_rows() {
 }
 
 #[test]
+fn lexical_calculated_column_storage_can_fill_new_rows_after_reopening() {
+    use poirot::model::CellValue;
+
+    // Adapted from Poirot's XLSX tests at https://github.com/yiblet/poirot/commit/121f398.
+    let book = growable_table("LET(amount,[@Amount],amount*2)", "B3", false);
+    let bytes = write_xlsx_to_buffer(&book).unwrap();
+    let mut package = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
+    let mut xml = String::new();
+    package
+        .by_name("xl/tables/table1.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    let source = "_xlfn.LET(_xlpm.amount,[[#This Row],[Amount]],_xlpm.amount*2)";
+    assert!(xml.contains(&format!(
+        r#"<calculatedColumnFormula array="0">{source}</calculatedColumnFormula>"#
+    )));
+
+    let mut reopened = read_workbook_bytes::<Workbook>(&bytes).unwrap();
+    let sheet = reopened.sheet_mut(0).unwrap();
+    assert_eq!(
+        sheet.tables()[0].columns[1]
+            .calculated_formula
+            .as_ref()
+            .unwrap()
+            .text,
+        source
+    );
+    sheet.grow_table_rows("Sales", 1).unwrap();
+    sheet.set_value("A4", 5.).unwrap();
+    reopened.recalculate().unwrap();
+    assert_eq!(
+        reopened.stored_cell("Data", "B4").unwrap().unwrap().value,
+        CellValue::Number(10.)
+    );
+}
+
+#[test]
 fn translating_a_calculated_column_changes_its_definition() {
     use poirot::editing::{FormulaLocation, FormulaSource, TranslationRequest};
 
@@ -1280,9 +1557,44 @@ fn explicit_table_growth_fills_calculated_columns_and_updates_spills() {
 }
 
 #[test]
+fn table_growth_rejects_intersecting_merges_and_retains_adjacent_merges() {
+    use poirot::model::{MergedRange, TableGrowthError, WorksheetLayout};
+
+    let mut book = growable_table("A2*2", "B3", false);
+    let blocking = MergedRange::new("A4".parse().unwrap(), "A5".parse().unwrap()).unwrap();
+    let adjacent = MergedRange::new("C4".parse().unwrap(), "D4".parse().unwrap()).unwrap();
+    book.sheet_mut(0)
+        .unwrap()
+        .set_layout(WorksheetLayout {
+            merged_ranges: vec![blocking, adjacent],
+            ..Default::default()
+        })
+        .unwrap();
+    let mut book = read_workbook_bytes::<Workbook>(&write_xlsx_to_buffer(&book).unwrap()).unwrap();
+    let sheet = book.sheet_mut(0).unwrap();
+    let before = sheet.clone();
+    assert!(matches!(
+        sheet.grow_table_rows("Sales", 1),
+        Err(TableGrowthError::MergedRange { first, last })
+            if first == blocking.first() && last == blocking.last()
+    ));
+    assert_eq!(*sheet, before);
+
+    sheet
+        .set_layout(WorksheetLayout {
+            merged_ranges: vec![adjacent],
+            ..Default::default()
+        })
+        .unwrap();
+    sheet.grow_table_rows("Sales", 1).unwrap();
+    assert_eq!(sheet.tables()[0].last, "B4".parse().unwrap());
+    assert_eq!(sheet.layout().unwrap().merged_ranges, [adjacent]);
+}
+
+#[test]
 fn table_growth_refuses_partial_and_conflicting_edits_atomically() {
     use poirot::model::TableGrowthError as Error;
-    use poirot_io::data::SheetSink;
+    use poirot_io::data::{WorkbookRecord, WorkbookSink};
 
     let mut book = growable_table("A1048574", "B3", false);
     let before = book.clone();
@@ -1331,7 +1643,8 @@ fn table_growth_refuses_partial_and_conflicting_edits_atomically() {
     peer.first = "A5".parse().unwrap();
     peer.last = "B6".parse().unwrap();
     peer.auto_filter = None;
-    SheetSink::import_table(sheet, peer).unwrap();
+    book.record(WorkbookRecord::Table(peer)).unwrap();
+    let sheet = book.sheet_mut(0).unwrap();
     let before = sheet.clone();
     assert!(matches!(
         sheet.grow_table_rows("Sales", 2),
@@ -1459,6 +1772,91 @@ fn table_totals_choices_and_custom_formulas_survive_round_trips() {
             restored.stored_cell("Data", "A4").unwrap().unwrap().value,
             CellValue::Number(8.)
         );
+    }
+}
+
+#[test]
+fn table_formulas_use_excel_function_spellings_and_preserve_other_sources() {
+    use poirot::model::CellValue;
+
+    let opaque = "Sales[[#Headers],[#Totals],[Amount]]";
+    let opaque_with_equals = "=Sales[[#Headers],[#Totals],[Amount]]";
+    for (calculated, total, stored_calculated, stored_total) in [
+        (
+            "BASE(15,16)",
+            "BASE(8,2)",
+            "_xlfn.BASE(15,16)",
+            "_xlfn.BASE(8,2)",
+        ),
+        (
+            "_xlfn.BASE(15,16)",
+            "_xlfn.BASE(8,2)",
+            "_xlfn.BASE(15,16)",
+            "_xlfn.BASE(8,2)",
+        ),
+        ("SUM(1, 2)", "SUM(3, 4)", "SUM(1, 2)", "SUM(3, 4)"),
+        (opaque, opaque, opaque, opaque),
+        ("=SUM(1, 2)", "=", "=SUM(1, 2)", "="),
+        (opaque_with_equals, "==", opaque_with_equals, "=="),
+        (
+            "=BASE(15,16)",
+            "=BASE(8,2)",
+            "_xlfn.BASE(15,16)",
+            "_xlfn.BASE(8,2)",
+        ),
+    ] {
+        let input = rewrite_table(|xml| {
+            xml.replace(
+                r#"<tableColumn id="2" name="Twice"/>"#,
+                &format!(
+                    concat!(
+                        r#"<tableColumn id="2" name="Twice" totalsRowFunction="custom">"#,
+                        "<calculatedColumnFormula>{}</calculatedColumnFormula>",
+                        "<totalsRowFormula>{}</totalsRowFormula></tableColumn>",
+                    ),
+                    calculated, total
+                ),
+            )
+        });
+        let book = read_workbook_bytes::<Workbook>(&input).unwrap();
+        let bytes = write_xlsx_to_buffer(&book).unwrap();
+        let mut package = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
+        let mut xml = String::new();
+        package
+            .by_name("xl/tables/table1.xml")
+            .unwrap()
+            .read_to_string(&mut xml)
+            .unwrap();
+        assert!(xml.contains(&format!(
+            "<calculatedColumnFormula>{stored_calculated}</calculatedColumnFormula>"
+        )));
+        assert!(xml.contains(&format!(
+            "<totalsRowFormula>{stored_total}</totalsRowFormula>"
+        )));
+
+        let mut reopened = read_workbook_bytes::<Workbook>(&bytes).unwrap();
+        let sheet = reopened.sheet_mut(0).unwrap();
+        let column = &sheet.tables()[0].columns[1];
+        let calculated = &column.calculated_formula.as_ref().unwrap().text;
+        let total = &column.totals_formula.as_ref().unwrap().text;
+        assert_eq!(calculated, stored_calculated);
+        assert_eq!(total, stored_total);
+        if stored_calculated == "_xlfn.BASE(15,16)" {
+            let calculated = calculated.clone();
+            let total = total.clone();
+            sheet.set_formula("B2", calculated).unwrap();
+            sheet.set_formula("B4", total).unwrap();
+            reopened.recalculate().unwrap();
+            let sheet = reopened.sheet(0).unwrap();
+            assert_eq!(
+                sheet.get("B2").unwrap().unwrap().value,
+                CellValue::Text("F".into())
+            );
+            assert_eq!(
+                sheet.get("B4").unwrap().unwrap().value,
+                CellValue::Text("1000".into())
+            );
+        }
     }
 }
 

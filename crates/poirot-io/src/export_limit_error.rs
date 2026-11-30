@@ -61,17 +61,14 @@ pub enum ExportLimitError {
         /// Configured total ceiling.
         total_limit: u64,
     },
-    /// Compressed output exceeds configured byte ceiling.
-    #[error("export ZIP bytes {requested} exceeds limit {limit}")]
+    /// Output exceeds the configured byte ceiling.
+    #[error("export output bytes {requested} exceeds limit {limit}")]
     OutputBytes {
-        /// Actual package bytes.
+        /// Requested output bytes.
         requested: u64,
         /// Configured ceiling.
         limit: u64,
     },
-    /// Generated package exceeds import admission ceilings.
-    #[error("generated package exceeds quota")]
-    GeneratedQuota(#[source] crate::IoQuotaError),
     /// Export package entry count exceeds the configured ceiling.
     #[error("export package entries {requested} exceeds limit {limit}")]
     EntryCount {

@@ -109,6 +109,7 @@ impl Workbook {
             name,
             presentation: SheetPresentation::default(),
             tables: Vec::new(),
+            layout: None,
             cells: cell_pages::CellStore::default(),
             rows: std::collections::BTreeSet::new(),
             visibility: BTreeMap::new(),
@@ -425,7 +426,8 @@ impl Workbook {
     ///
     /// If calculation fails, none of the calculated values are written. Edits made
     /// before this call remain. Spreadsheet errors such as `#DIV/0!` are stored as
-    /// cell values and do not make this method return an error.
+    /// cell values and do not make this method return an error. Fixed legacy arrays
+    /// retain their saved values and prevent recalculation of the workbook.
     pub fn recalculate(&mut self) -> Result<(), CalculationError> {
         self.recalculate_with_context(crate::calculation::EvaluationContext::default())
     }
@@ -529,7 +531,7 @@ impl Workbook {
                 .map(|(_, spill)| spill.owner)
                 .collect::<Vec<_>>();
             for anchor in invalidated {
-                sheet.spill_extents.remove(&anchor);
+                sheet.remove_dynamic_array_extent(anchor);
             }
             let children = sheet
                 .spill_cache

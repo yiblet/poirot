@@ -33,6 +33,14 @@ pub enum TableGrowthError {
         /// Anchor of the blocking spill.
         anchor: CellAddress,
     },
+    /// A merged range would intersect the appended extent.
+    #[error("table growth would intersect the merged range {first}:{last}")]
+    MergedRange {
+        /// Top-left cell of the blocking merge.
+        first: CellAddress,
+        /// Bottom-right cell of the blocking merge.
+        last: CellAddress,
+    },
     /// The stored filter selects a partial row range without the current table bottom.
     #[error("the table filter does not end at the bottom of the table")]
     FilterRange,

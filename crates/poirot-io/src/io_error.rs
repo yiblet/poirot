@@ -21,12 +21,6 @@ pub enum IoError {
     /// Checked source structure cannot be decoded.
     #[error("workbook import failed")]
     Read(#[source] WorkbookReadError),
-    /// Dependency failed to decode an XLSX workbook.
-    #[error("XLSX backend import failed")]
-    Xlsx(#[source] calamine::XlsxError),
-    /// Backend failed to encode XLSX.
-    #[error("XLSX export failed")]
-    Write(#[from] rust_xlsxwriter::XlsxError),
     /// Source values cannot be represented in the model.
     #[error("workbook model rejected input")]
     Model(#[from] ModelError),
@@ -36,6 +30,9 @@ pub enum IoError {
     /// Package topology violates its contract.
     #[error("OPC validation failed")]
     Opc(#[source] crate::opc::OpcError),
+    /// Delimited input or output violates its representation contract.
+    #[error("delimited workbook codec failed")]
+    Delimited(#[from] crate::delimited::DelimitedError),
     /// Compound file admission failed.
     #[error("workbook preflight failed")]
     BiffPreflight(#[from] PreflightError),

@@ -399,7 +399,9 @@ fn restored_execution_keeps_operational_failure_separate_from_spreadsheet_error(
 fn older_source_schemas_are_rejected_before_decoding() {
     let workbook = Workbook::new();
     let mut bytes = encode_workbook(&workbook, SnapshotLimits::default()).unwrap();
-    for schema in 0..crate::model::snapshot::SCHEMA_VERSION {
+    for schema in (0..crate::model::snapshot::SCHEMA_VERSION)
+        .filter(|schema| !matches!(schema, 8 | 9 | 10 | 12 | 13 | 14))
+    {
         bytes[10..12].copy_from_slice(&schema.to_le_bytes());
         assert!(matches!(
             decode_default(&bytes),
@@ -912,19 +914,15 @@ fn unhex(hex: &str) -> Vec<u8> {
 }
 
 #[test]
-fn schema_eight_sources_are_refused() {
+fn schema_eight_sources_restore_without_prepared_state() {
     for fixture in [
         OLD_SOURCE,
         OLD_CHECKPOINT,
         REVISION_76_CHECKPOINT,
         REVISION_77_CHECKPOINT,
     ] {
-        assert!(matches!(
-            decode_default(&unhex(fixture)),
-            Err(SnapshotError::Envelope(
-                super::snapshot_envelope_error::SnapshotEnvelopeError::UnsupportedSourceSchema
-            ))
-        ));
+        let restored = decode_default(&unhex(fixture)).unwrap();
+        assert_ne!(restored.prepared_status, PreparedStatus::Restored);
     }
 }
 

@@ -64,6 +64,17 @@ impl Worksheet {
     pub fn remove_row(&mut self, index: u32) -> Result<bool, ModelError> {
         validate(index)?;
         self.visibility.remove(&index);
+        if let Some(layout) = self
+            .layout
+            .as_mut()
+            .filter(|layout| layout.row_heights.contains_key(&index))
+        {
+            let layout = std::sync::Arc::make_mut(layout);
+            layout.row_heights.remove(&index);
+            if layout.is_empty() {
+                self.layout = None;
+            }
+        }
         if !self.rows.remove(&index) {
             return Ok(false);
         }

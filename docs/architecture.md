@@ -27,11 +27,13 @@ Evaluator adapters resolve references and collect dependencies before calling pu
 function modules. `tools/test_function_architecture.py` checks package dependencies
 and keeps algorithm and codec modules independent of workbook implementations.
 
-File codecs import directly into a `WorkbookSink` and export through borrowed
-`WorkbookSource` views. `src/file_adapter.rs` implements these contracts over the
-sparse model; crossing the boundary does not clone the workbook. IO owns file
-records such as cell contents, styles and diagnostics. Functions own canonical
-scalar values and calendar semantics, reused where they have identical meaning.
+File codecs deliver owned records to a caller-supplied `WorkbookSink`. XLSX
+decoding uses worksheet-local storage to reconstruct saved arrays and shared
+formulas before delivery. Encoders iterate borrowed `WorkbookSource` records.
+`src/file_adapter.rs` implements these contracts for the sparse model. IO owns
+file records such as cell contents, styles and diagnostics. Functions own
+canonical scalar values and calendar semantics, reused where they have identical
+meaning.
 
 ## From stored cells to calculated outputs
 
