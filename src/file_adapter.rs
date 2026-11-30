@@ -61,6 +61,7 @@ impl SheetSink for Worksheet {
         &mut self,
         ranges: Vec<poirot_io::MergedRange>,
     ) -> Result<(), ModelError> {
+        poirot_io::MergedRange::validate_all(&ranges)?;
         self.merged_ranges = ranges;
         Ok(())
     }

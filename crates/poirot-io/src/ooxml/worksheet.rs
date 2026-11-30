@@ -210,7 +210,6 @@ impl<S: SheetSource> SheetPatch<'_, S> {
             stored_formulas,
         } = *self;
         let merges = sheet.merged_ranges();
-        MergedRange::validate_all(merges)?;
         let filter = sheet.auto_filter();
         if let Some(filter) = filter {
             filter.validate()?;

@@ -380,10 +380,11 @@ fn with_merge_records(bytes: &[u8], records: &str) -> Vec<u8> {
     for index in 0..source.len() {
         let mut entry = source.by_index(index).unwrap();
         let name = entry.name().unwrap();
+        let is_worksheet = name == "xl/worksheets/sheet1.xml";
         output
             .start_file(name, zip::write::SimpleFileOptions::default())
             .unwrap();
-        if name == "xl/worksheets/sheet1.xml" {
+        if is_worksheet {
             let mut worksheet = String::new();
             entry.read_to_string(&mut worksheet).unwrap();
             let end = format!("</sheetData>{records}");

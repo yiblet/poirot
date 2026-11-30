@@ -142,6 +142,9 @@ pub fn plan_xlsx_export<W: WorkbookSource>(
     )?;
     let mut previous_tables = Vec::new();
     for sheet in workbook.sheets() {
+        let merges = sheet.merged_ranges();
+        charge(std::mem::size_of_val(merges))?;
+        crate::MergedRange::validate_all(merges)?;
         let mut previous_in_sheet = Vec::new();
         for table in sheet.tables() {
             table.validate(
@@ -250,7 +253,7 @@ pub fn plan_xlsx_export<W: WorkbookSource>(
 }
 
 #[cfg(test)]
-mod custom_row_tests {
+mod custom_source_tests {
     use super::*;
     use crate::data::WorkbookSink;
     use crate::test_support::Workbook;
@@ -273,6 +276,35 @@ mod custom_row_tests {
                 "row={row}"
             );
         }
+    }
+
+    #[test]
+    fn custom_source_merge_geometry_obeys_plan_validation_and_source_limits() {
+        let mut source = Workbook::new();
+        let sheet = source.add_sheet("Data").unwrap();
+        sheet.merged_ranges.push(crate::MergedRange {
+            first: "B2".parse().unwrap(),
+            last: "C2".parse().unwrap(),
+        });
+        let baseline = plan_xlsx_export(&source, WriteOptions::default()).unwrap();
+        let options = WriteOptions {
+            max_source_bytes: baseline.source_bytes() - 1,
+            ..Default::default()
+        };
+        assert!(matches!(
+            plan_xlsx_export(&source, options),
+            Err(IoError::Limit(crate::ExportLimitError::SourceBytes { .. }))
+        ));
+
+        let sheet = source.sheet_mut(0).unwrap();
+        sheet.merged_ranges.push(crate::MergedRange {
+            first: "C2".parse().unwrap(),
+            last: "D2".parse().unwrap(),
+        });
+        assert!(matches!(
+            plan_xlsx_export(&source, WriteOptions::default()),
+            Err(IoError::Model(crate::ModelError::InvalidMergedRanges))
+        ));
     }
 
     #[test]
