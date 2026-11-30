@@ -47,6 +47,7 @@ pub(super) fn validate_sheet_name(name: &str) -> Result<(), ModelError> {
 pub struct Worksheet {
     pub(super) name: String,
     pub(super) presentation: SheetPresentation,
+    pub(crate) merged_ranges: Vec<super::MergedRange>,
     pub(super) auto_filter: Option<WorksheetAutoFilter>,
     pub(crate) tables: Vec<super::WorksheetTable>,
     pub(super) cells: cell_pages::CellStore,
@@ -63,6 +64,7 @@ impl Worksheet {
         Ok(Self {
             name,
             presentation: SheetPresentation::default(),
+            merged_ranges: Vec::new(),
             auto_filter: None,
             tables: Vec::new(),
             cells: cell_pages::CellStore::default(),
@@ -76,6 +78,11 @@ impl Worksheet {
     pub fn name(&self) -> &str {
         &self.name
     }
+    /// Borrow the merged rectangles stored in the worksheet.
+    pub fn merged_ranges(&self) -> &[super::MergedRange] {
+        &self.merged_ranges
+    }
+
     /// Borrow the worksheet-level AutoFilter and its saved selections.
     pub fn auto_filter(&self) -> Option<&WorksheetAutoFilter> {
         self.auto_filter.as_ref()

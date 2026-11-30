@@ -108,6 +108,7 @@ impl Workbook {
         self.sheets.push(Worksheet {
             name,
             presentation: SheetPresentation::default(),
+            merged_ranges: Vec::new(),
             auto_filter: None,
             tables: Vec::new(),
             cells: cell_pages::CellStore::default(),

@@ -10,6 +10,9 @@ pub enum ModelError {
     /// Worksheet filter rectangle or column offsets are invalid.
     #[error("invalid worksheet AutoFilter")]
     InvalidWorksheetAutoFilter,
+    /// At least one merged range is inverted, degenerate or overlapping.
+    #[error("invalid or overlapping merged ranges")]
+    InvalidMergedRanges,
     /// Invalid scalar input.
     #[error("invalid scalar value")]
     Value(#[from] poirot_functions::scalar::ValueError),

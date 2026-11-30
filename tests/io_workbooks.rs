@@ -446,3 +446,132 @@ fn worksheet_filter_database_is_reserved_for_generated_names() {
         ))
     ));
 }
+
+fn with_merge_records(bytes: &[u8], records: &str) -> Vec<u8> {
+    use std::io::Write;
+
+    let mut source = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..source.len() {
+        let mut entry = source.by_index(index).unwrap();
+        let name = entry.name().unwrap();
+        let is_worksheet = name == "xl/worksheets/sheet1.xml";
+        output
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        if is_worksheet {
+            let mut worksheet = String::new();
+            entry.read_to_string(&mut worksheet).unwrap();
+            let end = format!("</sheetData>{records}");
+            output
+                .write_all(worksheet.replacen("</sheetData>", &end, 1).as_bytes())
+                .unwrap();
+        } else {
+            std::io::copy(&mut entry, &mut output).unwrap();
+        }
+    }
+    output.finish().unwrap().into_inner()
+}
+
+#[test]
+fn blank_merged_ranges_block_spills_after_xlsx_and_snapshot_round_trips() {
+    // Microsoft documents a #SPILL! error when the range intersects merged cells.
+    // https://support.microsoft.com/en-gb/excel/how-to-correct-a-spill-error
+    let mut plain = Workbook::new();
+    plain
+        .add_sheet("Data")
+        .unwrap()
+        .set_formula("A2", "SEQUENCE(1,3)")
+        .unwrap();
+    let input = write_xlsx_to_buffer(&plain).unwrap();
+    let xlsx = with_merge_records(
+        &input,
+        r#"<mergeCells count="1"><mergeCell ref="B2:C2"/></mergeCells>"#,
+    );
+    let mut merged = read_workbook_bytes::<Workbook>(&xlsx).unwrap();
+    assert_eq!(
+        merged.sheet(0).unwrap().merged_ranges(),
+        &[poirot::model::MergedRange {
+            first: address("B2"),
+            last: address("C2"),
+        }]
+    );
+    merged.recalculate().unwrap();
+    assert_eq!(
+        cell(&merged, "A2").value,
+        CellValue::Error(CellError::Spill)
+    );
+    let exported = write_xlsx_to_buffer(&merged).unwrap();
+    let worksheet = xml(&exported, "xl/worksheets/sheet1.xml");
+    assert!(worksheet.contains(r#"<mergeCells count="1"><mergeCell ref="B2:C2"/></mergeCells>"#));
+    assert!(worksheet.contains("<v>#SPILL!</v>"));
+    let snapshot = merged.save_snapshot().to_buffer().unwrap();
+
+    for mut restored in [
+        merged,
+        read_workbook_bytes::<Workbook>(&exported).unwrap(),
+        Workbook::restore_snapshot()
+            .from_bytes(&snapshot)
+            .unwrap()
+            .into_evaluation(Default::default())
+            .unwrap()
+            .evaluation
+            .into_workbook(),
+    ] {
+        restored.recalculate().unwrap();
+        assert_eq!(
+            cell(&restored, "A2").value,
+            CellValue::Error(CellError::Spill)
+        );
+        for at in ["B2", "C2"] {
+            let sheet = restored.sheet(0).unwrap();
+            assert!(sheet.get(at).unwrap().is_none());
+            assert!(sheet.spill_owner(address(at)).is_none());
+        }
+    }
+
+    let mut control = read_workbook_bytes::<Workbook>(&input).unwrap();
+    control.recalculate().unwrap();
+    for (at, expected) in [("A2", 1.), ("B2", 2.), ("C2", 3.)] {
+        assert_eq!(cell(&control, at).value, CellValue::Number(expected));
+    }
+}
+
+#[test]
+fn neighboring_xlsx_merges_survive_and_overlapping_ranges_are_rejected() {
+    // Fixture provenance and redistribution license are in assets/XlsxWriter.
+    let input = include_bytes!("assets/XlsxWriter/merge_range03.xlsx");
+    let imported = read_workbook_bytes::<Workbook>(input).unwrap();
+    let output = write_xlsx_to_buffer(&imported).unwrap();
+    let reopened = read_workbook_bytes::<Workbook>(&output).unwrap();
+    assert_eq!(
+        reopened
+            .sheet(0)
+            .unwrap()
+            .merged_ranges()
+            .iter()
+            .map(|range| (range.first.to_string(), range.last.to_string()))
+            .collect::<Vec<_>>(),
+        [
+            ("B2".into(), "C2".into()),
+            ("D2".into(), "E2".into()),
+            ("F2".into(), "G2".into()),
+        ]
+    );
+    for at in ["B2", "D2", "F2"] {
+        assert_eq!(cell(&imported, at), cell(&reopened, at));
+    }
+
+    let mut plain = Workbook::new();
+    plain.add_sheet("Data").unwrap().set_value("A1", 1).unwrap();
+    let input = write_xlsx_to_buffer(&plain).unwrap();
+    for records in [
+        r#"<mergeCells><mergeCell ref="B2:D3"/><mergeCell ref="D3:E4"/></mergeCells>"#,
+        r#"<mergeCells><mergeCell ref="B3:B2"/></mergeCells>"#,
+    ] {
+        assert!(matches!(
+            read_workbook_bytes::<Workbook>(&with_merge_records(&input, records)),
+            Err(IoError::Model(poirot_io::ModelError::InvalidMergedRanges))
+        ));
+    }
+}
