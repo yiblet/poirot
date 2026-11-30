@@ -1482,3 +1482,34 @@ fn invalid_totals_modes_and_duplicate_formulas_are_rejected() {
         ));
     }
 }
+
+#[test]
+fn totals_definition_text_counts_toward_the_export_source_limit() {
+    use poirot_io::{ExportLimitError, WriteOptions, plan_xlsx_export};
+
+    let baseline = read_workbook_bytes::<Workbook>(FIXTURE).unwrap();
+    let max_source_bytes = plan_xlsx_export(&baseline, WriteOptions::default())
+        .unwrap()
+        .source_bytes();
+    let payload = "x".repeat(512);
+    for column in [
+        format!(r#"<tableColumn id="1" name="Amount" totalsRowLabel="{payload}"/>"#),
+        format!(
+            r#"<tableColumn id="1" name="Amount" totalsRowFunction="custom"><totalsRowFormula>"{payload}"</totalsRowFormula></tableColumn>"#
+        ),
+    ] {
+        let input =
+            rewrite_table(|xml| xml.replace(r#"<tableColumn id="1" name="Amount"/>"#, &column));
+        let book = read_workbook_bytes::<Workbook>(&input).unwrap();
+        assert!(matches!(
+            plan_xlsx_export(
+                &book,
+                WriteOptions {
+                    max_source_bytes,
+                    ..Default::default()
+                }
+            ),
+            Err(IoError::Limit(ExportLimitError::SourceBytes { .. }))
+        ));
+    }
+}
