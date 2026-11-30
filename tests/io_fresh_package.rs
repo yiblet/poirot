@@ -323,6 +323,10 @@ fn authored_fixed_range_blocks_a_crossing_dynamic_spill_before_child_caches_exis
         ("C2", 13.0.into()),
         ("B1", spill_error),
     ] {
-        assert_eq!(book.stored_cell("Data", address).unwrap().unwrap().value, expected, "{address}");
+        assert_eq!(
+            book.stored_cell("Data", address).unwrap().unwrap().value,
+            expected,
+            "{address}"
+        );
     }
 }

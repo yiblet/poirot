@@ -200,7 +200,11 @@ impl<'s, 'a> SpillPublisher<'s, 'a> {
                 && anchor.col <= last.col
                 && at.row <= end.row
                 && at.col <= end.col
-                && self.session.sources.fixed_array_extent(sheet, anchor).is_some()
+                && self
+                    .session
+                    .sources
+                    .fixed_array_extent(sheet, anchor)
+                    .is_some()
             {
                 return Ok(true);
             }
