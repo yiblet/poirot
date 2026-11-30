@@ -3,7 +3,7 @@ use super::budget::next_total;
 use crate::{ExportLimitError, IoError, WriteOptions};
 use std::io::{self, Write};
 
-/// Guard actual entry bytes when XML is serialized after its sizing pass.
+/// Guard expanded entry bytes as XML is serialized into the ZIP.
 pub(super) struct EntryWriter<W> {
     writer: W,
     options: WriteOptions,

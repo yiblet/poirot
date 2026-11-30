@@ -1,4 +1,4 @@
-use super::xml::{attr, children, empty, write_event, xml};
+use crate::ooxml::xml::{attr, children, empty, write_event, xml};
 use crate::{
     CellAddress, ColumnWidth, FrozenPaneState, FrozenPanes, IoError, MergedRange, ModelError,
 };

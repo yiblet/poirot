@@ -1,19 +1,18 @@
 //! Sparse decoding of SpreadsheetML worksheet records into caller-owned storage.
+use super::cell_decoding::read_cell;
 use super::shared_import::SharedImport;
-use super::text::{decode, rich};
 use super::worksheet_layout::{read_column, read_merge, read_views};
-use super::xml::{attr, children, ns_text, spreadsheet_reader, xml};
 use crate::cell::normalize_formula;
 use crate::decoded_sheet::DecodedSheet;
+use crate::ooxml::xml::{attr, children, spreadsheet_reader, xml};
 use crate::{
-    Cell, CellAddress, CellError, CellStyle, CellValue, ExcelText, ImportDiagnostic,
-    ImportDiagnosticKind, IoError, ModelError, RowHeight, WorkbookFeatureError, WorkbookReadError,
-    XmlCodecError,
+    CellAddress, CellStyle, ExcelText, ImportDiagnostic, ImportDiagnosticKind, IoError, ModelError,
+    RowHeight, WorkbookReadError, XmlCodecError,
 };
 use quick_xml::{NsReader, events::BytesStart};
 
 /// Decode worksheet-local records and resolve shared formulas before delivery.
-pub(crate) fn decode_worksheet(
+pub(in crate::ooxml) fn decode_worksheet(
     bytes: &[u8],
     shared: &[ExcelText],
     mut presentation: crate::SheetPresentation,
@@ -66,7 +65,7 @@ pub(crate) fn decode_worksheet(
                     }
                     .into());
                 }
-                sheet.table_ids = Some(super::table_import::read_table_ids(reader, &e)?);
+                sheet.table_ids = Some(crate::ooxml::table_import::read_table_ids(reader, &e)?);
             }
             "sheetData" => children(reader, |reader, entry| {
                 if entry.local_name().as_ref() != "row" {
@@ -103,7 +102,7 @@ pub(crate) fn decode_worksheet(
                             Some("array") => {
                                 if let Some(range) = attr(formula, "ref")? {
                                     let last = array_end(address, &range)?;
-                                    let kind = super::dynamic::kind(&entry, array_metadata)?;
+                                    let kind = crate::ooxml::dynamic::kind(&entry, array_metadata)?;
                                     sheet.arrays.push((address, last, kind));
                                 }
                             }
@@ -127,7 +126,7 @@ pub(crate) fn decode_worksheet(
         .iter()
         .map(|&(anchor, last, _)| (anchor, last))
         .collect();
-    super::spill::validate_disjoint_ranges(&mut ranges)?;
+    crate::ooxml::spill::validate_disjoint_ranges(&mut ranges)?;
     sheet.layout.validate()?;
     sheet.presentation = presentation;
     if omitted_panes {
@@ -191,84 +190,4 @@ fn array_end(anchor: CellAddress, range: &str) -> Result<CellAddress, IoError> {
         ));
     }
     Ok(last)
-}
-
-/// Read the typed payload described by CT_Cell and ST_CellType.
-/// <https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.spreadsheet.cell>
-/// <https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.spreadsheet.cellvalues>
-fn read_cell(
-    reader: &mut NsReader<&[u8]>,
-    entry: &BytesStart<'_>,
-    shared: &[ExcelText],
-    styles: &[CellStyle],
-    mut read_formula: impl FnMut(&BytesStart<'_>, String) -> Result<Option<String>, IoError>,
-) -> Result<Cell, IoError> {
-    let style = attr(entry, "s")?
-        .map(|index| index.parse::<usize>().map_err(xml))
-        .transpose()?
-        .unwrap_or(0);
-    let kind = attr(entry, "t")?;
-    if kind.as_deref() == Some("d") {
-        return Err(IoError::Unsupported(WorkbookFeatureError::IsoDate));
-    }
-    let mut cell = Cell {
-        style: if styles.is_empty() && style == 0 {
-            CellStyle::default()
-        } else {
-            styles
-                .get(style)
-                .cloned()
-                .ok_or(IoError::Read(WorkbookReadError::CellStyleIndexOutOfRange))?
-        },
-        ..Cell::default()
-    };
-    children(reader, |reader, entry| {
-        match entry.local_name().as_ref() {
-            "f" => cell.formula = read_formula(&entry, ns_text(reader, entry.name())?)?,
-            "is" => cell.value = CellValue::TextUtf16(rich(reader)?),
-            "v" => {
-                cell.value = cell_value(kind.as_deref(), ns_text(reader, entry.name())?, shared)?
-            }
-            _ => {
-                reader.read_to_end(entry.name()).map_err(xml)?;
-            }
-        }
-        Ok(())
-    })?;
-    Ok(cell)
-}
-
-fn cell_value(kind: Option<&str>, raw: String, shared: &[ExcelText]) -> Result<CellValue, IoError> {
-    Ok(match kind {
-        None | Some("n") if raw.trim().is_empty() => CellValue::Blank,
-        None | Some("n") => CellValue::Number(
-            raw.trim()
-                .parse()
-                .map_err(XmlCodecError::Number)
-                .map_err(xml)?,
-        ),
-        Some("s") => {
-            let index = raw.trim().parse::<usize>().map_err(xml)?;
-            let value = shared.get(index).ok_or(IoError::Read(
-                WorkbookReadError::SharedStringIndexOutOfRange,
-            ))?;
-            CellValue::TextUtf16(value.clone())
-        }
-        Some("str" | "inlineStr") => CellValue::TextUtf16(decode(&raw)),
-        Some("e") => CellValue::Error(raw.trim().parse::<CellError>().map_err(ModelError::from)?),
-        Some("b") => match raw.trim() {
-            "0" | "false" => CellValue::Boolean(false),
-            "1" | "true" => CellValue::Boolean(true),
-            _ => {
-                return Err(IoError::Read(WorkbookReadError::InvalidCellBoolean {
-                    input: raw,
-                }));
-            }
-        },
-        Some(kind) => {
-            return Err(IoError::Read(WorkbookReadError::UnknownCellType {
-                kind: kind.into(),
-            }));
-        }
-    })
 }

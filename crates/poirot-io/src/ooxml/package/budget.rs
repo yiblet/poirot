@@ -1,21 +1,5 @@
-//! Check generated XML byte sizes before allocating package entries.
+//! Track the expanded size of generated ZIP entries.
 use crate::ExportLimitError;
-use std::io::Write;
-
-/// A writer that counts generated XML bytes without storing them.
-#[derive(Default)]
-pub(super) struct SizeCounter(#[doc = "Current admitted cumulative byte count."] pub(super) u64);
-impl Write for SizeCounter {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0 = self.0.checked_add(bytes.len() as u64).ok_or_else(|| {
-            std::io::Error::other(crate::ExportLimitError::ExportPackageSizeOverflow)
-        })?;
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
 /// Add a part to the package total, checking both size limits.
 pub(super) fn next_total(
     size: u64,

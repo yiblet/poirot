@@ -1,5 +1,5 @@
 //! Bounded ZIP entry expansion.
-use super::xml::xml;
+use crate::ooxml::xml::xml;
 use crate::{IoError, ReadOptions};
 use std::{
     collections::BTreeMap,
@@ -8,7 +8,7 @@ use std::{
 use zip::ZipArchive;
 
 /// Import ZIP catalog with bounded, on-demand expansion of input parts.
-pub(crate) struct ImportPackage<'a> {
+pub(in crate::ooxml) struct ImportPackage<'a> {
     zip: ZipArchive<Cursor<&'a [u8]>>,
     entries: BTreeMap<String, usize>,
     max_entry_bytes: u64,
@@ -16,7 +16,7 @@ pub(crate) struct ImportPackage<'a> {
 
 impl<'a> ImportPackage<'a> {
     /// Admit all entry claims and identities without allocating expanded parts.
-    pub(crate) fn new(bytes: &'a [u8], options: ReadOptions) -> Result<Self, IoError> {
+    pub(in crate::ooxml) fn new(bytes: &'a [u8], options: ReadOptions) -> Result<Self, IoError> {
         if bytes.len() as u64 > options.max_input_bytes {
             return Err(IoError::quota(
                 crate::IoResource::InputBytes,
@@ -81,7 +81,7 @@ impl<'a> ImportPackage<'a> {
     }
 
     /// Expand one admitted original part under the configured per-entry limit.
-    pub(crate) fn read(&mut self, name: &str) -> Result<Vec<u8>, IoError> {
+    pub(in crate::ooxml) fn read(&mut self, name: &str) -> Result<Vec<u8>, IoError> {
         let index =
             self.entries.get(name).copied().ok_or_else(|| {
                 IoError::Opc(crate::opc::OpcError::MissingPart { path: name.into() })
@@ -104,7 +104,7 @@ impl<'a> ImportPackage<'a> {
     }
 
     /// Resolve relationships from one original part using the package catalog.
-    pub(crate) fn relationships(
+    pub(in crate::ooxml) fn relationships(
         &mut self,
         owner: &str,
         warnings: &mut Vec<crate::ImportDiagnostic>,
@@ -124,11 +124,11 @@ impl<'a> ImportPackage<'a> {
         })
     }
 
-    /// Resolve OPC identities using catalog names and only relationship/workbook XML.
-    pub(crate) fn plan(
+    /// Resolve OPC identities and return the expanded workbook XML for metadata decoding.
+    pub(in crate::ooxml) fn plan(
         &mut self,
         policy: crate::opc::OpcImportPolicy,
-    ) -> Result<crate::opc::OpcReadPlan, IoError> {
+    ) -> Result<(crate::opc::OpcReadPlan, Vec<u8>), IoError> {
         // Empty nonmetadata entries are catalog existence markers only. The
         // planner reads XML exclusively from the three expanded metadata parts.
         let mut inventory = crate::opc::PackageInventory {
@@ -148,7 +148,11 @@ impl<'a> ImportPackage<'a> {
         inventory
             .parts
             .insert(relationships.clone(), self.read(&relationships)?);
-        inventory.plan_with_policy(policy)
+        let plan = inventory.plan_with_policy(policy)?;
+        let workbook_xml = inventory.parts.remove(&workbook).ok_or(IoError::Opc(
+            crate::opc::OpcError::MissingPart { path: workbook },
+        ))?;
+        Ok((plan, workbook_xml))
     }
 }
 
@@ -200,10 +204,11 @@ mod tests {
             .unwrap();
         bytes[offset] ^= 1;
         let mut package = ImportPackage::new(&bytes, ReadOptions::default()).unwrap();
-        let plan = package
+        let (plan, workbook_xml) = package
             .plan(crate::opc::OpcImportPolicy::default())
             .unwrap();
         assert_eq!(plan.workbook_part, "meta/book.xml");
+        assert!(!workbook_xml.is_empty());
         assert_eq!(plan.sheets[0].part, "cells/data.xml");
         assert_eq!(
             package.read(&plan.sheets[0].part).unwrap(),

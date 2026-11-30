@@ -4,20 +4,31 @@ use crate::IoError;
 use crate::ooxml::xml::write_event;
 use crate::{
     Alignment, Borders, CellStyle, ColorSource, FontStyle, PatternFill, PatternType, StyleColor,
-    StyleContext, TextRotation,
+    StyleContext, TextRotation, VisualStyle,
 };
 use quick_xml::{
     Writer,
     events::{BytesEnd, BytesStart, Event},
 };
-use std::{collections::HashMap, io::Write};
+use std::{collections::HashMap, io::Write, sync::Arc};
+
+/// Cheap lookup key for styles that share the same immutable visual payload.
+type StyleIdentity<'a> = (Option<&'a str>, Option<*const VisualStyle>);
+
+fn identity(style: &CellStyle) -> StyleIdentity<'_> {
+    (
+        style.number_format.as_deref(),
+        style.visual.as_ref().map(Arc::as_ptr),
+    )
+}
 
 /// Interned source cell styles used to assign worksheet XF IDs and emit the canonical stylesheet.
 /// Entry zero is reserved for the workbook default, and source styles remain borrowed
-/// through sizing and serialization.
+/// through serialization.
 pub(crate) struct StyleExport<'a> {
     styles: Vec<&'a CellStyle>,
     ids: HashMap<&'a CellStyle, usize>,
+    identities: HashMap<StyleIdentity<'a>, usize>,
 }
 impl<'a> StyleExport<'a> {
     /// Reserve cell-XF zero for the workbook default, including unstored cells.
@@ -25,13 +36,16 @@ impl<'a> StyleExport<'a> {
         let mut out = Self {
             styles: vec![],
             ids: HashMap::new(),
+            identities: HashMap::new(),
         };
         out.register(context.default_style())?;
         Ok(out)
     }
     /// Intern one source cell style before writing worksheets.
     pub(crate) fn register(&mut self, style: &'a CellStyle) -> Result<(), IoError> {
-        if self.ids.contains_key(style)
+        let identity = identity(style);
+        if self.identities.contains_key(&identity)
+            || self.ids.contains_key(style)
             || (style == &CellStyle::default() && !self.styles.is_empty())
         {
             return Ok(());
@@ -42,7 +56,11 @@ impl<'a> StyleExport<'a> {
         self.ids
             .try_reserve(1)
             .map_err(|source| IoError::Allocation(crate::AllocationError::ExportStyles(source)))?;
+        self.identities
+            .try_reserve(1)
+            .map_err(|source| IoError::Allocation(crate::AllocationError::ExportStyles(source)))?;
         self.ids.insert(style, self.styles.len());
+        self.identities.insert(identity, self.styles.len());
         self.styles.push(style);
         Ok(())
     }
@@ -51,11 +69,15 @@ impl<'a> StyleExport<'a> {
         if style == &CellStyle::default() {
             return Ok(0);
         }
-        self.ids.get(style).copied().ok_or(IoError::Read(
-            crate::WorkbookReadError::UnregisteredExportStyle,
-        ))
+        self.identities
+            .get(&identity(style))
+            .or_else(|| self.ids.get(style))
+            .copied()
+            .ok_or(IoError::Read(
+                crate::WorkbookReadError::UnregisteredExportStyle,
+            ))
     }
-    /// Serialize a canonical stylesheet to either the sizing or output sink.
+    /// Serialize a canonical stylesheet to the output sink.
     pub(crate) fn execute<W: Write>(
         &self,
         output: W,
@@ -399,4 +421,38 @@ fn alignment<W: Write>(w: &mut Writer<W>, a: &Alignment) -> Result<(), IoError> 
         ));
     }
     empty(w, "alignment", &attrs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Arc, CellStyle, StyleContext, StyleExport, VisualStyle};
+
+    #[test]
+    fn style_ids_preserve_number_formats_and_deduplicate_distinct_allocations() {
+        let visual = Arc::new(VisualStyle::default());
+        let integer = CellStyle {
+            number_format: Some("0".into()),
+            visual: Some(Arc::clone(&visual)),
+        };
+        let decimal = CellStyle {
+            number_format: Some("0.00".into()),
+            visual: Some(visual),
+        };
+        let equal_decimal = CellStyle {
+            visual: Some(Arc::new(VisualStyle::default())),
+            ..decimal.clone()
+        };
+        let context = StyleContext::default();
+        let mut styles = StyleExport::new(&context).unwrap();
+        for style in [&integer, &decimal, &equal_decimal] {
+            styles.register(style).unwrap();
+        }
+        assert_ne!(styles.id(&integer).unwrap(), styles.id(&decimal).unwrap());
+        assert_eq!(
+            styles.id(&equal_decimal).unwrap(),
+            styles.id(&decimal).unwrap()
+        );
+        assert_eq!(styles.id(&CellStyle::default()).unwrap(), 0);
+        assert_eq!(styles.styles.len(), 3);
+    }
 }

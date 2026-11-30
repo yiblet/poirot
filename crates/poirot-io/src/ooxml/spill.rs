@@ -87,7 +87,7 @@ mod tests {
     }
 
     fn apply(xml: &str, workbook: &mut Workbook) -> Result<(), IoError> {
-        crate::ooxml::decode_worksheet(
+        crate::ooxml::worksheet::decode_worksheet(
             xml.as_bytes(),
             &[],
             SheetPresentation::default(),

@@ -45,7 +45,7 @@ impl Default for ReadOptions {
 }
 /// Size limits for exporting workbook files.
 ///
-/// Expanded parts are measured before compression.
+/// Expanded bytes are checked before being passed to the compressor.
 /// The compressed size is checked after producing the ZIP. These limits do not
 /// bound peak memory use. [`Self::max_source_bytes`] also limits the source
 /// payload admitted for serialization.

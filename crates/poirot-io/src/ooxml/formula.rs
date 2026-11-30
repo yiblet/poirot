@@ -12,6 +12,10 @@ use std::borrow::Cow;
 /// Unchanged formulas borrow the source without its leading `=`.
 pub(crate) fn stored_formula(source: &str) -> Result<Cow<'_, str>, IoError> {
     let unchanged = Cow::Borrowed(source.trim_start_matches('='));
+    // Only calls and postfix spill references can require storage spelling.
+    if !source.contains(['(', '#']) {
+        return Ok(unchanged);
+    }
     let Ok(mut expression) = parse_formula(source) else {
         // Existing export accepts formulas beyond Poirot's executable grammar.
         return Ok(unchanged);
@@ -295,6 +299,17 @@ fn rewrite(expression: &mut Expr) -> Result<bool, IoError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ordinary_formula_borrows_its_source_and_modern_calls_still_rewrite() {
+        assert!(matches!(
+            stored_formula("=A1*$B$2"),
+            Ok(Cow::Borrowed("A1*$B$2"))
+        ));
+        assert_eq!(
+            stored_formula("=filter(A1:A2,B1:B2)").unwrap(),
+            "_xlfn._xlws.FILTER(A1:A2,B1:B2)"
+        );
+    }
     #[test]
     fn only_spill_syntax_is_rewritten_and_literals_are_preserved() {
         assert_eq!(

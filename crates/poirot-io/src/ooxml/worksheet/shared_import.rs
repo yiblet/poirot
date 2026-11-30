@@ -1,7 +1,7 @@
 //! Worksheet-local resolution of shared-formula followers.
 use super::shared_translation::translate;
-use super::xml::{attr, xml};
 use crate::cell::normalize_formula;
+use crate::ooxml::xml::{attr, xml};
 use crate::{Cell, CellAddress, IoError, WorkbookReadError};
 use quick_xml::events::BytesStart;
 use std::collections::BTreeMap;

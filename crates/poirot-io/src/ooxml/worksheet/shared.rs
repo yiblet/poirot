@@ -28,9 +28,11 @@ pub(super) struct SharedExport {
     members: BTreeMap<CellAddress, SharedCell>,
 }
 impl SharedExport {
-    /// Verify authoritative sources and disjoint geometry once before both write passes.
-    pub(super) fn new(sheet: &impl SheetSource) -> Result<Self, IoError> {
-        let spills = super::spill::bounds(sheet)?;
+    /// Verify authoritative sources and disjoint geometry before writing a sheet.
+    pub(super) fn new(
+        sheet: &impl SheetSource,
+        spills: &BTreeMap<CellAddress, CellAddress>,
+    ) -> Result<Self, IoError> {
         let mut groups =
             BTreeMap::<(SharedFormulaId, CellAddress), Vec<(CellAddress, CellRef<'_>)>>::new();
         for (address, cell) in sheet.cells() {
@@ -42,7 +44,13 @@ impl SharedExport {
             }
         }
         let mut result = Self::default();
-        let mut ranges = spills.into_iter().collect::<Vec<_>>();
+        if groups.is_empty() {
+            return Ok(result);
+        }
+        let mut ranges = spills
+            .iter()
+            .map(|(&first, &last)| (first, last))
+            .collect::<Vec<_>>();
         for (index, ((_, origin), members)) in groups.into_iter().enumerate() {
             let Ok(index) = u32::try_from(index) else {
                 continue;
@@ -90,7 +98,7 @@ impl SharedExport {
         // Import may tolerate overlapping declared rectangles by actual membership.
         // Output must not create ambiguous shared rectangles or claim array caches.
         // Conservative sheet-wide fallback preserves every authoritative formula.
-        if super::spill::validate_disjoint_ranges(&mut ranges).is_err() {
+        if crate::ooxml::spill::validate_disjoint_ranges(&mut ranges).is_err() {
             result.members.clear();
         }
         Ok(result)

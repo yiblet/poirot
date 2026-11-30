@@ -24,11 +24,11 @@ pub(super) fn write_relationships(
     output: impl Write,
     tables: &[WorksheetTable],
 ) -> Result<(), IoError> {
-    let mut writer = super::export_package::start_relationships(output)?;
+    let mut writer = super::relationships::start_relationships(output)?;
     for table in tables {
         let id = format!("poirotTable{}", table.id);
         let target = format!("../{}", target(table));
-        super::export_package::write_relationship(&mut writer, &id, TABLE_RELATIONSHIP, &target)?;
+        super::relationships::write_relationship(&mut writer, &id, TABLE_RELATIONSHIP, &target)?;
     }
     write_event(&mut writer, Event::End(BytesEnd::new("Relationships")))
 }

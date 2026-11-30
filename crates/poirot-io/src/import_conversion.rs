@@ -1,7 +1,7 @@
 //! Bounded file ingress and XLSX or BIFF8 decoding.
 use crate::DateSystem;
 use crate::data::{WorkbookRecord, WorkbookSink};
-use crate::decoded_cells::{fidelity_warnings, identifier_warnings};
+use crate::decoded_cells::fidelity_warnings;
 use crate::xls::XlsWorkbook;
 use crate::{FileFormat, FileMetadata, ImportDiagnostic, ImportDiagnosticKind};
 use crate::{IoError, ModelError, PreflightError, ReadIntoError, ReadOptions, StyleContext, ooxml};
@@ -89,7 +89,7 @@ pub fn read_workbook_bytes_into<S: WorkbookSink>(
 ) -> Result<(), ReadIntoError<S::Error>> {
     admit_input_buffer(bytes, options)?;
     if bytes.starts_with(b"PK\x03\x04") {
-        read_xlsx(bytes, options, sink)
+        ooxml::read_xlsx(bytes, options, sink)
     } else if bytes.starts_with(&[0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]) {
         read_xls(bytes, options, sink)
     } else {
@@ -109,101 +109,6 @@ pub(crate) fn admit_input_buffer(bytes: &[u8], options: ReadOptions) -> Result<(
         ));
     }
     Ok(())
-}
-
-fn read_xlsx<S: WorkbookSink>(
-    bytes: &[u8],
-    options: ReadOptions,
-    sink: &mut S,
-) -> Result<(), ReadIntoError<S::Error>> {
-    let mut package = ooxml::ImportPackage::new(bytes, options)?;
-    let plan = package.plan(options.xlsx_policy)?;
-    let mut warnings = fidelity_warnings(FileFormat::Xlsx);
-    warnings.extend(plan.warnings.iter().cloned());
-    let styles = plan
-        .styles_part
-        .as_ref()
-        .map(|p| package.read(p))
-        .transpose()?;
-    let theme = plan
-        .theme_part
-        .as_ref()
-        .map(|p| package.read(p))
-        .transpose()?;
-    let styles = ooxml::read_styles(styles.as_deref(), theme, &mut warnings)?;
-    let metadata =
-        ooxml::read_workbook_metadata(&package.read(&plan.workbook_part)?, &plan, &mut warnings)?;
-    let shared = {
-        let bytes = plan
-            .shared_strings_part
-            .as_ref()
-            .map(|path| package.read(path))
-            .transpose()?;
-        ooxml::shared_strings(bytes.as_deref())?
-    };
-    let array_metadata = plan
-        .sheet_metadata_part
-        .as_ref()
-        .map(|path| package.read(path))
-        .transpose()?;
-    let array_metadata = ooxml::read_array_metadata(array_metadata.as_deref())?;
-    let mut identifiers = Vec::new();
-    identifier_warnings(
-        plan.sheets
-            .iter()
-            .filter(|sheet| sheet.supported)
-            .map(|sheet| sheet.name.as_str()),
-        &metadata.names,
-        &mut identifiers,
-    );
-    sink.record(WorkbookRecord::Workbook {
-        date_system: metadata.date_system,
-        styles: styles.context,
-    })
-    .map_err(ReadIntoError::Sink)?;
-    for name in metadata.names {
-        sink.record(WorkbookRecord::DefinedName(name))
-            .map_err(ReadIntoError::Sink)?;
-    }
-    let mut previous_tables = Vec::new();
-    for (identity, presentation) in plan.sheets.into_iter().zip(metadata.sheets) {
-        if identity.supported {
-            let bytes = package.read(&identity.part)?;
-            let mut sheet = ooxml::decode_worksheet(
-                &bytes,
-                &shared,
-                presentation,
-                &styles.cells,
-                &array_metadata,
-                &mut warnings,
-            )?;
-            let tables = ooxml::read_sheet_tables(
-                &mut package,
-                &identity.part,
-                sheet.table_ids.take().unwrap_or_default(),
-                options.xlsx_policy,
-                &mut warnings,
-            )?;
-            for (index, table) in tables.iter().enumerate() {
-                let previous_in_sheet = tables.iter().take(index);
-                table
-                    .validate(
-                        previous_tables.iter().chain(previous_in_sheet.clone()),
-                        previous_in_sheet,
-                    )
-                    .map_err(IoError::from)?;
-            }
-            previous_tables.extend(tables.iter().cloned());
-            sheet.tables = tables;
-            sheet.emit(identity.name, sink)?;
-        }
-    }
-    warnings.extend(identifiers);
-    sink.record(WorkbookRecord::FileMetadata(FileMetadata {
-        format: FileFormat::Xlsx,
-        import_warnings: warnings,
-    }))
-    .map_err(ReadIntoError::Sink)
 }
 
 fn read_xls<S: WorkbookSink>(
