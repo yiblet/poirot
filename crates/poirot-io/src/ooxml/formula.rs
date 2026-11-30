@@ -20,7 +20,7 @@ pub(crate) fn stored_formula(source: &str) -> Result<Cow<'_, str>, IoError> {
         // Existing export accepts formulas beyond Poirot's executable grammar.
         return Ok(unchanged);
     };
-    let locals_changed = super::stored_locals::rewrite(&mut expression)?;
+    let locals_changed = super::stored_locals::StoredLocals::rewrite(&mut expression)?;
     if !rewrite(&mut expression)? && !locals_changed {
         return Ok(unchanged);
     }
@@ -336,5 +336,24 @@ mod tests {
         let formula = format!("{}LEN(\"#\")", "1+".repeat(512));
         assert!(parse_formula(&formula).is_ok());
         assert_eq!(stored_formula(&formula).unwrap(), formula);
+    }
+
+    #[test]
+    fn only_deep_lexical_sources_that_need_rewriting_reach_the_printer_limit() {
+        use poirot_parsing::formula::ParseReasonError;
+
+        let additions = "+1".repeat(150);
+        let mixed = format!("_xlfn.LET(_xlpm.x,1,x{additions})");
+        let qualified = format!("_xlfn.LET(_xlpm.x,1,_xlpm.x{additions})");
+        let ordinary = format!("SUM(1{additions})");
+        assert!(matches!(
+            stored_formula(&mixed),
+            Err(IoError::Formula(error)) if matches!(error.reason, ParseReasonError::PrinterLimit { depth: 128, .. })
+        ));
+        for formula in [&qualified, &ordinary] {
+            assert!(
+                matches!(stored_formula(formula), Ok(Cow::Borrowed(source)) if source == formula)
+            );
+        }
     }
 }
