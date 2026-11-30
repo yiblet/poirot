@@ -372,6 +372,81 @@ fn worksheet_auto_filter_rejects_out_of_range_column_offsets() {
     assert!(!sheet_xml.contains("filterMode="));
 }
 
+#[test]
+fn worksheet_filter_criteria_count_toward_export_limit() {
+    use poirot::model::{TableFilterColumn, TableFilterValues, WorksheetAutoFilter};
+    use poirot_io::{ExportLimitError, WriteOptions, plan_xlsx_export};
+
+    let mut workbook = Workbook::new();
+    let sheet = workbook.add_sheet("Data").unwrap();
+    let mut filter = WorksheetAutoFilter {
+        first: address("A1"),
+        last: address("A2"),
+        columns: vec![TableFilterColumn {
+            index: 0,
+            hidden_button: None,
+            show_button: None,
+            filters: Some(TableFilterValues {
+                blank: None,
+                values: vec!["East".into()],
+            }),
+        }],
+    };
+    sheet.set_auto_filter(Some(filter.clone())).unwrap();
+    let max_source_bytes = plan_xlsx_export(&workbook, WriteOptions::default())
+        .unwrap()
+        .source_bytes();
+    filter.columns[0].filters.as_mut().unwrap().values[0] = "x".repeat(512);
+    workbook
+        .sheet_mut(0)
+        .unwrap()
+        .set_auto_filter(Some(filter))
+        .unwrap();
+    assert!(matches!(
+        plan_xlsx_export(
+            &workbook,
+            WriteOptions {
+                max_source_bytes,
+                ..Default::default()
+            }
+        ),
+        Err(IoError::Limit(ExportLimitError::SourceBytes { .. }))
+    ));
+}
+
+#[test]
+fn worksheet_filter_database_is_reserved_for_generated_names() {
+    use poirot::model::{NamedRange, WorksheetAutoFilter};
+    use poirot_io::WorkbookFeatureError;
+
+    let mut workbook = Workbook::new();
+    workbook
+        .add_sheet("Data")
+        .unwrap()
+        .set_auto_filter(Some(WorksheetAutoFilter {
+            first: address("A1"),
+            last: address("A2"),
+            columns: Vec::new(),
+        }))
+        .unwrap();
+    let reserved = "_XLNM._filterdatabase";
+    assert!(workbook.define_name(reserved, "Data!A1", Some(0)).is_err());
+
+    // The public name records also accept direct edits. The writer checks them
+    // before synthesizing the worksheet's local Excel name.
+    workbook.named_ranges.push(NamedRange {
+        name: reserved.into(),
+        formula: "Data!A1".into(),
+        sheet_scope: Some(0),
+    });
+    assert!(matches!(
+        write_xlsx_to_buffer(&workbook),
+        Err(IoError::Unsupported(
+            WorkbookFeatureError::ReservedWorksheetFilterName
+        ))
+    ));
+}
+
 fn with_merge_records(bytes: &[u8], records: &str) -> Vec<u8> {
     use std::io::Write;
 
