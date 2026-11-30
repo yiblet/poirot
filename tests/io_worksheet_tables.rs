@@ -212,18 +212,180 @@ fn invalid_column_metadata_is_refused() {
 
 #[test]
 fn optional_name_and_xml_escaped_caption_round_trip() {
-    let bytes = rewrite_table(|xml| {
-        xml.replace(r#" name="Sales""#, "")
-            .replace(r#"name="Twice""#, r#"name="Quoted &quot;A &amp; B&quot;""#)
+    use poirot::model::CellValue;
+
+    for optional_name in ["", r#" name="""#] {
+        let bytes = rewrite_table(|xml| {
+            xml.replace(r#" name="Sales""#, optional_name)
+                .replace(r#"name="Twice""#, r#"name="Quoted &quot;A &amp; B&quot;""#)
+        });
+        let mut book = read_workbook_bytes::<Workbook>(&bytes).unwrap();
+        book.sheet_mut(0)
+            .unwrap()
+            .set_formula("H1", "SUM(Sales[Amount])")
+            .unwrap();
+        book.recalculate().unwrap();
+        let sheet = book.sheet(0).unwrap();
+        let table = &sheet.tables()[0];
+        assert_eq!(table.name, None);
+        assert_eq!(table.display_name, "Sales");
+        assert_eq!(table.columns[1].name, "Quoted \"A & B\"");
+        assert_eq!(
+            sheet.get("H1").unwrap().unwrap().value,
+            CellValue::Number(10.)
+        );
+        let reopened =
+            read_workbook_bytes::<Workbook>(&write_xlsx_to_buffer(&book).unwrap()).unwrap();
+        assert_eq!(
+            reopened.sheet(0).unwrap().tables(),
+            std::slice::from_ref(table)
+        );
+    }
+    for display_name in ["", r#"displayName="""#] {
+        let bytes = rewrite_table(|xml| xml.replace(r#"displayName="Sales""#, display_name));
+        assert!(matches!(
+            read_workbook_bytes::<Workbook>(&bytes),
+            Err(IoError::Model(
+                poirot_io::ModelError::InvalidWorksheetTable { .. }
+            ))
+        ));
+    }
+}
+
+#[test]
+fn default_internal_table_names_conflict_with_explicit_aliases_in_either_order() {
+    use poirot_io::data::{WorkbookRecord, WorkbookSink};
+
+    let seed = read_workbook_bytes::<Workbook>(FIXTURE).unwrap();
+    let mut default = seed.sheet(0).unwrap().tables()[0].clone();
+    default.name = None;
+    let mut explicit = default.clone();
+    explicit.id = 2;
+    explicit.name = Some("LegacyAlias".into());
+    explicit.display_name = "Other".into();
+    explicit.first = "A6".parse().unwrap();
+    explicit.last = "B9".parse().unwrap();
+
+    for (tables, collision) in [
+        ([default.clone(), explicit.clone()], "Other"),
+        ([explicit, default], "Sales"),
+    ] {
+        let mut book = Workbook::new();
+        book.add_sheet("Data").unwrap();
+        for table in tables {
+            book.record(WorkbookRecord::Table(table)).unwrap();
+        }
+        let control = write_xlsx_to_buffer(&book).unwrap();
+        let reopened = read_workbook_bytes::<Workbook>(&control).unwrap();
+        assert_eq!(
+            reopened.sheet(0).unwrap().tables(),
+            book.sheet(0).unwrap().tables()
+        );
+
+        for alias in ["", r#" name="""#] {
+            let input = rewrite_package_parts(&control, |path, xml| match path {
+                "xl/tables/table1.xml" => {
+                    Some(xml.replacen("<table ", &format!("<table{alias} "), 1))
+                }
+                "xl/tables/table2.xml" => {
+                    Some(xml.replace(r#"name="LegacyAlias""#, r#"name="sALES""#))
+                }
+                _ => None,
+            });
+            assert!(matches!(
+                read_workbook_bytes::<Workbook>(&input),
+                Err(IoError::Model(poirot_io::ModelError::InvalidWorksheetTable { name })) if name == collision
+            ));
+        }
+    }
+}
+
+#[test]
+fn table_display_name_collisions_are_typed_before_xlsx_file_output() {
+    use poirot::files::XlsxSaveError;
+    use poirot::model::{NamedRange, Worksheet};
+    use poirot_io::data::WorkbookSource;
+    use poirot_io::{WorkbookFeatureError, WriteOptions, plan_xlsx_export, write_xlsx};
+
+    /// A downstream workbook provider with independent defined-name storage.
+    struct External<'a> {
+        sheets: &'a [Worksheet],
+        names: [NamedRange; 1],
+    }
+    impl WorkbookSource for External<'_> {
+        type Sheet = Worksheet;
+
+        fn sheets(&self) -> impl ExactSizeIterator<Item = &Worksheet> {
+            self.sheets.iter()
+        }
+
+        fn named_ranges(&self) -> impl Iterator<Item = &NamedRange> {
+            self.names.iter()
+        }
+    }
+
+    for (index, (name, scope)) in [("sALES", None), ("SALES", Some(1))]
+        .into_iter()
+        .enumerate()
+    {
+        let mut book = read_workbook_bytes::<Workbook>(FIXTURE).unwrap();
+        book.add_sheet("Other").unwrap();
+        let source = External {
+            sheets: book.sheets(),
+            names: [NamedRange {
+                name: name.into(),
+                formula: "1".into(),
+                sheet_scope: scope,
+            }],
+        };
+        let expected = WorkbookFeatureError::TableDisplayNameConflictsWithDefinedName {
+            table: "Sales".into(),
+            name: name.into(),
+            sheet_scope: scope,
+        };
+        assert!(matches!(
+            plan_xlsx_export(&source, WriteOptions::default()),
+            Err(IoError::Unsupported(error)) if error == expected
+        ));
+        let path = std::env::temp_dir().join(format!(
+            "poirot-xlsx-table-name-{}-{index}.xlsx",
+            std::process::id()
+        ));
+        assert!(!path.exists());
+        assert!(
+            matches!(write_xlsx(&source, &path), Err(IoError::Unsupported(error)) if error == expected)
+        );
+        assert!(!path.exists());
+
+        book.define_name(name, "1", scope).unwrap();
+        std::fs::File::create_new(&path)
+            .unwrap()
+            .write_all(b"existing file")
+            .unwrap();
+        assert!(matches!(
+            book.save_xlsx().write_file(&path),
+            Err(XlsxSaveError::Io(IoError::Unsupported(error))) if error == expected
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), b"existing file");
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
+fn table_alias_and_unresolved_case_mapping_preserve_distinct_names() {
+    let input = rewrite_table(|xml| {
+        xml.replace(r#" name="Sales""#, r#" name="LegacyAlias""#)
+            .replace(r#"displayName="Sales""#, r#"displayName="Σales""#)
     });
-    let book = read_workbook_bytes::<Workbook>(&bytes).unwrap();
-    let table = &book.sheet(0).unwrap().tables()[0];
-    assert_eq!(table.name, None);
-    assert_eq!(table.columns[1].name, "Quoted \"A & B\"");
-    let reopened = read_workbook_bytes::<Workbook>(&write_xlsx_to_buffer(&book).unwrap()).unwrap();
+    let mut book = read_workbook_bytes::<Workbook>(&input).unwrap();
+    book.define_name("legacyAlias", "1", None).unwrap();
+    book.define_name("σales", "2", Some(0)).unwrap();
+    let bytes = write_xlsx_to_buffer(&book).unwrap();
+    let reopened = read_workbook_bytes::<Workbook>(&bytes).unwrap();
+    assert_eq!(reopened.named_ranges, book.named_ranges);
     assert_eq!(
         reopened.sheet(0).unwrap().tables(),
-        std::slice::from_ref(table)
+        book.sheet(0).unwrap().tables()
     );
 }
 
@@ -301,7 +463,11 @@ fn rewrite_table(rewrite: impl Fn(&str) -> String) -> Vec<u8> {
 }
 
 fn rewrite_fixture_part(path: &str, rewrite: impl Fn(&str) -> String) -> Vec<u8> {
-    let mut input = zip::ZipArchive::new(Cursor::new(FIXTURE)).unwrap();
+    rewrite_package_parts(FIXTURE, |name, xml| (name == path).then(|| rewrite(xml)))
+}
+
+fn rewrite_package_parts(bytes: &[u8], rewrite: impl Fn(&str, &str) -> Option<String>) -> Vec<u8> {
+    let mut input = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
     let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for index in 0..input.len() {
         let mut entry = input.by_index(index).unwrap();
@@ -313,10 +479,10 @@ fn rewrite_fixture_part(path: &str, rewrite: impl Fn(&str) -> String) -> Vec<u8>
             .unwrap();
         let mut xml = String::new();
         entry.read_to_string(&mut xml).unwrap();
-        if entry.name().unwrap() == path {
-            xml = rewrite(&xml);
-        }
-        writer.write_all(xml.as_bytes()).unwrap();
+        let replacement = rewrite(&entry.name().unwrap(), &xml);
+        writer
+            .write_all(replacement.as_deref().unwrap_or(&xml).as_bytes())
+            .unwrap();
     }
     writer.finish().unwrap().into_inner()
 }

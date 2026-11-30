@@ -119,7 +119,10 @@ fn decode_table(
                     (0, "table", true) if table.is_none() => {
                         let display_name = escaped_attr(&element, "displayName", path)?
                             .ok_or_else(|| invalid(path))?;
-                        let name = escaped_attr(&element, "name", path)?;
+                        // MS-OE376 uses displayName for an absent or empty alias.
+                        // https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oe376/fc710e57-479a-46df-adbf-e2331cbd75d4
+                        let name =
+                            escaped_attr(&element, "name", path)?.filter(|name| !name.is_empty());
                         let range = required(&element, "ref", path)?;
                         let (first, last) = range.split_once(':').unwrap_or((&range, &range));
                         table = Some(WorksheetTable {

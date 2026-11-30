@@ -272,6 +272,18 @@ pub fn plan_xlsx_export<W: WorkbookSource>(
     for name in workbook.named_ranges() {
         charge(name.name.len())?;
         charge(name.formula.len())?;
+        if let Some(table) = previous_tables
+            .iter()
+            .find(|table| crate::identifiers::matches(&table.display_name, &name.name))
+        {
+            return Err(IoError::Unsupported(
+                WorkbookFeatureError::TableDisplayNameConflictsWithDefinedName {
+                    table: table.display_name.clone(),
+                    name: name.name.clone(),
+                    sheet_scope: name.sheet_scope,
+                },
+            ));
+        }
         if let Some(character) = first_forbidden(&name.name) {
             return Err(IoError::Unsupported(
                 WorkbookFeatureError::InvalidDefinedNameCaptionXmlCharacter {

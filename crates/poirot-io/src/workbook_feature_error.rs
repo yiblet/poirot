@@ -31,6 +31,18 @@ pub enum WorkbookFeatureError {
     /// Style string contains invalid XML character.
     #[error("style string contains invalid XML character")]
     StyleStringContainsInvalidXmlCharacter,
+    /// A table display name and a defined name must be unique across the XLSX workbook.
+    #[error(
+        "table display name {table:?} conflicts with defined name {name:?} (sheet scope {sheet_scope:?})"
+    )]
+    TableDisplayNameConflictsWithDefinedName {
+        /// Table display name.
+        table: String,
+        /// Conflicting defined-name caption.
+        name: String,
+        /// Zero-based sheet scope when the defined name is local.
+        sheet_scope: Option<usize>,
+    },
     /// A cell formula has a character forbidden in XML text.
     #[error("formula at {sheet}!{address} contains invalid XML character {character:?}")]
     InvalidCellFormulaXmlCharacter {

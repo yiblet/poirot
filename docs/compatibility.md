@@ -224,6 +224,10 @@ filter definitions without applying them to worksheet rows. Custom table-style
 definitions, other filter criteria, sort state, and table extensions are outside
 this preservation scope. A worksheet containing tables cannot be duplicated.
 
+An empty or absent internal table name uses its display name. An XLSX save
+rejects table display names that match a workbook or sheet-local defined name
+under Poirot's identifier comparison policy.
+
 Use `Worksheet::grow_table_rows` to append data rows to an imported table. The
 edit preserves styled blanks, fills ordinary calculated columns using the first
 data row as the formula origin, and extends any filter that reaches the table

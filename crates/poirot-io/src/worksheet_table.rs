@@ -5,7 +5,7 @@ use crate::{CellAddress, ModelError, TableAutoFilter, TableColumn, TableStyleInf
 pub struct WorksheetTable {
     /// Positive ID unique within the workbook.
     pub id: u32,
-    /// Optional internal table name.
+    /// Optional internal table name. When absent, the display name supplies it.
     pub name: Option<String>,
     /// Workbook-wide name used in formulas.
     pub display_name: String,
@@ -51,6 +51,7 @@ impl WorksheetTable {
             .checked_sub(self.first.row)
             .and_then(|delta| delta.checked_add(1))
             .ok_or_else(invalid)?;
+        let internal_name = self.name.as_deref().unwrap_or(&self.display_name);
         if self.id == 0
             || self.name.as_deref().is_some_and(str::is_empty)
             || self.display_name.is_empty()
@@ -68,11 +69,10 @@ impl WorksheetTable {
             || workbook_tables.into_iter().any(|other| {
                 other.id == self.id
                     || crate::identifiers::matches(&other.display_name, &self.display_name)
-                    || other
-                        .name
-                        .as_deref()
-                        .zip(self.name.as_deref())
-                        .is_some_and(|(other, name)| crate::identifiers::matches(other, name))
+                    || crate::identifiers::matches(
+                        other.name.as_deref().unwrap_or(&other.display_name),
+                        internal_name,
+                    )
             })
         {
             return Err(invalid());
