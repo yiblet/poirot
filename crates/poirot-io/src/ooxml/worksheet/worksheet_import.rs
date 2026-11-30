@@ -127,6 +127,7 @@ pub(in crate::ooxml) fn decode_worksheet(
     if !saw_sheet_data {
         return Err(IoError::Read(WorkbookReadError::MissingWorksheetData));
     }
+    crate::xml_epilog::validate(&mut reader, XmlCodecError::UnexpectedWorksheetDocumentTail)?;
     formulas.finish(&mut sheet.cells)?;
     let mut ranges: Vec<_> = sheet
         .arrays

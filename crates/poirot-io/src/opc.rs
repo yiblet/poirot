@@ -367,18 +367,7 @@ fn visit_workbook_sheets<'a>(
             _ => {}
         }
     }
-    loop {
-        match reader.read_event().map_err(xml)? {
-            Event::Eof => return Ok(()),
-            Event::Comment(_) | Event::PI(_) => {}
-            Event::Text(text)
-                if text
-                    .as_ref()
-                    .bytes()
-                    .all(|byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n')) => {}
-            _ => return Err(xml(XmlCodecError::UnexpectedWorkbookDocumentTail)),
-        }
-    }
+    crate::xml_epilog::validate(&mut reader, XmlCodecError::UnexpectedWorkbookDocumentTail)
 }
 
 impl PackageInventory {

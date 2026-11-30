@@ -25,6 +25,9 @@ pub enum XmlCodecError {
     /// Content following the workbook root violates XML's document structure.
     #[error("unexpected XML content after the workbook root")]
     UnexpectedWorkbookDocumentTail,
+    /// Content following the worksheet root violates XML's document structure.
+    #[error("unexpected XML content after the worksheet root")]
+    UnexpectedWorksheetDocumentTail,
     /// A simple SpreadsheetML text element contains child markup.
     #[error("unexpected XML content inside SpreadsheetML text element {element}")]
     UnexpectedSpreadsheetTextContent {

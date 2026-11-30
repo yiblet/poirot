@@ -222,17 +222,28 @@ fn workbook_admission_checks_xml_after_the_sheet_list_and_root() {
             .extend_from_slice(tail.as_bytes());
         bytes(p)
     };
-    let allowed = fixture(" \t\r\n<!-- end of workbook --><?fixture end?>\n");
+    let allowed = fixture(" \t\r\n<!-- end of workbook --><?fixture end?><?π-2?>\n");
     let book = read_workbook_bytes::<poirot::model::Workbook>(&allowed).unwrap();
     assert_eq!(book.sheets()[0].name(), "Values");
 
-    for tail in ["<sheet/>", "unknown", "&#x20;"] {
+    for tail in [
+        "<sheet/>",
+        "unknown",
+        "&#x20;",
+        "<![CDATA[ ]]>",
+        "<??>",
+        "<?XML?>",
+        "<?123?>",
+        "<?bad/name?>",
+        "<?target \u{1}?>",
+        "<!-- \u{1} -->",
+    ] {
         assert!(matches!(
             read_workbook_bytes::<poirot::model::Workbook>(&fixture(tail)),
             Err(IoError::Xml(XmlCodecError::UnexpectedWorkbookDocumentTail))
         ));
     }
-    for tail in ["</workbook>", "<!-- truncated"] {
+    for tail in ["</workbook>", "<!-- truncated", "<!-- bad -- comment -->"] {
         assert!(matches!(
             read_workbook_bytes::<poirot::model::Workbook>(&fixture(tail)),
             Err(IoError::Xml(XmlCodecError::Parse(_)))

@@ -120,6 +120,7 @@ mod workbook_feature_error;
 mod workbook_read_error;
 mod xml_character;
 mod xml_codec_error;
+mod xml_epilog;
 
 mod saved_array_kind;
 /// Formula kind retained for saved array ranges.
