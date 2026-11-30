@@ -12,6 +12,7 @@ use crate::{
 use quick_xml::{NsReader, events::BytesStart};
 
 /// Decode worksheet-local records and resolve shared formulas before delivery.
+/// Cell coordinates come from sheetData. The optional dimension hint is ignored.
 pub(in crate::ooxml) fn decode_worksheet(
     bytes: &[u8],
     shared: &[ExcelText],

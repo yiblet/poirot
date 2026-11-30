@@ -273,7 +273,8 @@ encryption failures have a `BiffRepresentationError` source. Encrypted XLSX uses
 | XLS styles and number formats | Not decoded; cells import with the default style. | Warning: `XLS raw number formats are not retained; ...` |
 | XLS formula tokens Poirot cannot decode, including legacy array formulas entered with Ctrl+Shift+Enter | Keeps the saved value without a formula. | Warning: `Unsupported BIFF formula tokens on sheet N at <cell>` (`N` counts from 0) |
 | XLSX legacy array formulas (Ctrl+Shift+Enter) | Preserves the anchor formula, fixed extent and saved results on read and save. | Evaluation returns `FixedArrayEvaluation` when it needs the fixed array. |
-| Shared formulas | Every cell gets an independent formula. Saves write independent formulas unless you supply shared provenance. | No warning |
+| XLSX worksheet dimensions | Reads cell coordinates from the required `sheetData` element. The optional `dimension` hint is ignored. | `WorkbookReadError::MissingWorksheetData` when `sheetData` is absent |
+| Shared formulas | Resolves each worksheet-local group from its master cell's actual position and imports independent formulas. A present `ref` identifies the master even if its range is empty, stale or malformed. Saves write independent formulas unless you supply shared provenance. | A missing or duplicate master is a read error. Relative references that leave the grid become `#REF!`. |
 | Charts, drawings, macros, conditional formats, data validation, external links and other unmodeled parts | Omitted. Original XML and unknown attributes are not kept. | Warning: `XLSX charts, macros, drawings, ...` or `XLS charts, macros, drawings, rich styles, ...` |
 | Movable split panes and additional worksheet views (XLSX) | Keeps frozen panes from the primary view. | Warning when omitting a pane |
 | Column hiding, grouping and best fit (XLSX) | Keeps explicit widths. | Warning when omitting a column setting |

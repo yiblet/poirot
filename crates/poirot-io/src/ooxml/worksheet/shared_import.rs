@@ -4,7 +4,7 @@ use crate::cell::normalize_formula;
 use crate::ooxml::xml::{attr, xml};
 use crate::{Cell, CellAddress, IoError, WorkbookReadError};
 use quick_xml::events::BytesStart;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, btree_map::Entry};
 
 /// Master sources and followers pending resolution within a worksheet.
 #[derive(Default)]
@@ -13,7 +13,7 @@ pub(super) struct SharedImport {
     followers: Vec<(CellAddress, u32)>,
 }
 impl SharedImport {
-    /// Classify a shared formula using its worksheet-local index and master range.
+    /// Identify a shared master by its range attribute and record its actual cell address.
     pub(super) fn read(
         &mut self,
         address: CellAddress,
@@ -25,8 +25,14 @@ impl SharedImport {
             .parse::<u32>()
             .map_err(xml)?;
         if attr(event, "ref")?.is_some() {
+            let Entry::Vacant(master) = self.masters.entry(index) else {
+                return Err(IoError::Read(
+                    WorkbookReadError::DuplicateSharedFormulaMaster { index },
+                ));
+            };
+            // The declared range is advisory. Followers resolve by index from this cell.
             let source = normalize_formula(source)?;
-            self.masters.insert(index, (address, source.clone()));
+            master.insert((address, source.clone()));
             Ok(Some(source))
         } else {
             self.followers.push((address, index));

@@ -21,6 +21,12 @@ pub enum WorkbookReadError {
     /// Shared formula has no master.
     #[error("shared formula has no master")]
     SharedFormulaHasNoMaster,
+    /// Multiple master cells declare the same worksheet-local shared formula group.
+    #[error("shared formula group {index} has multiple masters")]
+    DuplicateSharedFormulaMaster {
+        /// Shared formula group index from the worksheet.
+        index: u32,
+    },
     /// Missing shared follower.
     #[error("missing shared follower")]
     MissingSharedFollower,

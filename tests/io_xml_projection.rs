@@ -7,8 +7,17 @@ use poirot_io::{
 use std::io::{Cursor, Read, Write};
 
 fn package_with_sheet(sheet: &str) -> Vec<u8> {
+    package_with_sheets(&[sheet])
+}
+
+fn package_with_sheets(sheets: &[&str]) -> Vec<u8> {
     let mut book = Workbook::new();
-    book.add_sheet("Data").unwrap();
+    let worksheet_parts: Vec<_> = (1..=sheets.len())
+        .map(|index| {
+            book.add_sheet(format!("Data{index}")).unwrap();
+            format!("xl/worksheets/sheet{index}.xml")
+        })
+        .collect();
     let source = write_xlsx_to_buffer(&book).unwrap();
     let mut source = zip::ZipArchive::new(Cursor::new(source)).unwrap();
     let mut target = zip::ZipWriter::new(Cursor::new(Vec::new()));
@@ -20,13 +29,12 @@ fn package_with_sheet(sheet: &str) -> Vec<u8> {
         target
             .start_file(&name, zip::write::SimpleFileOptions::default())
             .unwrap();
-        target
-            .write_all(if name == "xl/worksheets/sheet1.xml" {
-                sheet.as_bytes()
-            } else {
-                &contents
-            })
-            .unwrap();
+        let replacement = worksheet_parts
+            .iter()
+            .zip(sheets)
+            .find(|(path, _)| name == path.as_str())
+            .map(|(_, sheet)| sheet.as_bytes());
+        target.write_all(replacement.unwrap_or(&contents)).unwrap();
     }
     target.finish().unwrap().into_inner()
 }
@@ -256,5 +264,100 @@ fn worksheet_import_reports_missing_sheet_data_before_emitting_sheet() {
             )))
         ));
         assert!(sink.sheets().is_empty());
+    }
+}
+
+#[test]
+fn worksheet_import_reads_cells_without_a_usable_dimension() {
+    for dimension in ["", r#"<dimension ref="A1"/>"#, r#"<dimension ref="A0:"/>"#] {
+        let bytes = package_with_sheet(&format!(
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+                {dimension}<sheetData><row r="4"><c r="C4"><v>72</v></c></row></sheetData>
+            </worksheet>"#,
+        ));
+        let book = read_workbook_bytes::<Workbook>(&bytes).unwrap();
+        let sheet = book.sheet(0).unwrap();
+        assert_eq!(sheet.row_indices().collect::<Vec<_>>(), [3]);
+        assert_eq!(sheet.cells().len(), 1);
+        assert_eq!(
+            sheet.get("C4").unwrap().unwrap().value,
+            CellValue::Number(72.)
+        );
+    }
+}
+
+#[test]
+fn shared_formulas_translate_from_the_master_cell_despite_an_unusable_range() {
+    for range in ["", "A0:", "C2:C3"] {
+        let bytes = package_with_sheet(&format!(
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+                <sheetData>
+                    <row r="1"><c r="B1"><f t="shared" si="7"/><v>10</v></c></row>
+                    <row r="2"><c r="B2"><f t="shared" si="7" ref="{range}">A1+$A$1</f></c></row>
+                    <row r="3"><c r="B3"><f t="shared" si="7"/><v>30</v></c></row>
+                </sheetData>
+            </worksheet>"#,
+        ));
+        let book = read_workbook_bytes::<Workbook>(&bytes).unwrap();
+        let sheet = book.sheet(0).unwrap();
+        for (address, expected, cache) in [
+            ("B1", "#REF!+$A$1", CellValue::Number(10.)),
+            ("B2", "A1+$A$1", CellValue::Blank),
+            ("B3", "A2+$A$1", CellValue::Number(30.)),
+        ] {
+            let cell = sheet.get(address).unwrap().unwrap();
+            assert_eq!(cell.formula.as_deref(), Some(expected));
+            assert_eq!(cell.value, cache);
+        }
+    }
+}
+
+#[test]
+fn shared_formulas_report_missing_and_duplicate_masters() {
+    let bytes = package_with_sheet(
+        r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+            <sheetData><row><c><f t="shared" si="7"/><v>10</v></c></row></sheetData>
+        </worksheet>"#,
+    );
+    assert!(matches!(
+        read_workbook_bytes::<Workbook>(&bytes),
+        Err(IoError::Read(WorkbookReadError::SharedFormulaHasNoMaster))
+    ));
+
+    let bytes = package_with_sheet(
+        r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+            <sheetData><row>
+                <c r="A1"><f t="shared" si="7" ref="A1:C1">A2</f></c>
+                <c r="B1"><f t="shared" si="7" ref="B1:C1">A3</f></c>
+                <c r="C1"><f t="shared" si="7"/></c>
+            </row></sheetData>
+        </worksheet>"#,
+    );
+    assert!(matches!(
+        read_workbook_bytes::<Workbook>(&bytes),
+        Err(IoError::Read(
+            WorkbookReadError::DuplicateSharedFormulaMaster { index: 7 }
+        ))
+    ));
+}
+
+#[test]
+fn shared_formula_indices_are_local_to_the_worksheet() {
+    let worksheet = |master| {
+        format!(
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+                <sheetData><row>
+                    <c r="A1"><f t="shared" si="7" ref="A1:B1">{master}</f></c>
+                    <c r="B1"><f t="shared" si="7"/></c>
+                </row></sheetData>
+            </worksheet>"#,
+        )
+    };
+    let bytes = package_with_sheets(&[&worksheet("C2"), &worksheet("D3")]);
+    let book = read_workbook_bytes::<Workbook>(&bytes).unwrap();
+    for (index, expected) in [(0, "D2"), (1, "E3")] {
+        let sheet = book.sheet(index).unwrap();
+        let follower = sheet.get("B1").unwrap().unwrap();
+        assert_eq!(follower.formula.as_deref(), Some(expected));
     }
 }
