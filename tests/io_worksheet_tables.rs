@@ -475,6 +475,45 @@ fn current_row_selectors_use_the_formula_row_and_plain_local_columns_use_data_ro
 }
 
 #[test]
+fn unqualified_table_column_intersects_in_arithmetic_but_not_sum() {
+    use poirot::eval::{EvaluationOutcome, run_formula};
+    use poirot::model::CellValue;
+
+    // Microsoft documents row-wise multiplication in "Qualifying structured
+    // references in calculated columns". The two source amounts are 3 and 7.
+    let mut book = read_workbook_bytes::<Workbook>(FIXTURE).unwrap();
+    for (address, formula, expected) in [
+        ("B2", "[Amount]*2", 6.),
+        ("B3", "[Amount]*2", 14.),
+        ("B4", "SUM([Amount])", 10.),
+    ] {
+        let result = run_formula(
+            &book,
+            0,
+            address.parse().unwrap(),
+            formula,
+            Default::default(),
+            Default::default(),
+        );
+        let EvaluationOutcome::Complete { value, .. } = result else {
+            panic!("{result:?}");
+        };
+        assert_eq!(value, CellValue::Number(expected));
+        book.sheet_mut(0)
+            .unwrap()
+            .set_formula(address, formula)
+            .unwrap();
+    }
+    book.recalculate().unwrap();
+    for (address, expected) in [("B2", 6.), ("B3", 14.), ("B4", 10.)] {
+        assert_eq!(
+            book.stored_cell("Data", address).unwrap().unwrap().value,
+            CellValue::Number(expected)
+        );
+    }
+}
+
+#[test]
 fn current_row_formulas_reopen_and_invalidate_only_the_edited_row() {
     use poirot::calculation::EvaluationContext;
     use poirot::model::CellValue;

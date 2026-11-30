@@ -203,6 +203,18 @@ pub(super) fn validate(
     Ok(())
 }
 
+/// Select the formula row for an unqualified table column used as a scalar operand.
+fn intersect_local_column<'ast>(expression: &'ast Expr, sink: &mut impl Sink<'ast>) {
+    use poirot_parsing::formula::{TableColumns, TableSection};
+    if let Expr::Table(reference) = expression
+        && reference.table.is_none()
+        && reference.section == TableSection::Data
+        && matches!(reference.columns, TableColumns::One(_))
+    {
+        sink.emit(High::Unary(UnaryOp::ImplicitIntersection));
+    }
+}
+
 /// Lower one expression with its active lexical environment.
 fn stream<'ast>(
     e: &'ast Expr,
@@ -219,11 +231,24 @@ fn stream<'ast>(
     match e {
         Expr::Unary { op, operand } => {
             stream(operand, depth + 1, scope, sink)?;
+            if !matches!(op, UnaryOp::ImplicitIntersection | UnaryOp::SpillRange) {
+                intersect_local_column(operand, sink);
+            }
             sink.emit(High::Unary(*op));
         }
         Expr::Binary { op, left, right } => {
+            let value_operator = !matches!(
+                op,
+                BinaryOp::Range | BinaryOp::Union | BinaryOp::Intersection
+            );
             stream(left, depth + 1, scope, sink)?;
+            if value_operator {
+                intersect_local_column(left, sink);
+            }
             stream(right, depth + 1, scope, sink)?;
+            if value_operator {
+                intersect_local_column(right, sink);
+            }
             sink.emit(High::Binary(*op));
         }
         Expr::Array(rows) => {
