@@ -82,7 +82,7 @@ impl<'a> OverlayEvaluation<'a> {
         &mut self,
         targets: &[EvaluationTarget],
     ) -> Result<Vec<crate::eval::values::CellEvaluation>, EvaluationError> {
-        self.perform(|session| output::outputs(session, targets))
+        self.perform(|session| output::outputs::<true>(session, targets))
     }
 
     /// Evaluate all effective stored cells, plus any materialized spill children.
@@ -197,10 +197,15 @@ impl<'a> OverlayEvaluation<'a> {
         reads.flush();
         let mut fresh_results = std::mem::take(&mut reads.fresh_results);
         let mut completed = std::mem::take(&mut reads.completed);
+        let mut resets = Vec::new();
         for &key in publication.pending_cells() {
-            let owner = publication.role(key).owner(key.1);
+            let role = publication.role(key);
+            let owner = role.owner(key.1);
             if owner.is_some_and(|owner| fresh_results.contains(&(key.0, owner))) {
                 fresh_results.insert(key);
+            }
+            if matches!(role, crate::eval::reuse::SpillRole::Anchor { .. }) {
+                resets.push(key);
             }
             completed.insert(key);
         }
@@ -257,33 +262,11 @@ impl<'a> OverlayEvaluation<'a> {
                 dependencies,
             };
             staged.push((key, entry));
+            if source.is_some_and(|cell| cell.formula.is_some()) {
+                resets.push(key);
+            }
+            completed.insert(key);
         }
-        let mut resets = std::collections::BTreeSet::new();
-        {
-            resets.extend(
-                staged
-                    .iter()
-                    .filter(|(key, _)| {
-                        effective
-                            .cell(key.0, key.1)
-                            .is_some_and(|c| c.formula.is_some())
-                    })
-                    .map(|(key, _)| *key),
-            );
-            resets.extend(
-                publication
-                    .pending_cells()
-                    .iter()
-                    .filter(|key| {
-                        matches!(
-                            publication.role(**key),
-                            crate::eval::reuse::SpillRole::Anchor { .. }
-                        )
-                    })
-                    .copied(),
-            );
-        }
-        completed.extend(staged.iter().map(|(key, _)| *key));
         self.cache
             .try_borrow_mut()
             .map_err(|_| EvaluationError::StalePlan)?
@@ -293,7 +276,12 @@ impl<'a> OverlayEvaluation<'a> {
                 self.session.state.runtime.stack.consumer,
                 resets.iter().copied(),
             )?;
-        self.completed.extend(completed.drain());
+        if self.completed.is_empty() {
+            // The first committed batch already owns the unique completion set.
+            std::mem::swap(&mut self.completed, &mut completed);
+        } else {
+            self.completed.extend(completed.drain());
+        }
         self.spill_resets.extend(resets);
         // Retain only empty publication buffers after a successful atomic commit.
         // An error still discards the local batch and poisons this evaluation.
