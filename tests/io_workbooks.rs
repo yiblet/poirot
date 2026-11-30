@@ -306,3 +306,68 @@ fn file_and_buffer_routes_retain_the_same_workbook_and_warnings() {
     }
     std::fs::remove_dir_all(directory).unwrap();
 }
+
+#[test]
+fn worksheet_auto_filter_survives_xlsx_and_snapshot_round_trips() {
+    // Fixture provenance and redistribution license are in assets/XlsxWriter.
+    let bytes = include_bytes!("assets/XlsxWriter/autofilter02.xlsx");
+    let mut workbook = read_workbook_bytes::<Workbook>(bytes).unwrap();
+    let input = workbook.sheet(0).unwrap();
+    assert!(input.tables().is_empty());
+    let filter = input.auto_filter().unwrap();
+    assert_eq!((filter.first, filter.last), (address("A1"), address("D51")));
+    assert_eq!(filter.columns[0].index, 0);
+    assert_eq!(filter.columns[0].filters.as_ref().unwrap().values, ["East"]);
+    assert!(input.row_visibility(3).manually_hidden);
+    assert!(!input.row_visibility(1).manually_hidden);
+
+    let restored = Workbook::restore_snapshot()
+        .from_bytes(&workbook.save_snapshot().to_buffer().unwrap())
+        .unwrap()
+        .into_evaluation(Default::default())
+        .unwrap()
+        .evaluation
+        .into_workbook();
+    assert_eq!(restored.sheet(0).unwrap(), input);
+    workbook.rename_sheet(0, "Bob's Sales").unwrap();
+
+    let output = write_xlsx_to_buffer(&workbook).unwrap();
+    let sheet_xml = xml(&output, "xl/worksheets/sheet1.xml");
+    assert!(sheet_xml.contains(r#"<sheetPr filterMode="1""#));
+    assert!(sheet_xml.contains(r#"<autoFilter ref="A1:D51"><filterColumn colId="0"><filters><filter val="East"/></filters></filterColumn></autoFilter>"#));
+    let book_xml = xml(&output, "xl/workbook.xml");
+    assert!(book_xml.contains(r#"<definedName name="_xlnm._FilterDatabase" localSheetId="0" hidden="1">'Bob''s Sales'!$A$1:$D$51</definedName>"#));
+    let reopened = read_workbook_bytes::<Workbook>(&output).unwrap();
+    let expected = workbook.sheet(0).unwrap();
+    let reopened = reopened.sheet(0).unwrap();
+    assert_eq!(reopened.auto_filter(), expected.auto_filter());
+    assert_eq!(
+        reopened.row_visibility_entries().collect::<Vec<_>>(),
+        expected.row_visibility_entries().collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn worksheet_auto_filter_rejects_out_of_range_column_offsets() {
+    use poirot::model::{TableFilterColumn, WorksheetAutoFilter};
+
+    let mut workbook = Workbook::new();
+    let sheet = workbook.add_sheet("Data").unwrap();
+    let mut filter = WorksheetAutoFilter {
+        first: address("A1"),
+        last: address("B3"),
+        columns: vec![TableFilterColumn {
+            index: 1,
+            hidden_button: Some(true),
+            show_button: Some(false),
+            filters: None,
+        }],
+    };
+    sheet.set_auto_filter(Some(filter.clone())).unwrap();
+    filter.last = address("A3");
+    assert!(sheet.set_auto_filter(Some(filter)).is_err());
+    let output = write_xlsx_to_buffer(&workbook).unwrap();
+    let sheet_xml = xml(&output, "xl/worksheets/sheet1.xml");
+    assert!(sheet_xml.contains(r#"<autoFilter ref="A1:B3"><filterColumn colId="1" hiddenButton="1" showButton="0"/></autoFilter>"#));
+    assert!(!sheet_xml.contains("filterMode="));
+}

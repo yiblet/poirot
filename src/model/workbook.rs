@@ -108,6 +108,7 @@ impl Workbook {
         self.sheets.push(Worksheet {
             name,
             presentation: SheetPresentation::default(),
+            auto_filter: None,
             tables: Vec::new(),
             cells: cell_pages::CellStore::default(),
             rows: std::collections::BTreeSet::new(),

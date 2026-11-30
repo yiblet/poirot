@@ -7,6 +7,9 @@ pub enum ModelError {
         /// Table display name.
         name: String,
     },
+    /// Worksheet filter rectangle or column offsets are invalid.
+    #[error("invalid worksheet AutoFilter")]
+    InvalidWorksheetAutoFilter,
     /// Invalid scalar input.
     #[error("invalid scalar value")]
     Value(#[from] poirot_functions::scalar::ValueError),

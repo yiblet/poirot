@@ -191,12 +191,33 @@ impl<S: SheetSource> SheetPatch<'_, S> {
             styles,
             stored_formulas,
         } = *self;
+        let filter = sheet.auto_filter();
+        if let Some(filter) = filter {
+            filter.validate()?;
+        }
+        let filter_active = filter
+            .is_some_and(|filter| filter.columns.iter().any(|column| column.filters.is_some()));
+        let mut needs_filter_mode = filter_active;
         let metadata = style_map(bytes, "cm")?;
         let mut reader = events(bytes);
         let mut writer = Writer::new(output);
         loop {
             let event = reader.read_event().map_err(xml)?;
             match event {
+                Event::Start(mut e)
+                    if needs_filter_mode && e.local_name().as_ref() == "sheetPr" =>
+                {
+                    e.push_attribute(("filterMode", "1"));
+                    write_event(&mut writer, Event::Start(e))?;
+                    needs_filter_mode = false;
+                }
+                Event::Start(e) if needs_filter_mode && e.local_name().as_ref() == "dimension" => {
+                    let mut properties = BytesStart::new("sheetPr");
+                    properties.push_attribute(("filterMode", "1"));
+                    write_event(&mut writer, Event::Empty(properties))?;
+                    write_event(&mut writer, Event::Start(e))?;
+                    needs_filter_mode = false;
+                }
                 Event::Start(e) if e.local_name().as_ref() == "sheetData" => {
                     write_event(&mut writer, Event::Start(e.clone().into_owned()))?;
                     reader.read_to_end(e.name()).map_err(xml)?;
@@ -209,6 +230,13 @@ impl<S: SheetSource> SheetPatch<'_, S> {
                         stored_formulas,
                     )?;
                     write_event(&mut writer, Event::End(BytesEnd::new("sheetData")))?;
+                    if let Some(filter) = filter {
+                        super::table_export::write_filter(
+                            &mut writer,
+                            Some((filter.first, filter.last)),
+                            &filter.columns,
+                        )?;
+                    }
                 }
                 Event::Eof => break,
                 _ => write_event(&mut writer, event.into_owned())?,

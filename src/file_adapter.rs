@@ -7,6 +7,10 @@ use poirot_io::ModelError;
 use poirot_io::data::{SheetSink, SheetSource, WorkbookSink, WorkbookSource};
 
 impl SheetSource for Worksheet {
+    fn auto_filter(&self) -> Option<&poirot_io::WorksheetAutoFilter> {
+        self.auto_filter()
+    }
+
     fn tables(&self) -> &[poirot_io::WorksheetTable] {
         self.tables()
     }
@@ -49,6 +53,13 @@ impl SheetSource for Worksheet {
     }
 }
 impl SheetSink for Worksheet {
+    fn import_auto_filter(
+        &mut self,
+        filter: poirot_io::WorksheetAutoFilter,
+    ) -> Result<(), ModelError> {
+        self.set_auto_filter(Some(filter))
+    }
+
     fn import_table(&mut self, table: poirot_io::WorksheetTable) -> Result<(), ModelError> {
         self.tables.push(table);
         Ok(())

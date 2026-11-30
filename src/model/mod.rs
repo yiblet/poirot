@@ -96,7 +96,7 @@ pub use poirot_io::NamedRange;
 pub use poirot_io::{
     CalculatedColumnFormula, SheetPresentation, SheetVisibility, TableAutoFilter, TableColumn,
     TableFilterColumn, TableFilterValues, TableStyleInfo, TotalsRowFormula, TotalsRowFunction,
-    WorksheetTable,
+    WorksheetAutoFilter, WorksheetTable,
 };
 pub use poirot_io::{Cell, CellStyle, SharedFormula, SharedFormulaId};
 pub use workbook::Workbook;

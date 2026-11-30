@@ -159,6 +159,9 @@ fn read_xlsx<W: WorkbookSink<Sheet: SheetSink>>(
             .ok_or(IoError::Read(
                 crate::WorkbookReadError::MissingTextWorksheet,
             ))?;
+        if let Some(filter) = ooxml::read_sheet_filter(&bytes, &identity.part, &mut warnings)? {
+            sheet.import_auto_filter(filter)?;
+        }
         for table in tables {
             sheet.import_table(table)?;
         }

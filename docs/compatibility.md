@@ -213,6 +213,10 @@ filter definitions without applying them to worksheet rows. Custom table-style
 definitions, other filter criteria, sort state, and table extensions are outside
 this preservation scope. A worksheet containing tables cannot be duplicated.
 
+Worksheet-level AutoFilter ranges, controls, and value-list and blank criteria
+round-trip separately from table filters. Poirot saves the source rows’ visibility
+and does not apply worksheet-level criteria to recalculate which rows are hidden.
+
 Use `Worksheet::grow_table_rows` to append data rows to an imported table. The
 edit preserves styled blanks, fills ordinary calculated columns using the
 first data row as the formula origin, and extends any filter that reaches the
@@ -254,7 +258,7 @@ encryption failures have a `BiffRepresentationError` source. Encrypted XLSX uses
 | Charts, drawings, macros, conditional formats, data validation, external links, merged cells and other unmodeled parts | Omitted. Original XML and unknown attributes are not kept. | Warning: `XLSX charts, macros, drawings, ...` or `XLS charts, macros, drawings, rich styles, ...` |
 | Gradient fills, diagonal borders, named styles and row/column style inheritance (XLSX) | Omitted or flattened into cell styles. | Warning: `Unsupported XLSX style records omitted ...` or `XLSX row/column style inheritance is omitted` |
 | Rich text runs | Imported as plain text. | No separate warning |
-| Print areas, print titles and filter ranges (XLSX) | Omitted. | No warning |
+| Print areas and print titles (XLSX) | Omitted. | No warning |
 | Filtered-out rows (`RowVisibility::filtered_out`) | Saves write filtered-out rows as hidden; reads mark hidden XLSX and XLS rows as manually hidden. After a reopen, `SUBTOTAL` 1-11 and `AGGREGATE` options that keep hidden rows include these rows again. | No warning |
 
 ## Checking your workbook
