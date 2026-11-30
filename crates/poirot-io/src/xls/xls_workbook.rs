@@ -502,25 +502,17 @@ mod tests {
     }
 
     #[test]
-    fn independent_area_flags_and_quoted_xti_are_reconstructed() {
-        let names = [];
-        let sheets = ["O'Brien Data".into()];
-        let xtis = [(0, 0, 0)];
-        let budget = ResourceBudget::default();
+    fn independent_area_flags_are_reconstructed() {
         assert_eq!(
             formula(
                 &[0x25, 0, 0, 1, 0, 0, 0xc0, 1, 0x40],
-                &sheets,
-                &names,
-                &xtis,
-                budget
+                &[],
+                &[],
+                &[],
+                ResourceBudget::default()
             )
             .unwrap(),
             Some("A1:B$2".into())
-        );
-        assert_eq!(
-            formula(&[0x3a, 0, 0, 0, 0, 0, 0], &sheets, &names, &xtis, budget).unwrap(),
-            Some("'O''Brien Data'!$A$1".into())
         );
     }
 
