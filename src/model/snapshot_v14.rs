@@ -1,46 +1,47 @@
-//! Source schema 14 migration for native reader snapshots with basic tables.
+//! Source schema 14 migration for upstream snapshots with worksheet table totals.
 
 use super::Snapshot;
 use super::legacy_snapshot::LegacySnapshot;
-use super::legacy_table::LegacyTable;
-use crate::model::{SavedSpillExtent, WorksheetLayout};
+use super::snapshot_v8::SpillExtentV8;
+use crate::model::WorksheetTable;
 use serde::Deserialize;
 
-/// Decode source schema 14 with basic tables, layout and explicit array kinds.
+/// Decode source schema 14 with table totals and implicit dynamic array kinds.
 #[derive(Deserialize)]
 #[cfg_attr(test, derive(serde::Serialize))]
 #[serde(transparent)]
-pub(crate) struct SnapshotV14(
-    LegacySnapshot<SavedSpillExtent, Vec<LegacyTable>, Option<WorksheetLayout>>,
-);
+pub(crate) struct SnapshotV14(LegacySnapshot<SpillExtentV8, Vec<WorksheetTable>>);
 
 impl SnapshotV14 {
-    /// Preserve worksheet layout and populate the missing table fields.
+    /// Preserve table definitions and upgrade the array extents.
     pub(crate) fn upgrade(self) -> Snapshot<'static> {
-        self.0.upgrade_with(
-            |tables| tables.into_iter().map(Into::into).collect(),
-            |layout| layout,
-        )
+        self.0.upgrade_with(|tables| tables, |()| None)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{LegacyTable, SnapshotV14};
+    use super::SnapshotV14;
+    use crate::model::snapshot::legacy_table::LegacyTable;
     use crate::model::snapshot::snapshot_v12::tests::{restore_legacy, table_source};
-    use crate::model::{RowHeight, WorksheetLayout, WorksheetTable};
+    use crate::model::{TotalsRowFormula, TotalsRowFunction, WorksheetTable};
 
     #[test]
-    fn restores_layout_and_basic_tables_from_the_native_reader() {
-        let mut layout = WorksheetLayout::default();
-        layout.row_heights.insert(0, RowHeight::new(17.).unwrap());
-        let source = SnapshotV14(table_source(LegacyTable::example(), Some(layout.clone())));
+    fn restores_totals_definitions_from_the_upstream_source_schema() {
+        let mut table = WorksheetTable::from(LegacyTable::example());
+        table.totals_row = true;
+        table.last = "A3".parse().unwrap();
+        let column = &mut table.columns[0];
+        column.totals_function = Some(TotalsRowFunction::Custom);
+        column.totals_label = Some("Total & tax".into());
+        column.totals_formula = Some(TotalsRowFormula {
+            text: "SUM(Sales[Amount])".into(),
+            array: Some(false),
+        });
+        let source = SnapshotV14(table_source(table.clone(), ()));
         let restored = restore_legacy(14, &source);
         let sheet = restored.sheet(0).unwrap();
-        assert_eq!(
-            sheet.tables(),
-            [WorksheetTable::from(LegacyTable::example())]
-        );
-        assert_eq!(sheet.layout(), Some(&layout));
+        assert_eq!(sheet.tables(), [table]);
+        assert!(sheet.layout().is_none());
     }
 }

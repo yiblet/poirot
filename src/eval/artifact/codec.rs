@@ -32,8 +32,8 @@ const SOURCE_SCHEMA_WITH_TABLES: u16 = 12;
 /// Upstream source revision with extended tables and implicit dynamic arrays.
 const SOURCE_SCHEMA_WITH_EXTENDED_TABLES: u16 = 13;
 
-/// Native source revision with basic tables, layout and array kinds.
-const SOURCE_SCHEMA_WITH_TABLES_AND_LAYOUT: u16 = 14;
+/// Upstream source revision with table totals, implicit dynamic arrays and no layout.
+const SOURCE_SCHEMA_WITH_TABLE_TOTALS: u16 = 14;
 
 pub(super) const HEADER: usize = 40;
 
@@ -188,7 +188,7 @@ pub fn decode(
         SOURCE_SCHEMA_WITH_EXTENDED_TABLES => {
             deserialize::<crate::model::snapshot::SnapshotV13>(encoded_source, &budget)?.upgrade()
         }
-        SOURCE_SCHEMA_WITH_TABLES_AND_LAYOUT => {
+        SOURCE_SCHEMA_WITH_TABLE_TOTALS => {
             deserialize::<crate::model::snapshot::SnapshotV14>(encoded_source, &budget)?.upgrade()
         }
         _ => deserialize::<SourcePayload<'static>>(encoded_source, &budget)?.model,
@@ -289,7 +289,7 @@ pub(super) fn sections(bytes: &[u8], max: usize) -> Result<(&[u8], &[u8], u64), 
             | SOURCE_SCHEMA_WITH_LAYOUT
             | SOURCE_SCHEMA_WITH_TABLES
             | SOURCE_SCHEMA_WITH_EXTENDED_TABLES
-            | SOURCE_SCHEMA_WITH_TABLES_AND_LAYOUT
+            | SOURCE_SCHEMA_WITH_TABLE_TOTALS
     ) {
         return Err(invalid(crate::eval::artifact::snapshot_envelope_error::SnapshotEnvelopeError::UnsupportedSourceSchema));
     }

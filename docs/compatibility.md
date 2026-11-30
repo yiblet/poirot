@@ -252,8 +252,9 @@ and `files::ReadOptions` or `files::ResourceBudget`; configure export limits wit
 `files::WriteOptions`. See [resource configuration](resources.md) for defaults and
 failure types.
 
-Native snapshots retain source and calculation state. Source schemas 8 and 9
-restore with empty worksheet layout. Schema 8 retains its dynamic-array behavior.
+Native snapshots retain source and calculation state. Source schemas 8, 9 and
+12–14 restore with empty worksheet layout. Schema 8 retains its dynamic-array
+behavior. Schema 14 retains the table totals settings from earlier exports.
 Prepared data from a different source schema or engine revision is discarded, or refused under `RequireCompatible`. See
 [restoring native state](evaluation.md#restore-native-state).
 

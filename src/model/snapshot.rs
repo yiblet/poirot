@@ -27,6 +27,10 @@ mod legacy_snapshot;
 mod legacy_table;
 #[path = "legacy_table_column.rs"]
 mod legacy_table_column;
+#[path = "legacy_table_column_v13.rs"]
+mod legacy_table_column_v13;
+#[path = "legacy_table_v13.rs"]
+mod legacy_table_v13;
 #[path = "snapshot_v10.rs"]
 mod snapshot_v10;
 #[path = "snapshot_v12.rs"]

@@ -1195,7 +1195,7 @@ fn explicit_table_growth_fills_calculated_columns_and_updates_spills() {
     let sheet = book.sheet_mut(0).unwrap();
     sheet.set_value("E1", 1.).unwrap();
     sheet
-        .set_formula("G1", "SEQUENCE(ROWS(Sales[Amount]),1,10,10)")
+        .set_formula("G1", "MAP(Sales[Amount],LAMBDA(x,x*10))")
         .unwrap();
     let style = CellStyle {
         number_format: Some("0.00".into()),
@@ -1238,7 +1238,7 @@ fn explicit_table_growth_fills_calculated_columns_and_updates_spills() {
     );
     assert_eq!(
         sheet.get("G4").unwrap().unwrap().value,
-        CellValue::Number(40.)
+        CellValue::Number(90.)
     );
     assert_eq!(
         sheet.spill_extent("G1".parse().unwrap()),
@@ -1262,7 +1262,7 @@ fn explicit_table_growth_fills_calculated_columns_and_updates_spills() {
     reopened.recalculate().unwrap();
     assert_eq!(
         reopened.sheet(0).unwrap().get("G4").unwrap().unwrap().value,
-        CellValue::Number(40.)
+        CellValue::Number(90.)
     );
     let mut scenario = reopened.overlay().build().unwrap();
     let input = scenario.target("Data!A5").unwrap();

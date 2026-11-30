@@ -2,7 +2,7 @@ use super::legacy_table_column::LegacyTableColumn;
 use crate::model::{CellAddress, WorksheetTable};
 use serde::Deserialize;
 
-/// Table wire shape used by source schemas 12 and 14.
+/// Table wire shape used by source schema 12.
 #[derive(Deserialize)]
 #[cfg_attr(test, derive(serde::Serialize))]
 pub(super) struct LegacyTable {

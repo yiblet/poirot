@@ -1,7 +1,7 @@
 use crate::model::TableColumn;
 use serde::Deserialize;
 
-/// Table column wire shape used by source schemas 12 and 14.
+/// Table column wire shape used by source schema 12.
 #[derive(Deserialize)]
 #[cfg_attr(test, derive(serde::Serialize))]
 pub(super) struct LegacyTableColumn {
@@ -15,6 +15,9 @@ impl From<LegacyTableColumn> for TableColumn {
             id: column.id,
             name: column.name,
             calculated_formula: None,
+            totals_function: None,
+            totals_label: None,
+            totals_formula: None,
         }
     }
 }
