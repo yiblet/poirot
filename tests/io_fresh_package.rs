@@ -293,3 +293,36 @@ fn fixed_xlsx_arrays_keep_their_extent_and_legacy_result_shapes() {
     );
     assert_eq!(sheet.spill_extent(at("B1")), Some(at("B3")));
 }
+
+#[test]
+fn authored_fixed_range_blocks_a_crossing_dynamic_spill_before_child_caches_exist() {
+    use poirot::model::CellError;
+
+    // The only intersection is B2, which has no saved cell in this package.
+    let xml = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+        <row r="1"><c r="B1"><f>_xlfn.SEQUENCE(3)</f></c></row>
+        <row r="2"><c r="A2"><f t="array" ref="A2:C2">{11,12,13}</f></c></row>
+        </sheetData></worksheet>"#;
+    let mut book = read_workbook_bytes::<Workbook>(&fixture(xml)).unwrap();
+    assert!(book.stored_cell("Data", "B2").unwrap().is_none());
+    let spill_error = CellValue::Error(CellError::Spill);
+    for order in [
+        [("Data!B2", 12.0.into()), ("Data!B1", spill_error.clone())],
+        [("Data!B1", spill_error.clone()), ("Data!B2", 12.0.into())],
+    ] {
+        let mut eval = book.evaluation().build().unwrap();
+        for (address, expected) in order {
+            let target = eval.target(address).unwrap();
+            assert_eq!(eval.cell(target).unwrap(), expected, "{address}");
+        }
+    }
+    book.recalculate().unwrap();
+    for (address, expected) in [
+        ("A2", 11.0.into()),
+        ("B2", 12.0.into()),
+        ("C2", 13.0.into()),
+        ("B1", spill_error),
+    ] {
+        assert_eq!(book.stored_cell("Data", address).unwrap().unwrap().value, expected, "{address}");
+    }
+}
