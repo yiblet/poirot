@@ -149,6 +149,28 @@ fn shared_followers_translate_qualified_ranges_and_real_sheet_spans() {
             "D2",
             "SUM(Sheet1!A2:'Bob''s Data'!B3)",
         ),
+        ("SUM(Sheet1!A:Sheet1!B)", "E2", "SUM(Sheet1!B:Sheet1!C)"),
+        ("SUM(Sheet1!1:Sheet1!2)", "D2", "SUM(Sheet1!2:Sheet1!3)"),
+        (
+            "SUM(Sheet1!A:B,Sheet1!1:2)",
+            "E2",
+            "SUM(Sheet1!B:C,Sheet1!2:3)",
+        ),
+        (
+            "SUM(Sheet1!1:'Sheet1'!$2)",
+            "D2",
+            "SUM(Sheet1!2:'Sheet1'!$2)",
+        ),
+        (
+            "SUM('Bob''s Data'!$a : 'Bob''s Data'!b)",
+            "E2",
+            "SUM('Bob''s Data'!$a : 'Bob''s Data'!C)",
+        ),
+        (
+            "SUM([Book.xlsx]Sheet1!A:[Book.xlsx]Sheet1!B)",
+            "E2",
+            "SUM([Book.xlsx]Sheet1!B:[Book.xlsx]Sheet1!C)",
+        ),
     ] {
         let rows = format!(
             concat!(

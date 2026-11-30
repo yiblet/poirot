@@ -93,7 +93,14 @@ pub(super) fn translate(source: &str, master: CellAddress, follower: CellAddress
             tail = rest;
             continue;
         }
-        if let Some(after) = write_axis_pair(&mut output, word, rest, column_delta, row_delta) {
+        if let Some(after) = write_axis_pair(
+            &mut output,
+            word,
+            rest,
+            follows_qualifier,
+            column_delta,
+            row_delta,
+        ) {
             tail = after;
             continue;
         }
@@ -157,10 +164,20 @@ fn after_brackets(source: &str) -> &str {
 
 fn after_sheet_span(source: &str) -> Option<&str> {
     let after_colon = source.strip_prefix(':')?;
-    let endpoint = if after_colon.starts_with('\'') {
-        after_quoted(after_colon, '\'')
+    after_sheet_qualifier(after_colon)
+}
+
+/// Find the address after a bare, quoted, or external sheet qualifier.
+fn after_sheet_qualifier(source: &str) -> Option<&str> {
+    let sheet = if source.starts_with('[') {
+        after_brackets(source)
     } else {
-        let (token, after) = word(after_colon);
+        source
+    };
+    let endpoint = if sheet.starts_with('\'') {
+        after_quoted(sheet, '\'')
+    } else {
+        let (token, after) = word(sheet);
         if token.is_empty() {
             return None;
         }
@@ -173,11 +190,17 @@ fn write_axis_pair<'a>(
     output: &mut String,
     first: &str,
     after_first: &'a str,
+    follows_qualifier: bool,
     column_delta: i64,
     row_delta: i64,
 ) -> Option<&'a str> {
     let after_colon = after_first.trim_start().strip_prefix(':')?.trim_start();
-    let (last, rest) = word(after_colon);
+    let last_source = if follows_qualifier {
+        after_sheet_qualifier(after_colon).map_or(after_colon, str::trim_start)
+    } else {
+        after_colon
+    };
+    let (last, rest) = word(last_source);
     if rest.starts_with(['!', '[', ':']) {
         return None;
     }
@@ -190,7 +213,7 @@ fn write_axis_pair<'a>(
         return None;
     }
     left.write(output, first, column_delta, row_delta);
-    copy_prefix(output, after_first, after_colon);
+    copy_prefix(output, after_first, last_source);
     right.write(output, last, column_delta, row_delta);
     Some(rest)
 }
