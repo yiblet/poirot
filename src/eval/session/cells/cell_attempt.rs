@@ -11,7 +11,6 @@ use crate::eval::coordinates::EvaluationTarget;
 use crate::eval::limits::{EvalResult, WorkKind};
 use crate::eval::ports::{CellProvenance, DependencyRead, ReadEvent};
 use crate::eval::session::composition::Session;
-use crate::eval::session::projection::ResultProjection;
 use crate::eval::session::reads::ReadRecorder;
 use crate::eval::spill;
 use crate::eval::spill::{SpillDemand, SpillPublisher, SpillQuery};
@@ -415,9 +414,7 @@ impl CellAttempt {
                             compiled.as_ref()
                         }
                     };
-                    let value = FormulaExecution::new(session)
-                        .prepared_expression(sheet, address, prepared)?;
-                    ResultProjection::new(session).publish_worksheet_result(sheet, address, value)
+                    FormulaExecution::new(session).worksheet_result(self.target, prepared)
                 }
             },
         }?;

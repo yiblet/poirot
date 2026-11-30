@@ -318,8 +318,10 @@ fn write_expr(
             )?;
         }
         Expr::Invoke { callee, args } => {
-            let parentheses =
-                !matches!(callee.as_ref(), Expr::Function { .. } | Expr::Invoke { .. });
+            let parentheses = !matches!(
+                callee.as_ref(),
+                Expr::Function { .. } | Expr::Invoke { .. } | Expr::QualifiedName { .. }
+            );
             if parentheses {
                 out.push('(');
             }

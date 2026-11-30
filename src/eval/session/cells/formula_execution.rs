@@ -6,7 +6,9 @@ use crate::eval::config::ArrayResultPolicy;
 use crate::eval::coordinates::EvaluationTarget;
 use crate::eval::limits::{CapabilityId, EvalResult, EvaluationError};
 use crate::eval::session::composition::Session;
+use crate::eval::session::expression_demand::ExpressionDemand;
 use crate::eval::session::projection::ResultProjection;
+use crate::eval::session::reads::TableResolver;
 use crate::eval::values::{VALUE_ERROR, Value, err};
 use crate::eval::vm::Vm;
 use crate::model::CellError::Ref;
@@ -150,6 +152,7 @@ impl<'s, 'a> FormulaExecution<'s, 'a> {
                 .runtime
                 .budget
                 .text(prepared.source().len())?;
+            self.select_table_demand(target)?;
             let value = self.prepared_expression(target.sheet, target.address, prepared)?;
             let value = ResultProjection::new(self.session).finish_expression(
                 target.sheet,
@@ -163,6 +166,34 @@ impl<'s, 'a> FormulaExecution<'s, 'a> {
         self.session.state.expression_demand = previous_demand;
 
         result
+    }
+
+    /// Evaluate a worksheet formula and project its result for cell or spill admission.
+    pub(in crate::eval) fn worksheet_result(
+        &mut self,
+        target: EvaluationTarget,
+        prepared: &PreparedFormula,
+    ) -> EvalResult<crate::eval::spill::ComputedCell> {
+        let in_table = self.select_table_demand(target)?;
+        let value = self.prepared_expression(target.sheet, target.address, prepared)?;
+        ResultProjection::new(self.session).publish_worksheet_result(
+            target.sheet,
+            target.address,
+            value,
+            in_table,
+        )
+    }
+
+    /// Table formulas use scalar reference operators at the root.
+    fn select_table_demand(&mut self, target: EvaluationTarget) -> EvalResult<bool> {
+        let in_table = self.session.policies.array_result_policy == ArrayResultPolicy::DynamicSpill
+            && TableResolver::new(self.session)
+                .enclosing_table(target.sheet, target.address)?
+                .is_some();
+        if in_table {
+            self.session.state.expression_demand = ExpressionDemand::Scalar;
+        }
+        Ok(in_table)
     }
 
     /// Execute a supplied bytecode plan after checking its extension identity and target.
@@ -197,15 +228,16 @@ impl<'s, 'a> FormulaExecution<'s, 'a> {
                 .formula_executions
                 .saturating_add(1);
         }
-        let result = Vm::new(self.session)
-            .run(target.sheet, target.address, formula.bytecode())
-            .and_then(|v| {
-                ResultProjection::new(self.session).finish_expression(
-                    target.sheet,
-                    target.address,
-                    v,
-                )
-            });
+        let result = (|| {
+            self.select_table_demand(target)?;
+            let value =
+                Vm::new(self.session).run(target.sheet, target.address, formula.bytecode())?;
+            ResultProjection::new(self.session).finish_expression(
+                target.sheet,
+                target.address,
+                value,
+            )
+        })();
         self.session.state.runtime.budget.pop_cell();
         self.session.state.runtime.stack.consumer = previous;
         self.session.state.expression_demand = previous_demand;

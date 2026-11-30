@@ -33,7 +33,8 @@ fn write_names<W: Write>(
             start.push_attribute(("localSheetId", scope.as_str()));
         }
         write_event(writer, Event::Start(start))?;
-        write_event(writer, Event::Text(BytesText::new(&name.formula)))?;
+        let formula = super::formula::stored_formula(&name.formula)?;
+        write_event(writer, Event::Text(BytesText::new(&formula)))?;
         write_event(writer, Event::End(BytesEnd::new("definedName")))?;
     }
     write_event(writer, Event::End(BytesEnd::new("definedNames")))

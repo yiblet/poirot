@@ -39,6 +39,11 @@ fn digit_leading_qualifiers_use_the_existing_reference_grammar() {
             name: "Rate".into()
         }
     );
+    assert!(
+        matches!(parse_formula("2024!Rate()").unwrap(), Expr::Invoke { callee, args }
+            if args.is_empty() && matches!(callee.as_ref(), Expr::QualifiedName { sheet, name }
+                if sheet == "2024" && name == "Rate"))
+    );
     for source in ["2024!A1:B2", "1Q!1:3", "2024!A:C", "1:3", "1Q:2024!A1"] {
         assert!(parse_formula(source).is_ok(), "{source}");
     }
@@ -77,7 +82,6 @@ fn numbers_and_invalid_qualifiers_keep_their_boundaries() {
         "2024!XFE1",
         "2024!A1048577",
         "2024!A1!B2",
-        "2024!Rate()",
         "2024!A1tail!",
         "[1]2024!A1",
         "'[1]2024:2025'!A1",

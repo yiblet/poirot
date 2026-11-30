@@ -12,6 +12,7 @@ mod package;
 pub(crate) use metadata::apply_workbook_metadata;
 mod shared;
 mod spill;
+mod stored_locals;
 mod table_export;
 mod table_import;
 pub(crate) use table_import::read_sheet_tables;

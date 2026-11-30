@@ -128,7 +128,7 @@ impl<'s, 'a> TableResolver<'s, 'a> {
     }
 
     /// Select the table that contains the actual formula address on its worksheet.
-    fn enclosing_table(
+    pub(in crate::eval) fn enclosing_table(
         &mut self,
         sheet: usize,
         address: CellAddress,
