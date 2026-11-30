@@ -475,6 +475,103 @@ fn current_row_selectors_use_the_formula_row_and_plain_local_columns_use_data_ro
 }
 
 #[test]
+fn unqualified_table_column_intersects_in_arithmetic_but_not_sum() {
+    use poirot::eval::{EvaluationOutcome, run_formula};
+    use poirot::model::CellValue;
+
+    // Microsoft documents row-wise multiplication in "Qualifying structured
+    // references in calculated columns". The two source amounts are 3 and 7.
+    let mut book = read_workbook_bytes::<Workbook>(FIXTURE).unwrap();
+    for (address, formula, expected) in [
+        ("B2", "[Amount]*2", 6.),
+        ("B3", "[Amount]*2", 14.),
+        ("B4", "SUM([Amount])", 10.),
+    ] {
+        let result = run_formula(
+            &book,
+            0,
+            address.parse().unwrap(),
+            formula,
+            Default::default(),
+            Default::default(),
+        );
+        let EvaluationOutcome::Complete { value, .. } = result else {
+            panic!("{result:?}");
+        };
+        assert_eq!(value, CellValue::Number(expected));
+        book.sheet_mut(0)
+            .unwrap()
+            .set_formula(address, formula)
+            .unwrap();
+    }
+    book.recalculate().unwrap();
+    for (address, expected) in [("B2", 6.), ("B3", 14.), ("B4", 10.)] {
+        assert_eq!(
+            book.stored_cell("Data", address).unwrap().unwrap().value,
+            CellValue::Number(expected)
+        );
+    }
+}
+
+#[test]
+fn table_arithmetic_in_array_consumers_keeps_every_data_row() {
+    use poirot::model::CellValue;
+
+    // Both forms square the complete data column before SUMPRODUCT sums it.
+    // The data contains 3 and 7, so the expected result is 9 + 49.
+    for formula in [
+        "SUMPRODUCT([Amount]*[Amount])",
+        "SUMPRODUCT([[#Data],[Amount]]*[[#Data],[Amount]])",
+    ] {
+        let mut book = read_workbook_bytes::<Workbook>(FIXTURE).unwrap();
+        book.sheet_mut(0)
+            .unwrap()
+            .set_formula("B2", formula)
+            .unwrap();
+        book.recalculate().unwrap();
+        assert_eq!(
+            book.stored_cell("Data", "B2").unwrap().unwrap().value,
+            CellValue::Number(58.),
+            "{formula}"
+        );
+    }
+}
+
+#[test]
+fn short_calculated_column_formulas_track_row_edits_after_reopening() {
+    use poirot::calculation::EvaluationContext;
+    use poirot::model::CellValue;
+
+    let mut book = read_workbook_bytes::<Workbook>(FIXTURE).unwrap();
+    let sheet = book.sheet_mut(0).unwrap();
+    for at in ["B2", "B3"] {
+        sheet.set_formula(at, "[Amount]*2").unwrap();
+    }
+    let bytes = write_xlsx_to_buffer(&book).unwrap();
+    let reopened = read_workbook_bytes::<Workbook>(&bytes).unwrap();
+    let context = EvaluationContext::default();
+    for book in [book, reopened] {
+        let mut scenario = book.overlay().build().unwrap();
+        let input = scenario.target("Data!A3").unwrap();
+        let first = scenario.target("Data!B2").unwrap();
+        let second = scenario.target("Data!B3").unwrap();
+        {
+            let mut eval = scenario.evaluation(&context).unwrap();
+            assert_eq!(eval.cell(first).unwrap(), CellValue::Number(6.));
+            assert_eq!(eval.cell(second).unwrap(), CellValue::Number(14.));
+        }
+        scenario.set_value(input, 9.).unwrap();
+        assert_eq!(
+            scenario.cached_value(first).as_deref(),
+            Some(&CellValue::Number(6.))
+        );
+        let mut eval = scenario.evaluation(&context).unwrap();
+        assert_eq!(eval.cell(first).unwrap(), CellValue::Number(6.));
+        assert_eq!(eval.cell(second).unwrap(), CellValue::Number(18.));
+    }
+}
+
+#[test]
 fn current_row_formulas_reopen_and_invalidate_only_the_edited_row() {
     use poirot::calculation::EvaluationContext;
     use poirot::model::CellValue;
