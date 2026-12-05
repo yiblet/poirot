@@ -79,6 +79,16 @@ impl Reads {
         }
     }
 
+    /// Record a point value directly when only the incremental cache consumes it.
+    pub(in crate::eval) fn record_cell(
+        &mut self,
+        consumer: EvaluationTarget,
+        cell: EvaluationTarget,
+    ) {
+        self.trace((consumer.sheet, consumer.address))
+            .cell_value((cell.sheet, cell.address));
+    }
+
     /// Observe a read without copying payloads retained by an external sink.
     pub(in crate::eval) fn record(&mut self, event: &ReadEvent) {
         let Some(consumer) = event.consumer else {
@@ -86,10 +96,7 @@ impl Reads {
         };
         let trace = self.trace((consumer.sheet, consumer.address));
         match &event.read {
-            DependencyRead::Cell(cell) => {
-                trace.value_read((cell.sheet, cell.address));
-                trace.cell((cell.sheet, cell.address));
-            }
+            DependencyRead::Cell(cell) => trace.cell_value((cell.sheet, cell.address)),
             DependencyRead::CellMetadata(cell)
             | DependencyRead::FormulaMetadata(cell)
             | DependencyRead::SubtotalMetadata(cell) => {
