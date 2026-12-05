@@ -12,7 +12,9 @@ pub(crate) fn recover_table_filtered_rows(sheet: &mut impl SheetSink) -> Result<
         let Some(filter) = &table.auto_filter else {
             continue;
         };
-        let first_data_row = table.first.row + u32::from(table.header_row);
+        let Some(first_data_row) = table.first.row.checked_add(u32::from(table.header_row)) else {
+            continue;
+        };
         let Some(last_data_row) = table
             .last
             .row
@@ -25,6 +27,9 @@ pub(crate) fn recover_table_filtered_rows(sheet: &mut impl SheetSink) -> Result<
         let last_row = last.row.min(last_data_row);
         for column in &filter.columns {
             let Some(selection) = &column.filters else {
+                continue;
+            };
+            let Some(col) = first.col.checked_add(column.index) else {
                 continue;
             };
             let values = selection
@@ -43,7 +48,6 @@ pub(crate) fn recover_table_filtered_rows(sheet: &mut impl SheetSink) -> Result<
             });
             let start = hidden.partition_point(|&row| row < first_row);
             let end = hidden.partition_point(|&row| row <= last_row);
-            let col = first.col + column.index;
             for &row in hidden.get(start..end).unwrap_or_default() {
                 let address = CellAddress { row, col };
                 let cell = sheet.get(address);
