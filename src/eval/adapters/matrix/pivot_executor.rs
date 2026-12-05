@@ -1,7 +1,7 @@
 //! PIVOTBY connects workbook reads to independent grouping and reduction kernels.
 //! Supports multiple value columns and one reducer, with field_headers 0/1 or
-//! single-level automatic detection. Field-header output and reducer vectors
-//! report UnsupportedCapability.
+//! automatic detection. Field-header output and reducer vectors report
+//! UnsupportedCapability.
 //! Reducer names come from the shared BuiltinAggregator::from_name mapping;
 //! unrecognized names retain the shared resolver's #NAME? outcome.
 //! Contract: <https://support.microsoft.com/en-us/excel/functions/pivotby-function>
@@ -34,32 +34,27 @@ impl<'h, 'call, 'workbook> PivotExecutor<'h, 'call, 'workbook> {
         Self { host }
     }
 
-    /// Distinguish invalid header selectors from valid, unsupported presentation modes.
-    fn headers(&mut self, rows: usize, fields: usize) -> FunctionResult<bool> {
-        let (consume, show) = match option(self.host, 4)? {
-            Some(0) => (false, false),
-            Some(1) => (true, false),
-            Some(2) => (false, true),
-            Some(3) => (true, true),
+    /// Decide whether the input starts with headers.
+    fn consumes_header(&mut self, rows: usize) -> FunctionResult<bool> {
+        match option(self.host, 4)? {
+            Some(0) => Ok(false),
+            Some(1) => Ok(true),
+            Some(2 | 3) => Err(self.host.unsupported(
+                CapabilityId::FunctionAdapter,
+                crate::eval::limits::EvaluationReasonError::PivotFieldHeaderPublication,
+            )),
             None => {
+                // Automatic mode consumes detected headers, but only publishes the axis keys.
                 let first = OperandReader::new(self.host).read_cell(2, 0, 0)?.value;
-                let consume = rows > 1
+                Ok(rows > 1
                     && first.text_ref().is_some()
                     && matches!(
                         OperandReader::new(self.host).read_cell(2, 1, 0)?.value,
                         CellValue::Number(_)
-                    );
-                (consume, fields > 1)
+                    ))
             }
-            _ => return Err(CellError::Value.into()),
-        };
-        if show {
-            return Err(self.host.unsupported(
-                CapabilityId::FunctionAdapter,
-                crate::eval::limits::EvaluationReasonError::PivotFieldHeaderPublication,
-            ));
+            _ => Err(CellError::Value.into()),
         }
-        Ok(consume)
     }
 
     /// Collect grouping keys and check the budget before building an axis hierarchy.
@@ -113,8 +108,8 @@ impl<'h, 'call, 'workbook> PivotExecutor<'h, 'call, 'workbook> {
         measures: usize,
     ) -> FunctionResult<(i64, Vec<i64>)> {
         let fields = axis.keys.cols();
-        let depth = option(self.host, total_index)?.unwrap_or(fields as i64);
-        if depth.unsigned_abs() > fields as u64 {
+        let depth = option(self.host, total_index)?;
+        if depth.is_some_and(|depth| depth.unsigned_abs() > fields as u64) {
             return Err(CellError::Value.into());
         }
         let mut sorts = reserve(self.host, fields)?;
@@ -144,6 +139,14 @@ impl<'h, 'call, 'workbook> PivotExecutor<'h, 'call, 'workbook> {
                 append(&mut sorts, field as i64)?;
             }
         }
+        // Excel's default uses grand totals and adds subtotals for aggregate sorting.
+        let depth = depth.unwrap_or_else(|| {
+            if sorts.iter().any(|sort| sort.unsigned_abs() > fields as u64) {
+                fields as i64
+            } else {
+                1
+            }
+        });
         Ok((depth, sorts))
     }
 
@@ -268,7 +271,13 @@ impl<'h, 'call, 'workbook> PivotExecutor<'h, 'call, 'workbook> {
     }
 
     /// Copy one grouping label with host text accounting or generate a total marker.
-    fn label(&mut self, axis: &PivotAxis, index: usize, field: usize) -> FunctionResult<CellValue> {
+    fn label(
+        &mut self,
+        axis: &PivotAxis,
+        index: usize,
+        field: usize,
+        has_subtotals: bool,
+    ) -> FunctionResult<CellValue> {
         let group = axis.groups.get(index).ok_or(CellError::Value)?;
         if field < group.depth {
             let row = *axis
@@ -281,17 +290,15 @@ impl<'h, 'call, 'workbook> PivotExecutor<'h, 'call, 'workbook> {
                 .get(row, field)
                 .map_err(|error| matrices::failure(self.host, error))?;
             Ok(normalized(self.host.copy_cell_value(value)?))
-        } else if field == group.depth {
-            generated_text(
-                self.host,
-                &[crate::model::TextRef::Utf8(if group.depth == 0 {
-                    "Total"
-                } else {
-                    "Subtotal"
-                })],
-            )
+        } else if group.depth == 0 && field == 0 {
+            let label = if has_subtotals {
+                "Grand Total"
+            } else {
+                "Total"
+            };
+            generated_text(self.host, &[crate::model::TextRef::Utf8(label)])
         } else {
-            Ok(CellValue::Blank)
+            generated_text(self.host, &[])
         }
     }
 
@@ -433,7 +440,7 @@ impl<'h, 'call, 'workbook> PivotExecutor<'h, 'call, 'workbook> {
             4 => PivotRelativeTo::ParentRow,
             _ => return Err(CellError::Value.into()),
         };
-        let consume = self.headers(row_shape.rows, row_shape.columns.max(col_shape.columns))?;
+        let consume = self.consumes_header(row_shape.rows)?;
         let included = WholeCollection::at(9).selected_rows(
             self.host,
             row_shape.rows,
@@ -516,25 +523,33 @@ impl<'h, 'call, 'workbook> PivotExecutor<'h, 'call, 'workbook> {
                 .as_ref()
                 .map(|(_, values)| values.as_slice()),
         )?;
+        let subtotals_in = |axis: &PivotAxis, layout: &[usize]| {
+            layout.iter().any(|&index| {
+                axis.groups
+                    .get(index)
+                    .is_some_and(|group| group.depth > 0 && group.depth < axis.keys.cols())
+            })
+        };
+        let row_subtotals = subtotals_in(&rows, &row_layout);
+        let col_subtotals = subtotals_in(&columns, &col_layout);
+
         let mut output = reserve(self.host, count)?;
         for field in 0..columns.keys.cols() {
             for _ in 0..rows.keys.cols() {
-                let corner = if measures > 1 {
-                    generated_text(self.host, &[])?
-                } else {
-                    CellValue::Blank
-                };
-                append(&mut output, corner)?;
+                append(&mut output, generated_text(self.host, &[])?)?;
             }
             for &column in &col_layout {
                 for _ in 0..measures {
-                    append(&mut output, self.label(&columns, column, field)?)?;
+                    append(
+                        &mut output,
+                        self.label(&columns, column, field, col_subtotals)?,
+                    )?;
                 }
             }
         }
         for &row in &row_layout {
             for field in 0..rows.keys.cols() {
-                append(&mut output, self.label(&rows, row, field)?)?;
+                append(&mut output, self.label(&rows, row, field, row_subtotals)?)?;
             }
             for &column in &col_layout {
                 let column_group = columns.groups.get(column).ok_or(CellError::Value)?;

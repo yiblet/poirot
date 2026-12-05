@@ -136,6 +136,8 @@ mod table_column;
 mod table_filter_column;
 mod table_filter_values;
 mod table_style_info;
+mod totals_row_formula;
+mod totals_row_function;
 /// Lossless saved scalar serialization.
 pub mod value_wire;
 mod workbook_records;
@@ -164,6 +166,8 @@ pub use table_column::TableColumn;
 pub use table_filter_column::TableFilterColumn;
 pub use table_filter_values::TableFilterValues;
 pub use table_style_info::TableStyleInfo;
+pub use totals_row_formula::TotalsRowFormula;
+pub use totals_row_function::TotalsRowFunction;
 pub use workbook_records::NamedRange;
 pub use worksheet_records::{SheetPresentation, SheetVisibility};
 pub use worksheet_table::WorksheetTable;

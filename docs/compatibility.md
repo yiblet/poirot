@@ -67,7 +67,7 @@ These available functions have restrictions that may affect your workbook:
 | `SHEETS`, `ISFORMULA`, `FORMULATEXT` | `SHEETS` counts worksheets; chart, macro and dialog sheets are unsupported. `ISFORMULA` and `FORMULATEXT` inspect stored or scenario-edited formula text without calculating the referenced formula, and update when that text changes. | [Formula metadata tests](https://github.com/yiblet/poirot/blob/master/tests/eval_formula_metadata.rs) |
 | `CELL` | Requires an explicit reference; ranges use the upper-left cell. Supports `address`, `row`, `col`, `contents`, `type`, `prefix`, `format`, `color` and `parentheses`. Format requests accept recognized format strings only; `parentheses` always returns 0, even for formats using parentheses. Other formats, filename, protection and width are unsupported. | [Cell information tests](https://github.com/yiblet/poirot/blob/master/tests/eval_cell_information.rs) |
 | `GROUPBY` | Supports builtin aggregators, lists of builtins supplied with `HSTACK` or `VSTACK`, and a single unary `LAMBDA` over each selected group. Sort by grouping fields or aggregate values. | [Grouping tests](https://github.com/yiblet/poirot/blob/master/tests/eval_grouping.rs) |
-| `PIVOTBY` | Groups rows and columns with multiple grouping fields, multiple value columns and one aggregator, such as `SUM` or a unary `LAMBDA`. Supports totals, sorting by fields or aggregate values, filtering and relative modes 0–4 for `PERCENTOF` or a two-argument `LAMBDA`. With multiple value columns, each column group lists the measures in source order. Column subtotal and grand-total cells are empty in that layout. `field_headers=0` uses all rows as data; `1` skips the first row. Automatic header detection requires one field per axis. Output field headers and reducer vectors are unsupported. | [Pivot tests](https://github.com/yiblet/poirot/blob/master/tests/eval_pivotby.rs) |
+| `PIVOTBY` | Groups rows and columns with multiple grouping fields, multiple value columns and one aggregator, such as `SUM` or a unary `LAMBDA`. Supports totals, sorting by fields or aggregate values, filtering and relative modes 0–4 for `PERCENTOF` or a two-argument `LAMBDA`. With multiple value columns, each column group lists the measures in source order. Column subtotal and grand-total cells are empty in that layout. `field_headers=0` uses all rows as data; `1` skips the first row. Automatic mode detects source headers and displays the column grouping labels. Explicit field-header output and reducer vectors are unsupported. | [Pivot tests](https://github.com/yiblet/poirot/blob/master/tests/eval_pivotby.rs) |
 | `FILTERXML` | XPath paths with simple predicates return a vertical array; numeric/date text uses the evaluation locale. Unrestricted XPath, DTDs and namespace prefixes that change meaning within a document are unsupported. Input, query and output limits apply even without application quotas; see the [query contract](https://github.com/yiblet/poirot/blob/master/crates/poirot-functions/src/text/xml/query.rs). | [XML tests](https://github.com/yiblet/poirot/blob/master/tests/eval_filterxml.rs) |
 
 ## Regex backends
@@ -206,8 +206,9 @@ them to rendered colors.
 
 XLSX import and export preserve table identity, bounds, column captions, and
 header and totals row presence. They also retain table style names and display
-flags, calculated-column formula definitions, and table AutoFilter controls with
-value-list and blank criteria. Cell formulas are stored separately. Poirot saves
+flags, calculated-column formula definitions, per-column totals functions, labels and
+custom formulas, and table AutoFilter controls with value-list and blank criteria.
+Cell formulas are stored separately. Poirot saves
 filter definitions without applying them to worksheet rows. Custom table-style
 definitions, other filter criteria, sort state, and table extensions are outside
 this preservation scope. A worksheet containing tables cannot be duplicated.

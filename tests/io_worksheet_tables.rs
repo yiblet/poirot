@@ -475,6 +475,103 @@ fn current_row_selectors_use_the_formula_row_and_plain_local_columns_use_data_ro
 }
 
 #[test]
+fn unqualified_table_column_intersects_in_arithmetic_but_not_sum() {
+    use poirot::eval::{EvaluationOutcome, run_formula};
+    use poirot::model::CellValue;
+
+    // Microsoft documents row-wise multiplication in "Qualifying structured
+    // references in calculated columns". The two source amounts are 3 and 7.
+    let mut book = read_workbook_bytes::<Workbook>(FIXTURE).unwrap();
+    for (address, formula, expected) in [
+        ("B2", "[Amount]*2", 6.),
+        ("B3", "[Amount]*2", 14.),
+        ("B4", "SUM([Amount])", 10.),
+    ] {
+        let result = run_formula(
+            &book,
+            0,
+            address.parse().unwrap(),
+            formula,
+            Default::default(),
+            Default::default(),
+        );
+        let EvaluationOutcome::Complete { value, .. } = result else {
+            panic!("{result:?}");
+        };
+        assert_eq!(value, CellValue::Number(expected));
+        book.sheet_mut(0)
+            .unwrap()
+            .set_formula(address, formula)
+            .unwrap();
+    }
+    book.recalculate().unwrap();
+    for (address, expected) in [("B2", 6.), ("B3", 14.), ("B4", 10.)] {
+        assert_eq!(
+            book.stored_cell("Data", address).unwrap().unwrap().value,
+            CellValue::Number(expected)
+        );
+    }
+}
+
+#[test]
+fn table_arithmetic_in_array_consumers_keeps_every_data_row() {
+    use poirot::model::CellValue;
+
+    // Both forms square the complete data column before SUMPRODUCT sums it.
+    // The data contains 3 and 7, so the expected result is 9 + 49.
+    for formula in [
+        "SUMPRODUCT([Amount]*[Amount])",
+        "SUMPRODUCT([[#Data],[Amount]]*[[#Data],[Amount]])",
+    ] {
+        let mut book = read_workbook_bytes::<Workbook>(FIXTURE).unwrap();
+        book.sheet_mut(0)
+            .unwrap()
+            .set_formula("B2", formula)
+            .unwrap();
+        book.recalculate().unwrap();
+        assert_eq!(
+            book.stored_cell("Data", "B2").unwrap().unwrap().value,
+            CellValue::Number(58.),
+            "{formula}"
+        );
+    }
+}
+
+#[test]
+fn short_calculated_column_formulas_track_row_edits_after_reopening() {
+    use poirot::calculation::EvaluationContext;
+    use poirot::model::CellValue;
+
+    let mut book = read_workbook_bytes::<Workbook>(FIXTURE).unwrap();
+    let sheet = book.sheet_mut(0).unwrap();
+    for at in ["B2", "B3"] {
+        sheet.set_formula(at, "[Amount]*2").unwrap();
+    }
+    let bytes = write_xlsx_to_buffer(&book).unwrap();
+    let reopened = read_workbook_bytes::<Workbook>(&bytes).unwrap();
+    let context = EvaluationContext::default();
+    for book in [book, reopened] {
+        let mut scenario = book.overlay().build().unwrap();
+        let input = scenario.target("Data!A3").unwrap();
+        let first = scenario.target("Data!B2").unwrap();
+        let second = scenario.target("Data!B3").unwrap();
+        {
+            let mut eval = scenario.evaluation(&context).unwrap();
+            assert_eq!(eval.cell(first).unwrap(), CellValue::Number(6.));
+            assert_eq!(eval.cell(second).unwrap(), CellValue::Number(14.));
+        }
+        scenario.set_value(input, 9.).unwrap();
+        assert_eq!(
+            scenario.cached_value(first).as_deref(),
+            Some(&CellValue::Number(6.))
+        );
+        let mut eval = scenario.evaluation(&context).unwrap();
+        assert_eq!(eval.cell(first).unwrap(), CellValue::Number(6.));
+        assert_eq!(eval.cell(second).unwrap(), CellValue::Number(18.));
+    }
+}
+
+#[test]
 fn current_row_formulas_reopen_and_invalidate_only_the_edited_row() {
     use poirot::calculation::EvaluationContext;
     use poirot::model::CellValue;
@@ -1354,4 +1451,258 @@ fn table_growth_refuses_partial_and_conflicting_edits_atomically() {
         array.sheet_mut(0).unwrap().grow_table_rows("Sales", 1),
         Err(Error::ArrayFormula { .. })
     ));
+}
+
+#[test]
+fn table_edits_match_fresh_and_reopened_indirect_spills_at_each_checkpoint() {
+    use poirot::calculation::{EvaluationContext, Overlay};
+    use poirot::model::CellValue;
+
+    let mut book = growable_table("A2*2", "B3", false);
+    let sheet = book.sheet_mut(0).unwrap();
+    for (address, formula) in [
+        ("F2", r#"INDIRECT("Sales[Amount]")"#),
+        ("H2", "SUM(Sales[Amount])"),
+        ("H3", "ROWS(F2#)"),
+    ] {
+        sheet.set_formula(address, formula).unwrap();
+    }
+    let mut scenario = Overlay::with_workbook(book.clone()).build().unwrap();
+    let context = EvaluationContext::default();
+
+    for (stage, total, rows, first, second, third) in [
+        (0, 10.0, 2.0, 3.0.into(), 7.0, CellValue::Blank),
+        (1, 14.0, 2.0, 3.0.into(), 11.0, CellValue::Blank),
+        (2, 27.0, 3.0, 3.0.into(), 11.0, 13.0.into()),
+        (3, 24.0, 3.0, 0.0.into(), 11.0, 13.0.into()),
+    ] {
+        let sheet = book.sheet_mut(0).unwrap();
+        match stage {
+            1 => {
+                sheet.set_value("A3", 11.0).unwrap();
+                scenario
+                    .set_value(scenario.target("Data!A3").unwrap(), 11.0)
+                    .unwrap();
+            }
+            2 => {
+                // Structural edits require a new overlay over the expanded table.
+                sheet.grow_table_rows("Sales", 1).unwrap();
+                sheet.set_value("A4", 13.0).unwrap();
+                scenario = Overlay::with_workbook(book.clone()).build().unwrap();
+            }
+            3 => {
+                sheet.remove("A2").unwrap();
+                scenario
+                    .remove_cell(scenario.target("Data!A2").unwrap())
+                    .unwrap();
+            }
+            _ => {}
+        }
+        let outputs = [
+            ("Data!H2", total.into()),
+            ("Data!H3", rows.into()),
+            ("Data!F2", first),
+            ("Data!F3", second.into()),
+            ("Data!F4", third),
+        ];
+
+        {
+            let mut fresh = book.evaluation().build().unwrap();
+            let targets = outputs
+                .each_ref()
+                .map(|(address, _)| scenario.target(address).unwrap());
+            let mut retained = scenario.evaluation(&context).unwrap();
+            for ((address, expected), target) in outputs.iter().zip(targets) {
+                assert_eq!(
+                    &retained.cell(target).unwrap(),
+                    expected,
+                    "incremental {stage} {address}"
+                );
+                assert_eq!(
+                    &fresh.cell(target).unwrap(),
+                    expected,
+                    "fresh {stage} {address}"
+                );
+            }
+        }
+
+        let bytes = scenario.save_xlsx().to_buffer().unwrap();
+        let mut reopened = read_workbook_bytes::<Workbook>(&bytes).unwrap();
+        let last = if rows == 2.0 { "F3" } else { "F4" };
+        assert_eq!(
+            reopened
+                .sheet(0)
+                .unwrap()
+                .spill_extent("F2".parse().unwrap()),
+            Some(last.parse().unwrap()),
+            "reopened extent at checkpoint {stage}"
+        );
+        reopened.recalculate().unwrap();
+        for (address, expected) in &outputs {
+            let (_, cell) = address.split_once('!').unwrap();
+            let actual = reopened
+                .stored_cell("Data", cell)
+                .unwrap()
+                .map_or(CellValue::Blank, |cell| cell.value.clone());
+            assert_eq!(&actual, expected, "reopened {stage} {address}");
+        }
+    }
+}
+
+#[test]
+fn table_totals_choices_and_custom_formulas_survive_round_trips() {
+    use poirot::model::{CellValue, TotalsRowFunction};
+
+    // The worksheet formulas and table definitions are separate TableColumn records.
+    // https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.spreadsheet.tablecolumn
+    let input = rewrite_table(|xml| {
+        xml.replace(r#"ref="A1:B4""#, r#"ref="A1:D4""#)
+            .replace(r#"<tableColumns count="2">"#, r#"<tableColumns count="4">"#)
+            .replace(
+                r#"<tableColumn id="1" name="Amount"/>"#,
+                r#"<tableColumn id="1" name="Amount" totalsRowFunction="custom"><totalsRowFormula array="0">MAX(Sales[Amount])-MIN(Sales[Amount])</totalsRowFormula></tableColumn>"#,
+            )
+            .replace(
+                r#"<tableColumn id="2" name="Twice"/>"#,
+                concat!(
+                    r#"<tableColumn id="2" name="Twice" totalsRowFunction="sum"/>"#,
+                    r#"<tableColumn id="3" name="Quantity" totalsRowFunction="count"/>"#,
+                    r#"<tableColumn id="4" name="Label" totalsRowLabel="Grand &amp; total"/>"#,
+                ),
+            )
+    });
+    let mut book = read_workbook_bytes::<Workbook>(&input).unwrap();
+    let sheet = book.sheet_mut(0).unwrap();
+    sheet.set_value("C1", "Quantity").unwrap();
+    sheet.set_value("C2", 1).unwrap();
+    sheet.set_value("C3", 2).unwrap();
+    sheet.set_value("D1", "Label").unwrap();
+    sheet.remove("D2").unwrap();
+    sheet
+        .set_formula("A4", "MAX(Sales[Amount])-MIN(Sales[Amount])")
+        .unwrap();
+    sheet
+        .set_formula("B4", "SUBTOTAL(109,Sales[Twice])")
+        .unwrap();
+    sheet
+        .set_formula("C4", "SUBTOTAL(103,Sales[Quantity])")
+        .unwrap();
+    sheet.set_value("D4", "Grand & total").unwrap();
+    book.recalculate().unwrap();
+    let sheet = book.sheet(0).unwrap();
+    let totals = [
+        ("A4", CellValue::Number(4.)),
+        ("B4", CellValue::Number(20.)),
+        ("C4", CellValue::Number(2.)),
+        ("D4", CellValue::Text("Grand & total".into())),
+    ];
+    for (address, expected) in &totals {
+        assert_eq!(&sheet.get(*address).unwrap().unwrap().value, expected);
+    }
+    let table = &sheet.tables()[0];
+    let amount = &table.columns[0];
+    assert_eq!(amount.totals_function, Some(TotalsRowFunction::Custom));
+    let formula = amount.totals_formula.as_ref().unwrap();
+    assert_eq!(formula.array, Some(false));
+    assert_eq!(formula.text, "MAX(Sales[Amount])-MIN(Sales[Amount])");
+    assert_eq!(
+        table.columns[1].totals_function,
+        Some(TotalsRowFunction::Sum)
+    );
+    assert_eq!(
+        table.columns[2].totals_function,
+        Some(TotalsRowFunction::Count)
+    );
+    assert_eq!(
+        table.columns[3].totals_label.as_deref(),
+        Some("Grand & total")
+    );
+
+    let xlsx = write_xlsx_to_buffer(&book).unwrap();
+    let mut package = zip::ZipArchive::new(Cursor::new(&xlsx)).unwrap();
+    let mut xml = String::new();
+    package
+        .by_name("xl/tables/table1.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    assert!(xml.contains(r#"totalsRowFunction="custom"><totalsRowFormula array="0">MAX(Sales[Amount])-MIN(Sales[Amount])</totalsRowFormula>"#));
+    assert!(xml.contains(r#"name="Twice" totalsRowFunction="sum""#));
+    assert!(xml.contains(r#"name="Quantity" totalsRowFunction="count""#));
+    assert!(xml.contains(r#"name="Label" totalsRowLabel="Grand &amp; total""#));
+
+    for mut restored in [
+        read_workbook_bytes::<Workbook>(&xlsx).unwrap(),
+        Workbook::restore_snapshot()
+            .from_bytes(&book.save_snapshot().to_buffer().unwrap())
+            .unwrap()
+            .into_evaluation(Default::default())
+            .unwrap()
+            .evaluation
+            .into_workbook(),
+    ] {
+        let reopened = restored.sheet(0).unwrap();
+        assert_eq!(reopened.tables(), sheet.tables());
+        for (address, expected) in &totals {
+            assert_eq!(&reopened.get(*address).unwrap().unwrap().value, expected);
+        }
+        restored.sheet_mut(0).unwrap().set_value("A3", 11).unwrap();
+        restored.recalculate().unwrap();
+        assert_eq!(
+            restored.stored_cell("Data", "A4").unwrap().unwrap().value,
+            CellValue::Number(8.)
+        );
+    }
+}
+
+#[test]
+fn invalid_totals_modes_and_duplicate_formulas_are_rejected() {
+    for totals in [
+        r#"totalsRowFunction="median"><totalsRowFormula>1</totalsRowFormula>"#,
+        r#"totalsRowFunction="custom"><totalsRowFormula>1</totalsRowFormula><totalsRowFormula>2</totalsRowFormula>"#,
+    ] {
+        let input = rewrite_table(|xml| {
+            xml.replace(
+                r#"<tableColumn id="1" name="Amount"/>"#,
+                &format!(r#"<tableColumn id="1" name="Amount" {totals}</tableColumn>"#),
+            )
+        });
+        assert!(matches!(
+            read_workbook_bytes::<Workbook>(&input),
+            Err(IoError::Model(
+                poirot_io::ModelError::InvalidWorksheetTable { .. }
+            ))
+        ));
+    }
+}
+
+#[test]
+fn totals_definition_text_counts_toward_the_export_source_limit() {
+    use poirot_io::{ExportLimitError, WriteOptions, plan_xlsx_export};
+
+    let baseline = read_workbook_bytes::<Workbook>(FIXTURE).unwrap();
+    let max_source_bytes = plan_xlsx_export(&baseline, WriteOptions::default())
+        .unwrap()
+        .source_bytes();
+    let payload = "x".repeat(512);
+    for column in [
+        format!(r#"<tableColumn id="1" name="Amount" totalsRowLabel="{payload}"/>"#),
+        format!(
+            r#"<tableColumn id="1" name="Amount" totalsRowFunction="custom"><totalsRowFormula>"{payload}"</totalsRowFormula></tableColumn>"#
+        ),
+    ] {
+        let input =
+            rewrite_table(|xml| xml.replace(r#"<tableColumn id="1" name="Amount"/>"#, &column));
+        let book = read_workbook_bytes::<Workbook>(&input).unwrap();
+        assert!(matches!(
+            plan_xlsx_export(
+                &book,
+                WriteOptions {
+                    max_source_bytes,
+                    ..Default::default()
+                }
+            ),
+            Err(IoError::Limit(ExportLimitError::SourceBytes { .. }))
+        ));
+    }
 }
