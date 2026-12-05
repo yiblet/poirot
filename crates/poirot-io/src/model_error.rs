@@ -10,6 +10,9 @@ pub enum ModelError {
     /// Worksheet filter rectangle or column offsets are invalid.
     #[error("invalid worksheet AutoFilter")]
     InvalidWorksheetAutoFilter,
+    /// Worksheet storage does not implement the worksheet AutoFilter import hook.
+    #[error("worksheet AutoFilter storage is unsupported")]
+    UnsupportedWorksheetAutoFilter,
     /// At least one merged range is inverted, degenerate or overlapping.
     #[error("invalid or overlapping merged ranges")]
     InvalidMergedRanges,

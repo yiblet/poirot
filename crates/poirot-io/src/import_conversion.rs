@@ -173,7 +173,16 @@ fn read_xlsx<W: WorkbookSink<Sheet: SheetSink>>(
             }
         }
         if let Some(filter) = features.auto_filter {
-            sheet.import_auto_filter(filter)?;
+            match sheet.import_auto_filter(filter) {
+                Err(crate::ModelError::UnsupportedWorksheetAutoFilter) => warnings.push(ImportDiagnostic {
+                    kind: ImportDiagnosticKind::OmittedFeatures,
+                    detail: format!(
+                        "worksheet AutoFilter omitted from {:?} because worksheet storage does not support it",
+                        identity.name
+                    ),
+                }),
+                result => result?,
+            }
         }
         for table in tables {
             sheet.import_table(table)?;
@@ -373,6 +382,18 @@ mod tests {
         assert!(warnings.iter().any(|warning| {
             warning.kind == ImportDiagnosticKind::OmittedFeatures
                 && warning.detail.contains("worksheet merged ranges omitted")
+        }));
+    }
+
+    #[test]
+    fn import_keeps_workbook_when_sink_omits_auto_filter() {
+        let bytes = include_bytes!("../../../tests/assets/XlsxWriter/autofilter02.xlsx");
+        let book: Workbook = read_workbook_bytes(bytes).unwrap();
+        assert!(book.sheet(0).is_some());
+        let warnings = book.file_metadata.unwrap().import_warnings;
+        assert!(warnings.iter().any(|warning| {
+            warning.kind == ImportDiagnosticKind::OmittedFeatures
+                && warning.detail.contains("worksheet AutoFilter omitted")
         }));
     }
 }
