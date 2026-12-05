@@ -13,6 +13,9 @@ pub enum WorkbookFeatureError {
     /// Invalid text representation.
     #[error("invalid text representation")]
     InvalidTextRepresentation,
+    /// The worksheet filter database name is reserved for generated Excel metadata.
+    #[error("_xlnm._FilterDatabase is reserved for worksheet AutoFilter metadata")]
+    ReservedWorksheetFilterName,
     /// Cannot export workbook without a visible worksheet.
     #[error("cannot export workbook without a visible worksheet")]
     MissingVisibleWorksheet,

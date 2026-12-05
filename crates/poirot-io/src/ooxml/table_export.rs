@@ -4,11 +4,14 @@ use super::budget::next_total;
 use super::package::Package;
 use super::text;
 use super::xml::{events, part, write_event, xml};
-use crate::{IoError, TableAutoFilter, TotalsRowFunction, WorksheetTable, WriteOptions};
+use crate::{
+    CellAddress, IoError, TableFilterColumn, TotalsRowFunction, WorksheetTable, WriteOptions,
+};
 use quick_xml::{
     Writer,
     events::{BytesEnd, BytesStart, BytesText, Event},
 };
+use std::io::Write;
 
 const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const RELATIONSHIPS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -106,7 +109,7 @@ fn encode(table: &WorksheetTable) -> Result<Vec<u8>, IoError> {
     }
     write_event(&mut writer, Event::Start(root))?;
     if let Some(filter) = &table.auto_filter {
-        write_filter(&mut writer, filter)?;
+        write_filter(&mut writer, filter.range, &filter.columns)?;
     }
     let mut columns = BytesStart::new("tableColumns");
     let count = table.columns.len().to_string();
@@ -210,18 +213,22 @@ fn push_flag(element: &mut BytesStart<'_>, name: &str, value: Option<bool>) {
     }
 }
 
-/// Write table filter controls and retained value criteria in schema order.
-fn write_filter(writer: &mut Writer<Vec<u8>>, filter: &TableAutoFilter) -> Result<(), IoError> {
+/// Write AutoFilter controls and retained value criteria in schema order.
+pub(super) fn write_filter<W: Write>(
+    writer: &mut Writer<W>,
+    range: Option<(CellAddress, CellAddress)>,
+    columns: &[TableFilterColumn],
+) -> Result<(), IoError> {
     let mut root = BytesStart::new("autoFilter");
-    if let Some((first, last)) = filter.range {
+    if let Some((first, last)) = range {
         let range = format!("{first}:{last}");
         root.push_attribute(("ref", range.as_str()));
     }
-    if filter.columns.is_empty() {
+    if columns.is_empty() {
         return write_event(writer, Event::Empty(root));
     }
     write_event(writer, Event::Start(root))?;
-    for column in &filter.columns {
+    for column in columns {
         let mut node = BytesStart::new("filterColumn");
         let index = column.index.to_string();
         node.push_attribute(("colId", index.as_str()));
@@ -250,7 +257,6 @@ fn write_filter(writer: &mut Writer<Vec<u8>>, filter: &TableAutoFilter) -> Resul
 fn append(bytes: &[u8], root: &str, payload: &[u8]) -> Result<Vec<u8>, IoError> {
     let mut reader = events(bytes);
     let mut writer = Writer::new(Vec::new());
-    use std::io::Write;
     loop {
         let event = reader.read_event().map_err(xml)?;
         match &event {

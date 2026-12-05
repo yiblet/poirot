@@ -141,6 +141,7 @@ mod totals_row_function;
 /// Lossless saved scalar serialization.
 pub mod value_wire;
 mod workbook_records;
+mod worksheet_auto_filter;
 mod worksheet_records;
 mod worksheet_table;
 pub use address::{CellAddress, MAX_COLUMNS, MAX_ROWS};
@@ -169,6 +170,7 @@ pub use table_style_info::TableStyleInfo;
 pub use totals_row_formula::TotalsRowFormula;
 pub use totals_row_function::TotalsRowFunction;
 pub use workbook_records::NamedRange;
+pub use worksheet_auto_filter::WorksheetAutoFilter;
 pub use worksheet_records::{SheetPresentation, SheetVisibility};
 pub use worksheet_table::WorksheetTable;
 

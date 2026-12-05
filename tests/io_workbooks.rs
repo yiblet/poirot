@@ -25,6 +25,85 @@ fn cell<'a>(w: &'a Workbook, s: &str) -> &'a Cell {
 }
 
 #[test]
+fn lexical_names_are_encoded_in_worksheet_and_defined_name_formulas() {
+    use poirot::model::CellValue;
+
+    // MS-XLSX §2.2.2 defines the lexical parameter and optional declarations.
+    // https://learn.microsoft.com/en-us/openspecs/office_standards/ms-xlsx/3d025add-118d-4413-9856-ab65712ec1b0
+    // The outer amount is 3 and the inner amount is 4, used twice in AddAmount.
+    let mut book = Workbook::new();
+    book.add_sheet("Data").unwrap();
+    book.define_name(
+        "AddAmount",
+        "LAMBDA(amount,[extra],IF(ISOMITTED(extra),amount,amount+extra))",
+        None,
+    )
+    .unwrap();
+    book.sheet_mut(0)
+        .unwrap()
+        .set_formula("A1", "LET(amount,3,add,LAMBDA(amount,AddAmount(amount,amount)),add(amount+1)+AddAmount(amount))")
+        .unwrap();
+
+    book.define_name("outside", "7", Some(0)).unwrap();
+    book.define_name("PlusOne", "LAMBDA(x,x+1)", None).unwrap();
+    let sheet = book.sheet_mut(0).unwrap();
+    for (at, formula) in [
+        ("A2", "LET(rate,3,rate*2)"),
+        ("A3", "LAMBDA(x,x+1)(4)"),
+        ("A4", "LAMBDA(x,[y],IF(ISOMITTED(y),x,y))(4)"),
+        ("A5", "PlusOne(4)"),
+        ("A6", "LET(outside,2,Data!outside+outside)"),
+    ] {
+        sheet.set_formula(at, formula).unwrap();
+    }
+
+    let bytes = write_xlsx_to_buffer(&book).unwrap();
+    let worksheet = xml(&bytes, "xl/worksheets/sheet1.xml").replace("&apos;", "'");
+    let workbook = xml(&bytes, "xl/workbook.xml");
+    assert!(
+        worksheet.contains("_xlfn.LET(_xlpm.amount,3,_xlpm.add,_xlfn.LAMBDA(_xlpm.amount,ADDAMOUNT(_xlpm.amount,_xlpm.amount)),_xlpm.ADD(_xlpm.amount+1)+ADDAMOUNT(_xlpm.amount))"),
+        "{worksheet}"
+    );
+    assert!(
+        workbook.contains("_xlfn.LAMBDA(_xlpm.amount,_xlop.extra,IF"),
+        "{workbook}"
+    );
+    assert!(
+        workbook.contains("IF(_xlfn.ISOMITTED(_xlpm.extra),_xlpm.amount,_xlpm.amount+_xlpm.extra)"),
+        "{workbook}"
+    );
+    for stored in [
+        "_xlfn.LET(_xlpm.rate,3,_xlpm.rate*2)",
+        "_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1)(4)",
+        "_xlfn.LAMBDA(_xlpm.x,_xlop.y,IF(_xlfn.ISOMITTED(_xlpm.y),_xlpm.x,_xlpm.y))(4)",
+        "'Data'!outside+_xlpm.outside",
+    ] {
+        assert!(worksheet.contains(stored), "{stored}: {worksheet}");
+    }
+    assert!(workbook.contains("_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1)"));
+    let mut reopened = read_workbook_bytes::<Workbook>(&bytes).unwrap();
+    reopened.recalculate().unwrap();
+    for (at, expected) in [
+        ("A1", 11.),
+        ("A2", 6.),
+        ("A3", 5.),
+        ("A4", 4.),
+        ("A5", 5.),
+        ("A6", 9.),
+    ] {
+        assert_eq!(
+            reopened.stored_cell("Data", at).unwrap().unwrap().value,
+            CellValue::Number(expected),
+            "{at}"
+        );
+    }
+    let saved_again = write_xlsx_to_buffer(&reopened).unwrap();
+    for path in ["xl/worksheets/sheet1.xml", "xl/workbook.xml"] {
+        assert!(!xml(&saved_again, path).contains("_xlpm._xlpm."));
+    }
+}
+
+#[test]
 fn real_poi_xls_and_xlsx_preserve_sparse_values_and_empty_sheets() {
     for file in ["SimpleMultiCell.xlsx", "SimpleMultiCell.xls"] {
         let w = read_workbook::<poirot::model::Workbook>(
@@ -308,80 +387,141 @@ fn file_and_buffer_routes_retain_the_same_workbook_and_warnings() {
 }
 
 #[test]
-fn lexical_names_are_encoded_in_worksheet_and_defined_name_formulas() {
-    use poirot::model::CellValue;
+fn worksheet_auto_filter_survives_xlsx_and_snapshot_round_trips() {
+    // Fixture provenance and redistribution license are in assets/XlsxWriter.
+    let bytes = include_bytes!("assets/XlsxWriter/autofilter02.xlsx");
+    let mut workbook = read_workbook_bytes::<Workbook>(bytes).unwrap();
+    let input = workbook.sheet(0).unwrap();
+    assert!(input.tables().is_empty());
+    let filter = input.auto_filter().unwrap();
+    assert_eq!((filter.first, filter.last), (address("A1"), address("D51")));
+    assert_eq!(filter.columns[0].index, 0);
+    assert_eq!(filter.columns[0].filters.as_ref().unwrap().values, ["East"]);
+    assert!(input.row_visibility(3).manually_hidden);
+    assert!(!input.row_visibility(1).manually_hidden);
 
-    // MS-XLSX §2.2.2 defines the lexical parameter and optional declarations.
-    // https://learn.microsoft.com/en-us/openspecs/office_standards/ms-xlsx/3d025add-118d-4413-9856-ab65712ec1b0
-    // The outer amount is 3 and the inner amount is 4, used twice in AddAmount.
-    let mut book = Workbook::new();
-    book.add_sheet("Data").unwrap();
-    book.define_name(
-        "AddAmount",
-        "LAMBDA(amount,[extra],IF(ISOMITTED(extra),amount,amount+extra))",
-        None,
-    )
-    .unwrap();
-    book.sheet_mut(0)
+    let restored = Workbook::restore_snapshot()
+        .from_bytes(&workbook.save_snapshot().to_buffer().unwrap())
         .unwrap()
-        .set_formula("A1", "LET(amount,3,add,LAMBDA(amount,AddAmount(amount,amount)),add(amount+1)+AddAmount(amount))")
+        .into_evaluation(Default::default())
+        .unwrap()
+        .evaluation
+        .into_workbook();
+    assert_eq!(restored.sheet(0).unwrap(), input);
+    workbook.rename_sheet(0, "Bob's Sales").apply().unwrap();
+
+    let output = write_xlsx_to_buffer(&workbook).unwrap();
+    let sheet_xml = xml(&output, "xl/worksheets/sheet1.xml");
+    assert!(sheet_xml.contains(r#"<sheetPr filterMode="1""#));
+    assert!(sheet_xml.contains(r#"<autoFilter ref="A1:D51"><filterColumn colId="0"><filters><filter val="East"/></filters></filterColumn></autoFilter>"#));
+    let book_xml = xml(&output, "xl/workbook.xml").replace("&apos;", "'");
+    assert!(book_xml.contains(r#"<definedName name="_xlnm._FilterDatabase" localSheetId="0" hidden="1">'Bob''s Sales'!$A$1:$D$51</definedName>"#));
+    let reopened = read_workbook_bytes::<Workbook>(&output).unwrap();
+    let expected = workbook.sheet(0).unwrap();
+    let reopened = reopened.sheet(0).unwrap();
+    assert_eq!(reopened.auto_filter(), expected.auto_filter());
+    assert_eq!(
+        reopened.row_visibility_entries().collect::<Vec<_>>(),
+        expected.row_visibility_entries().collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn worksheet_auto_filter_rejects_out_of_range_column_offsets() {
+    use poirot::model::{TableFilterColumn, WorksheetAutoFilter};
+
+    let mut workbook = Workbook::new();
+    let sheet = workbook.add_sheet("Data").unwrap();
+    let mut filter = WorksheetAutoFilter {
+        first: address("A1"),
+        last: address("B3"),
+        columns: vec![TableFilterColumn {
+            index: 1,
+            hidden_button: Some(true),
+            show_button: Some(false),
+            filters: None,
+        }],
+    };
+    sheet.set_auto_filter(Some(filter.clone())).unwrap();
+    filter.last = address("A3");
+    assert!(sheet.set_auto_filter(Some(filter)).is_err());
+    let output = write_xlsx_to_buffer(&workbook).unwrap();
+    let sheet_xml = xml(&output, "xl/worksheets/sheet1.xml");
+    assert!(sheet_xml.contains(r#"<autoFilter ref="A1:B3"><filterColumn colId="1" hiddenButton="1" showButton="0"/></autoFilter>"#));
+    assert!(!sheet_xml.contains("filterMode="));
+}
+
+#[test]
+fn worksheet_filter_criteria_count_toward_export_limit() {
+    use poirot::model::{TableFilterColumn, TableFilterValues, WorksheetAutoFilter};
+    use poirot_io::{ExportLimitError, WriteOptions, plan_xlsx_export};
+
+    let mut workbook = Workbook::new();
+    let sheet = workbook.add_sheet("Data").unwrap();
+    let mut filter = WorksheetAutoFilter {
+        first: address("A1"),
+        last: address("A2"),
+        columns: vec![TableFilterColumn {
+            index: 0,
+            hidden_button: None,
+            show_button: None,
+            filters: Some(TableFilterValues {
+                blank: None,
+                values: vec!["East".into()],
+            }),
+        }],
+    };
+    sheet.set_auto_filter(Some(filter.clone())).unwrap();
+    let max_source_bytes = plan_xlsx_export(&workbook, WriteOptions::default())
+        .unwrap()
+        .source_bytes();
+    filter.columns[0].filters.as_mut().unwrap().values[0] = "x".repeat(512);
+    workbook
+        .sheet_mut(0)
+        .unwrap()
+        .set_auto_filter(Some(filter))
         .unwrap();
+    assert!(matches!(
+        plan_xlsx_export(
+            &workbook,
+            WriteOptions {
+                max_source_bytes,
+                ..Default::default()
+            }
+        ),
+        Err(IoError::Limit(ExportLimitError::SourceBytes { .. }))
+    ));
+}
 
-    book.define_name("outside", "7", Some(0)).unwrap();
-    book.define_name("PlusOne", "LAMBDA(x,x+1)", None).unwrap();
-    let sheet = book.sheet_mut(0).unwrap();
-    for (at, formula) in [
-        ("A2", "LET(rate,3,rate*2)"),
-        ("A3", "LAMBDA(x,x+1)(4)"),
-        ("A4", "LAMBDA(x,[y],IF(ISOMITTED(y),x,y))(4)"),
-        ("A5", "PlusOne(4)"),
-        ("A6", "LET(outside,2,Data!outside+outside)"),
-    ] {
-        sheet.set_formula(at, formula).unwrap();
-    }
+#[test]
+fn worksheet_filter_database_is_reserved_for_generated_names() {
+    use poirot::model::{NamedRange, WorksheetAutoFilter};
+    use poirot_io::WorkbookFeatureError;
 
-    let bytes = write_xlsx_to_buffer(&book).unwrap();
-    let worksheet = xml(&bytes, "xl/worksheets/sheet1.xml").replace("&apos;", "'");
-    let workbook = xml(&bytes, "xl/workbook.xml");
-    assert!(
-        worksheet.contains("_xlfn.LET(_xlpm.amount,3,_xlpm.add,_xlfn.LAMBDA(_xlpm.amount,ADDAMOUNT(_xlpm.amount,_xlpm.amount)),_xlpm.ADD(_xlpm.amount+1)+ADDAMOUNT(_xlpm.amount))"),
-        "{worksheet}"
-    );
-    assert!(
-        workbook.contains("_xlfn.LAMBDA(_xlpm.amount,_xlop.extra,IF"),
-        "{workbook}"
-    );
-    assert!(
-        workbook.contains("IF(_xlfn.ISOMITTED(_xlpm.extra),_xlpm.amount,_xlpm.amount+_xlpm.extra)"),
-        "{workbook}"
-    );
-    for stored in [
-        "_xlfn.LET(_xlpm.rate,3,_xlpm.rate*2)",
-        "_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1)(4)",
-        "_xlfn.LAMBDA(_xlpm.x,_xlop.y,IF(_xlfn.ISOMITTED(_xlpm.y),_xlpm.x,_xlpm.y))(4)",
-        "'Data'!outside+_xlpm.outside",
-    ] {
-        assert!(worksheet.contains(stored), "{stored}: {worksheet}");
-    }
-    assert!(workbook.contains("_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1)"));
-    let mut reopened = read_workbook_bytes::<Workbook>(&bytes).unwrap();
-    reopened.recalculate().unwrap();
-    for (at, expected) in [
-        ("A1", 11.),
-        ("A2", 6.),
-        ("A3", 5.),
-        ("A4", 4.),
-        ("A5", 5.),
-        ("A6", 9.),
-    ] {
-        assert_eq!(
-            reopened.stored_cell("Data", at).unwrap().unwrap().value,
-            CellValue::Number(expected),
-            "{at}"
-        );
-    }
-    let saved_again = write_xlsx_to_buffer(&reopened).unwrap();
-    for path in ["xl/worksheets/sheet1.xml", "xl/workbook.xml"] {
-        assert!(!xml(&saved_again, path).contains("_xlpm._xlpm."));
-    }
+    let mut workbook = Workbook::new();
+    workbook
+        .add_sheet("Data")
+        .unwrap()
+        .set_auto_filter(Some(WorksheetAutoFilter {
+            first: address("A1"),
+            last: address("A2"),
+            columns: Vec::new(),
+        }))
+        .unwrap();
+    let reserved = "_XLNM._filterdatabase";
+    assert!(workbook.define_name(reserved, "Data!A1", Some(0)).is_err());
+
+    // The public name records also accept direct edits. The writer checks them
+    // before synthesizing the worksheet's local Excel name.
+    workbook.named_ranges.push(NamedRange {
+        name: reserved.into(),
+        formula: "Data!A1".into(),
+        sheet_scope: Some(0),
+    });
+    assert!(matches!(
+        write_xlsx_to_buffer(&workbook),
+        Err(IoError::Unsupported(
+            WorkbookFeatureError::ReservedWorksheetFilterName
+        ))
+    ));
 }

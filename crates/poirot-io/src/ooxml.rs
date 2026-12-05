@@ -21,7 +21,9 @@ mod text;
 mod text_overlay;
 mod workbook;
 mod worksheet;
+mod worksheet_filter;
 pub(crate) use spill::{apply_sheet_spills, validate_spills};
+pub(crate) use worksheet_filter::read as read_sheet_filter;
 mod xml;
 /// Checked OOXML package overlays used around backend conversion.
 pub(crate) use text_overlay::{apply_sheet_text, shared_strings};

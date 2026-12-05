@@ -3,7 +3,7 @@ use crate::model::cell::normalize_formula;
 use crate::model::{
     Cell, CellAddress, CellStyle, CellValue, RowVisibility, WorksheetCells, cell_pages,
 };
-use poirot_io::{ModelError, SheetPresentation};
+use poirot_io::{ModelError, SheetPresentation, WorksheetAutoFilter};
 use std::collections::BTreeMap;
 
 /// Validate sheet-name spelling before storing it in the workbook.
@@ -47,6 +47,7 @@ pub(super) fn validate_sheet_name(name: &str) -> Result<(), ModelError> {
 pub struct Worksheet {
     pub(super) name: String,
     pub(super) presentation: SheetPresentation,
+    pub(super) auto_filter: Option<WorksheetAutoFilter>,
     pub(crate) tables: Vec<super::WorksheetTable>,
     pub(super) cells: cell_pages::CellStore,
     pub(super) rows: std::collections::BTreeSet<u32>,
@@ -62,6 +63,7 @@ impl Worksheet {
         Ok(Self {
             name,
             presentation: SheetPresentation::default(),
+            auto_filter: None,
             tables: Vec::new(),
             cells: cell_pages::CellStore::default(),
             rows: std::collections::BTreeSet::new(),
@@ -74,6 +76,23 @@ impl Worksheet {
     pub fn name(&self) -> &str {
         &self.name
     }
+    /// Borrow the worksheet-level AutoFilter and its saved selections.
+    pub fn auto_filter(&self) -> Option<&WorksheetAutoFilter> {
+        self.auto_filter.as_ref()
+    }
+
+    /// Set or remove worksheet-level filter metadata without changing row visibility.
+    pub fn set_auto_filter(
+        &mut self,
+        filter: Option<WorksheetAutoFilter>,
+    ) -> Result<(), ModelError> {
+        if let Some(filter) = &filter {
+            filter.validate()?;
+        }
+        self.auto_filter = filter;
+        Ok(())
+    }
+
     /// Borrow the Excel tables attached to this worksheet.
     pub fn tables(&self) -> &[super::WorksheetTable] {
         &self.tables

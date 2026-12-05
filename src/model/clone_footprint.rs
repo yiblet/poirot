@@ -114,6 +114,17 @@ impl CloneFootprint {
             result.rows = result.rows.checked_add(sheet.rows.len())?;
             result.row_visibility = result.row_visibility.checked_add(sheet.visibility.len())?;
             result.text_bytes = result.text_bytes.checked_add(sheet.name.len())?;
+            if let Some(filter) = sheet.auto_filter() {
+                for filters in filter
+                    .columns
+                    .iter()
+                    .filter_map(|column| column.filters.as_ref())
+                {
+                    for value in &filters.values {
+                        result.text_bytes = result.text_bytes.checked_add(value.len())?;
+                    }
+                }
+            }
             for extent in sheet.spill_extents.values() {
                 result.text_bytes = result.text_bytes.checked_add(extent.formula.len())?;
             }
