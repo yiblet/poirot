@@ -25,6 +25,10 @@ pub trait SheetSource {
     fn auto_filter(&self) -> Option<&crate::WorksheetAutoFilter> {
         None
     }
+    /// Borrow the worksheet's merged ranges.
+    fn merged_ranges(&self) -> &[crate::MergedRange] {
+        &[]
+    }
     /// Borrow saved table definitions.
     fn tables(&self) -> &[crate::WorksheetTable] {
         &[]
@@ -64,6 +68,11 @@ pub trait SheetSink: SheetSource {
         _filter: crate::WorksheetAutoFilter,
     ) -> Result<(), ModelError> {
         Err(ModelError::UnsupportedWorksheetAutoFilter)
+    }
+    /// Attach the worksheet's checked merged ranges.
+    /// The default reports unsupported storage so the importer can warn and continue.
+    fn import_merged_ranges(&mut self, _ranges: Vec<crate::MergedRange>) -> Result<(), ModelError> {
+        Err(ModelError::UnsupportedMergedRanges)
     }
     /// Attach a checked imported table definition.
     fn import_table(&mut self, table: crate::WorksheetTable) -> Result<(), ModelError> {

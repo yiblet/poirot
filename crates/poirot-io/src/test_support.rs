@@ -9,6 +9,8 @@ pub struct Worksheet {
     cells: BTreeMap<CellAddress, Cell>,
     // Deliberately accessible so codec tests can supply invalid custom-source rows.
     pub(super) rows: BTreeSet<u32>,
+    /// Exposed so codec tests can supply invalid merge geometry.
+    pub(super) merged_ranges: Vec<MergedRange>,
     visibility: BTreeMap<u32, RowVisibility>,
     presentation: SheetPresentation,
     extents: BTreeMap<CellAddress, (CellAddress, String)>,
@@ -60,6 +62,10 @@ impl Worksheet {
     }
 }
 impl SheetSource for Worksheet {
+    fn merged_ranges(&self) -> &[MergedRange] {
+        &self.merged_ranges
+    }
+
     fn name(&self) -> &str {
         &self.name
     }

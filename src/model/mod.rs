@@ -96,13 +96,13 @@ pub use cell::CellRead;
 use cell::normalize_formula;
 pub use file_metadata::{FileFormat, FileMetadata, ImportDiagnostic, ImportDiagnosticKind};
 pub use poirot_functions::scalar::DateSystem;
-pub use poirot_io::NamedRange;
 pub use poirot_io::{
     CalculatedColumnFormula, SheetPresentation, SheetVisibility, TableAutoFilter, TableColumn,
     TableFilterColumn, TableFilterValues, TableStyleInfo, TotalsRowFormula, TotalsRowFunction,
     WorksheetAutoFilter, WorksheetTable,
 };
 pub use poirot_io::{Cell, CellStyle, SharedFormula, SharedFormulaId};
+pub use poirot_io::{MergedRange, NamedRange};
 pub use workbook::Workbook;
 pub use worksheet::Worksheet;
 pub(in crate::model) use worksheet::{SavedSpillExtent, SpillCell};

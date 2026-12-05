@@ -13,6 +13,12 @@ pub enum ModelError {
     /// Worksheet storage does not implement the worksheet AutoFilter import hook.
     #[error("worksheet AutoFilter storage is unsupported")]
     UnsupportedWorksheetAutoFilter,
+    /// At least one merged range is inverted, degenerate or overlapping.
+    #[error("invalid or overlapping merged ranges")]
+    InvalidMergedRanges,
+    /// Worksheet storage does not implement the worksheet merged ranges import hook.
+    #[error("worksheet merged ranges storage is unsupported")]
+    UnsupportedMergedRanges,
     /// Invalid scalar input.
     #[error("invalid scalar value")]
     Value(#[from] poirot_functions::scalar::ValueError),
