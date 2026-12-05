@@ -218,8 +218,13 @@ impl<const METADATA: bool> Parser<'_, METADATA> {
             });
         }
         let start = if METADATA {
-            let tail = self.tail()?;
-            self.pos + (tail.len() - tail.trim_start().len())
+            self.input
+                .len()
+                .checked_sub(self.tail()?.trim_start().len())
+                .ok_or(ParseError {
+                    position: self.pos,
+                    reason: ParseReasonError::InvalidCursor,
+                })?
         } else {
             0
         };
