@@ -35,6 +35,19 @@ impl CallTarget {
             },
             None => Self::Unresolved,
         };
+        if call_target == Self::Unresolved
+            && lookup.is_some()
+            && let Some(registry) = registry
+        {
+            // XLSX writes lexical call sites with this prefix. A registered
+            // extension still owns the ordinary spelling after the round trip.
+            let local = poirot_parsing::formula::LetForm::local_name(name);
+            if local != name
+                && let Some(binding) = registry.resolve(local)
+            {
+                return (Some(local), Self::Extension(binding));
+            }
+        }
         (lookup, call_target)
     }
 }

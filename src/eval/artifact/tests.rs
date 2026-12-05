@@ -1078,6 +1078,29 @@ fn expanded_catalog_checkpoint_preserves_source_and_policy_dependencies() {
 }
 
 #[test]
+fn prepared_results_from_before_table_scalar_lowering_are_discarded() {
+    let book = workbook();
+    let evaluation = Overlay::with_workbook(&book).build().unwrap();
+    let mut bytes = encode_workspace(evaluation.snapshot(), SnapshotLimits::default()).unwrap();
+    let current = crate::eval::overlay::snapshot::COMPATIBILITY_REVISION;
+    let previous = 109 | (current & (1 << 63));
+    bytes[16..24].copy_from_slice(&previous.to_le_bytes());
+
+    let restored = decode_default(&bytes).unwrap();
+    assert_eq!(
+        restored.prepared_status,
+        PreparedStatus::DiscardedIncompatible
+    );
+    assert_eq!(restored.workbook(), &book);
+    assert!(matches!(
+        decode(&bytes, SnapshotLimits::default(), PreparedPolicy::RequireCompatible),
+        Err(SnapshotError::Envelope(
+            super::snapshot_envelope_error::SnapshotEnvelopeError::IncompatiblePreparedEngineRevision
+        ))
+    ));
+}
+
+#[test]
 fn prepared_results_from_the_other_regex_backend_are_discarded() {
     let book = workbook();
     let evaluation = Overlay::with_workbook(&book).build().unwrap();

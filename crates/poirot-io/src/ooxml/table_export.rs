@@ -136,7 +136,7 @@ fn encode(table: &WorksheetTable) -> Result<Vec<u8>, IoError> {
                 &mut writer,
                 "calculatedColumnFormula",
                 formula.array,
-                &formula.text,
+                super::formula::stored_formula(&formula.text)?.as_ref(),
             )?;
         }
         if let Some(formula) = &column.totals_formula {

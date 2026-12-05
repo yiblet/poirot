@@ -90,7 +90,7 @@ fn write_cells<W: Write>(
             ))?
             .to_string();
         start.push_attribute(("r", number.as_str()));
-        // OOXML has one row-hiding flag; the reader maps it back to `manually_hidden`.
+        // OOXML shares one row-hiding flag for both causes.
         let visibility = sheet.row_visibility(index);
         if visibility.manually_hidden || visibility.filtered_out {
             start.push_attribute(("hidden", "1"));

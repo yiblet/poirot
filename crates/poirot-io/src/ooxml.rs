@@ -14,6 +14,8 @@ pub(crate) use metadata::apply_workbook_metadata;
 mod shared;
 mod spill;
 mod table_export;
+mod table_filter_rows;
+pub(crate) use table_filter_rows::recover_table_filtered_rows;
 mod table_import;
 pub(crate) use table_import::read_sheet_tables;
 mod text;
