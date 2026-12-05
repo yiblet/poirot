@@ -273,6 +273,54 @@ mod tests {
     }
 
     #[test]
+    fn incremental_registration_keeps_first_owner_by_name_and_handler() {
+        static LOWER: FunctionDescriptor = FunctionDescriptor {
+            name: "team.custom",
+            ..EXTRA
+        };
+        static ALIAS: FunctionDescriptor = FunctionDescriptor {
+            name: "TEAM.ALIAS",
+            ..EXTRA
+        };
+
+        let probe = |descriptor, result| Probe {
+            descriptor,
+            reports: Default::default(),
+            calls: Default::default(),
+            result,
+        };
+        let mut registry = AdapterRegistry::from_adapter(probe(&EXTRA, 1.));
+        registry.register(probe(&LOWER, 2.));
+        let registry = registry.append(probe(&ALIAS, 3.).into_registry());
+
+        assert_eq!(
+            invoke(&registry, "team.custom".into()),
+            CellValue::Number(1.)
+        );
+        assert_eq!(
+            invoke(&registry, "team.alias".into()),
+            CellValue::Number(3.)
+        );
+
+        let mut workbook = Workbook::new();
+        workbook.add_sheet("Sheet1").unwrap();
+        let mut session = Session::with_context(&workbook, EvaluationInputs::default());
+        let mut context = CallContext {
+            session: &mut session,
+            target: EvaluationTarget {
+                sheet: 0,
+                address: CellAddress { row: 0, col: 0 },
+            },
+        };
+        let args: &[Compiled] = &[];
+        let value = registry
+            .execute(&mut context, EXTRA.handler, args.into())
+            .unwrap()
+            .unwrap();
+        assert_eq!(context.scalar(value).unwrap(), CellValue::Number(1.));
+    }
+
+    #[test]
     fn all_advertised_names_have_numeric_slots() {
         let registry = super::super::builtin_adapters::builtin_registry();
         for descriptor in crate::eval::functions::registry::FUNCTION_DESCRIPTORS.iter() {
