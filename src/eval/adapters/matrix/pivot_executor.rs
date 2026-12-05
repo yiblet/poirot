@@ -519,7 +519,12 @@ impl<'h, 'call, 'workbook> PivotExecutor<'h, 'call, 'workbook> {
         let mut output = reserve(self.host, count)?;
         for field in 0..columns.keys.cols() {
             for _ in 0..rows.keys.cols() {
-                append(&mut output, CellValue::Blank)?;
+                let corner = if measures > 1 {
+                    generated_text(self.host, &[])?
+                } else {
+                    CellValue::Blank
+                };
+                append(&mut output, corner)?;
             }
             for &column in &col_layout {
                 for _ in 0..measures {

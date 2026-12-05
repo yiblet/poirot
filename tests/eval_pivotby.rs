@@ -674,3 +674,10 @@ fn multiple_value_fields_leave_column_subtotal_cells_empty() {
         assert_eq!(formula(&format!("INDEX({pivot},3,{column})")), expected);
     }
 }
+
+#[test]
+fn multiple_value_fields_use_empty_text_in_the_header_corner() {
+    let pivot = "PIVOTBY({1;2},{2025;2025},{3,30;7,140},SUM,0)";
+    let corner = formula(&format!("INDEX({pivot},1,1)"));
+    assert_eq!(corner, CellValue::Text(String::new()));
+}
