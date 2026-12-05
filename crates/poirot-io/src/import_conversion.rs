@@ -159,7 +159,20 @@ fn read_xlsx<W: WorkbookSink<Sheet: SheetSink>>(
             .ok_or(IoError::Read(
                 crate::WorkbookReadError::MissingTextWorksheet,
             ))?;
-        if let Some(filter) = ooxml::read_sheet_filter(&bytes, &identity.part, &mut warnings)? {
+        let features = ooxml::WorksheetFeatures::read(&bytes, &identity.part, &mut warnings)?;
+        if !features.merged_ranges.is_empty() {
+            match sheet.import_merged_ranges(features.merged_ranges) {
+                Err(crate::ModelError::UnsupportedMergedRanges) => warnings.push(ImportDiagnostic {
+                    kind: ImportDiagnosticKind::OmittedFeatures,
+                    detail: format!(
+                        "worksheet merged ranges omitted from {:?} because worksheet storage does not support it",
+                        identity.name
+                    ),
+                }),
+                result => result?,
+            }
+        }
+        if let Some(filter) = features.auto_filter {
             match sheet.import_auto_filter(filter) {
                 Err(crate::ModelError::UnsupportedWorksheetAutoFilter) => warnings.push(ImportDiagnostic {
                     kind: ImportDiagnosticKind::OmittedFeatures,
@@ -362,6 +375,18 @@ mod tests {
     use super::read_workbook_bytes;
     use crate::ImportDiagnosticKind;
     use crate::test_support::Workbook;
+
+    #[test]
+    fn import_keeps_workbook_when_sink_omits_merged_ranges() {
+        let bytes = include_bytes!("../../../tests/assets/XlsxWriter/merge_range03.xlsx");
+        let book: Workbook = read_workbook_bytes(bytes).unwrap();
+        assert!(book.sheet(0).is_some());
+        let warnings = book.file_metadata.unwrap().import_warnings;
+        assert!(warnings.iter().any(|warning| {
+            warning.kind == ImportDiagnosticKind::OmittedFeatures
+                && warning.detail.contains("worksheet merged ranges omitted")
+        }));
+    }
 
     #[test]
     fn import_keeps_workbook_when_sink_omits_auto_filter() {
