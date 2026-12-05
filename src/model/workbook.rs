@@ -6,8 +6,7 @@ use crate::model::cell::normalize_formula;
 use crate::model::worksheet::validate_sheet_name;
 use crate::model::{
     Cell, CellAddress, EditOutcome, FileMetadata, FormulaSource, ModelError, RenameSheetPlan,
-    SheetPresentation, SheetVisibility, StyleContext, WorkbookChange, Worksheet, cell_pages,
-    identifiers, snapshot,
+    SheetVisibility, StyleContext, WorkbookChange, Worksheet, identifiers, snapshot,
 };
 use poirot_io as io;
 use poirot_io::NamedRange;
@@ -105,17 +104,7 @@ impl Workbook {
         if self.sheet_index_by_name(&name).is_some() {
             return Err(io::ModelError::DuplicateWorksheetName { name });
         }
-        self.sheets.push(Worksheet {
-            name,
-            presentation: SheetPresentation::default(),
-            tables: Vec::new(),
-            layout: None,
-            cells: cell_pages::CellStore::default(),
-            rows: std::collections::BTreeSet::new(),
-            visibility: BTreeMap::new(),
-            spill_cache: BTreeMap::new(),
-            spill_extents: BTreeMap::new(),
-        });
+        self.sheets.push(Worksheet::with_name(name));
         // SAFETY: This function just pushed a worksheet and has not removed any element before last_mut().
         Ok(self.sheets.last_mut().expect("inserted sheet"))
     }
@@ -515,15 +504,15 @@ impl Workbook {
             }
             prepared.entry(sheet).or_default().insert(address, cell);
         }
-        // All fallible work precedes publication. Each changed sheet's saved
-        // spill index is scanned once, rather than once per replacement.
+        // All fallible work precedes publication. Inspect saved spill children
+        // once per changed sheet, rather than once per replacement.
         for (index, cells) in prepared {
             // SAFETY: Each index was checked against self.sheets.len() above. No sheets
             // are added or removed between validation and this lookup.
             let sheet = &mut self.sheets[index];
-            sheet
-                .spill_extents
-                .retain(|anchor, _| !cells.contains_key(anchor));
+            for &anchor in cells.keys() {
+                sheet.remove_spill_extent(anchor);
+            }
             let invalidated = sheet
                 .spill_cache
                 .iter()

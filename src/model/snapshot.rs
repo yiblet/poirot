@@ -190,7 +190,7 @@ impl<'a> Snapshot<'a> {
                     rows: s.row_indices().collect(),
                     visibility: s.row_visibility_entries().collect(),
                     spill_extents: s
-                        .spill_extents
+                        .saved_spill_extents()
                         .iter()
                         .map(|(at, extent)| (*at, extent.clone()))
                         .collect(),

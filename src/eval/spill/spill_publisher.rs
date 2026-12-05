@@ -177,7 +177,7 @@ impl<'s, 'a> SpillPublisher<'s, 'a> {
         let Some(worksheet) = self.session.sources.workbook.sheet(sheet) else {
             return Ok(false);
         };
-        for (anchor, end) in worksheet.spill_extents() {
+        for (anchor, end) in worksheet.fixed_spill_extents() {
             self.session
                 .state
                 .runtime

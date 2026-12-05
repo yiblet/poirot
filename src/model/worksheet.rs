@@ -4,7 +4,10 @@ use crate::model::{
     Cell, CellAddress, CellStyle, CellValue, RowVisibility, WorksheetCells, cell_pages,
 };
 use poirot_io::{ModelError, SheetPresentation, WorksheetLayout};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 /// Validate sheet-name spelling before storing it in the workbook.
 pub(super) fn validate_sheet_name(name: &str) -> Result<(), ModelError> {
@@ -53,14 +56,21 @@ pub struct Worksheet {
     pub(super) rows: std::collections::BTreeSet<u32>,
     pub(super) visibility: BTreeMap<u32, RowVisibility>,
     pub(super) spill_cache: BTreeMap<CellAddress, SpillCell>,
-    pub(super) spill_extents: BTreeMap<CellAddress, SavedSpillExtent>,
+    spill_extents: BTreeMap<CellAddress, SavedSpillExtent>,
+    // Derived from saved extents. Dynamic-only sheets skip the ownership scan.
+    fixed_spill_anchors: BTreeSet<CellAddress>,
 }
 impl Worksheet {
     /// Create an empty sparse sheet after validating its name.
     pub fn new(name: impl Into<String>) -> Result<Self, ModelError> {
         let name = name.into();
         validate_sheet_name(&name)?;
-        Ok(Self {
+        Ok(Self::with_name(name))
+    }
+
+    /// Construct empty storage for an authored or imported name.
+    pub(super) fn with_name(name: String) -> Self {
+        Self {
             name,
             presentation: SheetPresentation::default(),
             tables: Vec::new(),
@@ -70,7 +80,8 @@ impl Worksheet {
             visibility: BTreeMap::new(),
             spill_cache: BTreeMap::new(),
             spill_extents: BTreeMap::new(),
-        })
+            fixed_spill_anchors: BTreeSet::new(),
+        }
     }
     /// Borrow the validated worksheet name.
     pub fn name(&self) -> &str {
@@ -321,6 +332,11 @@ pub(in crate::model) struct SpillCell {
     pub source: Option<Cell>,
 }
 impl Worksheet {
+    /// Borrow stored extent records for snapshot and clone-size accounting.
+    pub(super) fn saved_spill_extents(&self) -> &BTreeMap<CellAddress, SavedSpillExtent> {
+        &self.spill_extents
+    }
+
     /// Iterate valid saved anchor extents, including incomplete or one-cell footprints.
     pub fn spill_extents(&self) -> impl Iterator<Item = (CellAddress, CellAddress)> + '_ {
         self.spill_extents.iter().filter_map(|(anchor, extent)| {
@@ -351,6 +367,16 @@ impl Worksheet {
         let extent = self.spill_extents.get(&anchor)?;
         (extent.kind == crate::model::SavedArrayKind::Fixed && extent.formula == formula)
             .then_some(extent.last)
+    }
+
+    /// Iterate stored fixed rectangles in anchor order without visiting dynamic extents.
+    /// Check effective formula identity before using a rectangle.
+    pub(crate) fn fixed_spill_extents(
+        &self,
+    ) -> impl Iterator<Item = (CellAddress, CellAddress)> + '_ {
+        self.fixed_spill_anchors
+            .iter()
+            .filter_map(|&anchor| Some((anchor, self.spill_extents.get(&anchor)?.last)))
     }
 
     /// Save dynamic array geometry without asserting that every cached child is present.
@@ -386,6 +412,12 @@ impl Worksheet {
                 != Some(expected_formula)
         {
             return Err(ModelError::InvalidSpillExtent { anchor, last });
+        }
+        if kind == crate::model::SavedArrayKind::Fixed {
+            // SAFETY: CellAddress ordering is total and the B-tree uses a fixed, representable node layout.
+            self.fixed_spill_anchors.insert(anchor);
+        } else {
+            self.fixed_spill_anchors.remove(&anchor);
         }
         self.spill_extents.insert(
             anchor,
@@ -489,12 +521,18 @@ impl Worksheet {
             .get(&anchor)
             .is_some_and(|extent| extent.kind == crate::model::SavedArrayKind::Dynamic)
         {
-            self.spill_extents.remove(&anchor);
+            self.remove_spill_extent(anchor);
         }
     }
 
+    /// Remove a saved extent and its fixed-anchor index entry.
+    pub(super) fn remove_spill_extent(&mut self, anchor: CellAddress) {
+        self.fixed_spill_anchors.remove(&anchor);
+        self.spill_extents.remove(&anchor);
+    }
+
     fn replace_array_cell(&mut self, address: CellAddress) {
-        self.spill_extents.remove(&address);
+        self.remove_spill_extent(address);
         self.remove_array_children(address);
         if let Some(child) = self.spill_cache.remove(&address) {
             self.remove_dynamic_array_extent(child.owner);

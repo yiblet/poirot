@@ -670,15 +670,24 @@ fn an_uncached_fixed_rectangle_blocks_an_intersecting_dynamic_array() {
         </sheetData></worksheet>"#;
     let mut book = Workbook::from_bytes(&fixture(xml)).unwrap();
     assert!(book.stored_cell("Data", "C2").unwrap().is_none());
+    let snapshot = book.save_snapshot().to_buffer().unwrap();
+    let restored = Workbook::restore_snapshot()
+        .from_bytes(&snapshot)
+        .unwrap()
+        .into_artifact()
+        .into_parts()
+        .0;
     let blocked = CellValue::Error(CellError::Spill);
-    for order in [
-        [("Data!C1", blocked.clone()), ("Data!C2", 8.0.into())],
-        [("Data!C2", 8.0.into()), ("Data!C1", blocked.clone())],
-    ] {
-        let mut evaluation = book.evaluation().build().unwrap();
-        for (address, value) in order {
-            let target = evaluation.target(address).unwrap();
-            assert_eq!(evaluation.cell(target).unwrap(), value);
+    for workbook in [&book, &restored] {
+        for order in [
+            [("Data!C1", blocked.clone()), ("Data!C2", 8.0.into())],
+            [("Data!C2", 8.0.into()), ("Data!C1", blocked.clone())],
+        ] {
+            let mut evaluation = workbook.evaluation().build().unwrap();
+            for (address, value) in order {
+                let target = evaluation.target(address).unwrap();
+                assert_eq!(evaluation.cell(target).unwrap(), value);
+            }
         }
     }
     book.recalculate().unwrap();
@@ -690,6 +699,32 @@ fn an_uncached_fixed_rectangle_blocks_an_intersecting_dynamic_array() {
         book.stored_cell("Data", "C2").unwrap().unwrap().value,
         8.0.into()
     );
+}
+
+#[test]
+fn saved_dynamic_rectangles_do_not_add_fixed_ownership_scan_work() {
+    let profiles = [false, true].map(|saved_geometry| {
+        let mut workbook = Workbook::new();
+        let sheet = workbook.add_sheet("Data").unwrap();
+        for row in 0..50 {
+            let anchor = CellAddress { row, col: 0 };
+            sheet.set_formula(anchor, "SEQUENCE(1,2)").unwrap();
+            if saved_geometry {
+                let last = CellAddress { row, col: 1 };
+                sheet
+                    .set_spill_extent(anchor, last, "SEQUENCE(1,2)")
+                    .unwrap();
+            }
+        }
+        let mut evaluation = workbook.evaluation().profiling(true).build().unwrap();
+        for row in 1..=50 {
+            let target = evaluation.target(&format!("Data!B{row}")).unwrap();
+            assert_eq!(evaluation.cell(target).unwrap(), 2.0.into());
+        }
+        let usage = evaluation.finish().usage.unwrap();
+        (usage.sparse_entries, usage.work_units)
+    });
+    assert_eq!(profiles[0], profiles[1]);
 }
 
 #[test]
