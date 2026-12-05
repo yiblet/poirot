@@ -53,8 +53,17 @@ fn project_cached_prefix<'t>(
         let Some(output) = read(target) else {
             break;
         };
-        // SAFETY: The caller reserved one output slot for each target in this batch.
-        outputs.push(output?);
+        let output = output?;
+        outputs.try_reserve(1).map_err(|source| {
+            EvaluationError::reservation(
+                CapabilityId::FunctionAdapter,
+                Some(target),
+                EvaluationReasonError::CellExecutionBookkeepingAllocationFailed,
+                source,
+            )
+        })?;
+        // SAFETY: The successful reservation provides one output slot.
+        outputs.push(output);
         targets = tail;
     }
     Ok(targets)

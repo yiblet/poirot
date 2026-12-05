@@ -5,7 +5,7 @@ use super::output;
 use super::overlay_error::OverlayError;
 use crate::eval::config::EvaluationContext;
 use crate::eval::coordinates::EvaluationTarget;
-use crate::eval::limits::EvaluationError;
+use crate::eval::limits::{CapabilityId, EvaluationError, EvaluationReasonError};
 use crate::eval::reuse::{Cache, Cached, Key, Reads};
 use crate::eval::session::CellEvaluator;
 use crate::model::{CellValue, Workbook, WorkbookChange};
@@ -205,7 +205,7 @@ impl<'a> OverlayEvaluation<'a> {
                 fresh_results.insert(key);
             }
             if matches!(role, crate::eval::reuse::SpillRole::Anchor { .. }) {
-                resets.push(key);
+                stage_spill_reset(&mut resets, key)?;
             }
             completed.insert(key);
         }
@@ -263,7 +263,7 @@ impl<'a> OverlayEvaluation<'a> {
             };
             staged.push((key, entry));
             if source.is_some_and(|cell| cell.formula.is_some()) {
-                resets.push(key);
+                stage_spill_reset(&mut resets, key)?;
             }
             completed.insert(key);
         }
@@ -295,6 +295,24 @@ impl<'a> OverlayEvaluation<'a> {
 
         Ok(())
     }
+}
+
+/// Stage one spill reset before the cache commits the output batch.
+fn stage_spill_reset(resets: &mut Vec<Key>, key: Key) -> Result<(), EvaluationError> {
+    resets.try_reserve(1).map_err(|source| {
+        EvaluationError::reservation(
+            CapabilityId::FunctionAdapter,
+            Some(EvaluationTarget {
+                sheet: key.0,
+                address: key.1,
+            }),
+            EvaluationReasonError::CellExecutionBookkeepingAllocationFailed,
+            source,
+        )
+    })?;
+    // SAFETY: The successful reservation provides one reset slot.
+    resets.push(key);
+    Ok(())
 }
 
 /// Build a guarded cache write, preserving spill ownership when present.
