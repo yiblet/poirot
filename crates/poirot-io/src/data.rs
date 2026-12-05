@@ -69,8 +69,9 @@ pub trait SheetSink: SheetSource {
         Err(ModelError::InvalidWorksheetAutoFilter)
     }
     /// Attach the worksheet's checked merged ranges.
+    /// The default reports unsupported storage so the importer can warn and continue.
     fn import_merged_ranges(&mut self, _ranges: Vec<crate::MergedRange>) -> Result<(), ModelError> {
-        Err(ModelError::InvalidMergedRanges)
+        Err(ModelError::UnsupportedMergedRanges)
     }
     /// Attach a checked imported table definition.
     fn import_table(&mut self, table: crate::WorksheetTable) -> Result<(), ModelError> {
