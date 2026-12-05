@@ -10,7 +10,7 @@ use crate::model::{
 };
 use poirot_io as io;
 use poirot_io::NamedRange;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use poirot_functions::scalar::DateSystem;
@@ -511,17 +511,7 @@ impl Workbook {
             // SAFETY: Each index was checked against self.sheets.len() above. No sheets
             // are added or removed between validation and this lookup.
             let sheet = &mut self.sheets[index];
-            let fixed_invalidated = sheet
-                .fixed_spill_extents()
-                .filter_map(|(anchor, last)| {
-                    // SAFETY: An unbounded upper end cannot precede this start.
-                    cells
-                        .range(anchor..)
-                        .take_while(|(address, _)| address.row <= last.row)
-                        .any(|(address, _)| anchor.col <= address.col && address.col <= last.col)
-                        .then_some(anchor)
-                })
-                .collect::<BTreeSet<_>>();
+            let fixed_invalidated = sheet.fixed_spill_anchors_touched(&cells);
             for &anchor in cells.keys().chain(&fixed_invalidated) {
                 sheet.remove_spill_extent(anchor);
             }

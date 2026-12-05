@@ -474,6 +474,23 @@ impl Worksheet {
         })
     }
 
+    /// Collect fixed anchors whose declared rectangles contain a replacement.
+    pub(super) fn fixed_spill_anchors_touched<T>(
+        &self,
+        cells: &BTreeMap<CellAddress, T>,
+    ) -> BTreeSet<CellAddress> {
+        self.fixed_spill_extents()
+            .filter_map(|(anchor, last)| {
+                // SAFETY: An unbounded upper end cannot precede this start.
+                cells
+                    .range(anchor..)
+                    .take_while(|(address, _)| address.row <= last.row)
+                    .any(|(address, _)| anchor.col <= address.col && address.col <= last.col)
+                    .then_some(anchor)
+            })
+            .collect()
+    }
+
     /// Remove a saved extent and any fixed geometry indexed for the same anchor.
     pub(super) fn remove_spill_extent(&mut self, anchor: CellAddress) -> Option<SavedSpillExtent> {
         self.fixed_spill_anchors.remove(&anchor);
