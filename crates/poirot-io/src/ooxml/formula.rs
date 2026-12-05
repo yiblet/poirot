@@ -295,7 +295,7 @@ fn rewrite(expression: &mut Expr) -> Result<bool, IoError> {
     }
     drop(pending);
     if lexical {
-        changed |= super::stored_locals::rewrite(expression)?;
+        changed |= super::stored_locals::StoredLocals::rewrite(expression)?;
     }
     Ok(changed)
 }
@@ -323,6 +323,16 @@ mod tests {
         assert!(parse_formula(&formula).is_ok());
         assert!(matches!(stored_formula(&formula), Err(IoError::Formula(_))));
     }
+    #[test]
+    fn deep_formula_with_stored_lexical_names_is_preserved_without_printing() {
+        let formula = format!("{}_xlfn.LET(_xlpm.rate,2,_xlpm.rate)", "1+".repeat(160));
+        assert!(parse_formula(&formula).is_ok());
+        assert!(matches!(
+            stored_formula(&formula).unwrap(),
+            Cow::Borrowed(source) if source == formula
+        ));
+    }
+
     #[test]
     fn deep_ordinary_formula_with_hash_literal_is_preserved_without_printing() {
         let formula = format!("{}LEN(\"#\")", "1+".repeat(512));
