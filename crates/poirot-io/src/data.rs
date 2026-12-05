@@ -67,15 +67,17 @@ pub trait SheetSink: SheetSource {
     /// Attach persisted worksheet presentation.
     fn set_presentation(&mut self, presentation: SheetPresentation);
     /// Attach a checked worksheet-level AutoFilter.
+    /// The default reports unsupported storage so the importer can warn and continue.
     fn import_auto_filter(
         &mut self,
         _filter: crate::WorksheetAutoFilter,
     ) -> Result<(), ModelError> {
-        Err(ModelError::InvalidWorksheetAutoFilter)
+        Err(ModelError::UnsupportedWorksheetAutoFilter)
     }
     /// Attach the worksheet's checked merged ranges.
+    /// The default reports unsupported storage so the importer can warn and continue.
     fn import_merged_ranges(&mut self, _ranges: Vec<crate::MergedRange>) -> Result<(), ModelError> {
-        Err(ModelError::InvalidMergedRanges)
+        Err(ModelError::UnsupportedMergedRanges)
     }
     /// Attach a checked imported table definition.
     fn import_table(&mut self, table: crate::WorksheetTable) -> Result<(), ModelError> {
