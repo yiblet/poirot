@@ -301,7 +301,11 @@ fn rewrite_table(rewrite: impl Fn(&str) -> String) -> Vec<u8> {
 }
 
 fn rewrite_fixture_part(path: &str, rewrite: impl Fn(&str) -> String) -> Vec<u8> {
-    let mut input = zip::ZipArchive::new(Cursor::new(FIXTURE)).unwrap();
+    rewrite_input_part(FIXTURE, path, rewrite)
+}
+
+fn rewrite_input_part(fixture: &[u8], path: &str, rewrite: impl Fn(&str) -> String) -> Vec<u8> {
+    let mut input = zip::ZipArchive::new(Cursor::new(fixture)).unwrap();
     let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for index in 0..input.len() {
         let mut entry = input.by_index(index).unwrap();
@@ -1472,6 +1476,60 @@ fn calculated_column_formulas_store_lexical_names() {
         formula.text,
         "_xlfn.LET(_xlpm.amount,[[#This Row],[Amount]],_xlpm.amount*2)"
     );
+}
+
+#[test]
+fn imported_subtotals_distinguish_table_filters_from_manually_hidden_rows() {
+    use poirot::model::{CellValue, RowVisibility};
+
+    // Original worksheet records based on Microsoft's documented SUBTOTAL rules.
+    // https://support.microsoft.com/en-us/excel/functions/subtotal-function
+    let table = rewrite_table(|xml| {
+        xml.replace(
+            "<tableColumns",
+            r#"<autoFilter ref="A1:B6"><filterColumn colId="1"><filters><filter val="A"/></filters></filterColumn></autoFilter><tableColumns"#,
+        )
+        .replace(r#"ref="A1:B4""#, r#"ref="A1:B7""#)
+        .replace(r#"name="Twice""#, r#"name="Category""#)
+    });
+    let input = rewrite_input_part(&table, "xl/worksheets/sheet1.xml", |xml| {
+        let start = xml.find("<sheetData>").unwrap();
+        let end = xml.find("</sheetData>").unwrap();
+        let rows = r#"<sheetData>
+          <row r="1"><c r="A1" t="inlineStr"><is><t>Amount</t></is></c><c r="B1" t="inlineStr"><is><t>Category</t></is></c><c r="D1"><f>SUBTOTAL(9,Sales[Amount])</f></c></row>
+          <row r="2"><c r="A2"><v>10</v></c><c r="B2" t="inlineStr"><is><t>A</t></is></c><c r="D2"><f>SUBTOTAL(109,Sales[Amount])</f></c></row>
+          <row r="3" hidden="1"><c r="A3"><v>20</v></c><c r="B3" t="inlineStr"><is><t>B</t></is></c></row>
+          <row r="4" hidden="1"><c r="A4"><v>30</v></c><c r="B4"><f>"A"</f></c></row>
+          <row r="5" hidden="1"><c r="A5"><v>50</v></c></row>
+          <row r="6" hidden="1"><c r="B6" t="inlineStr"><is><t>a</t></is></c></row>
+          <row r="7" hidden="1"><c r="B7" t="inlineStr"><is><t>Grand total</t></is></c></row>"#;
+        format!("{}{rows}{}", &xml[..start], &xml[end..])
+    });
+
+    let mut book = read_workbook_bytes::<Workbook>(&input).unwrap();
+    for pass in 0..2 {
+        let sheet = book.sheet(0).unwrap();
+        for (row, filtered) in [(2, true), (3, false), (4, true), (5, false), (6, false)] {
+            assert_eq!(
+                sheet.row_visibility(row),
+                RowVisibility {
+                    manually_hidden: !filtered,
+                    filtered_out: filtered,
+                }
+            );
+        }
+        assert_eq!(sheet.row_visibility(1), RowVisibility::default());
+        book.recalculate().unwrap();
+        for (address, expected) in [("D1", 40.), ("D2", 10.)] {
+            assert_eq!(
+                book.stored_cell("Data", address).unwrap().unwrap().value,
+                CellValue::Number(expected)
+            );
+        }
+        if pass == 0 {
+            book = read_workbook_bytes::<Workbook>(&write_xlsx_to_buffer(&book).unwrap()).unwrap();
+        }
+    }
 }
 
 #[test]
