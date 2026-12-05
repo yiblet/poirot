@@ -67,6 +67,7 @@
 //! upstream notices and provenance.
 
 mod allocation_error;
+mod array_formula_kind;
 mod biff_representation_error;
 mod biff_resource;
 mod biff_structure_error;
@@ -76,9 +77,11 @@ mod io_error;
 mod io_operation;
 mod io_quota_error;
 mod io_resource;
+mod merged_range;
 mod model_error;
 mod numeric_fidelity_error;
 mod opc_error;
+mod range_geometry;
 mod style_decode_error;
 mod workbook_feature_error;
 mod workbook_read_error;
@@ -141,6 +144,7 @@ mod totals_row_function;
 /// Lossless saved scalar serialization.
 pub mod value_wire;
 mod workbook_records;
+mod worksheet_auto_filter;
 mod worksheet_records;
 mod worksheet_table;
 pub use address::{CellAddress, MAX_COLUMNS, MAX_ROWS};
@@ -169,6 +173,7 @@ pub use table_style_info::TableStyleInfo;
 pub use totals_row_formula::TotalsRowFormula;
 pub use totals_row_function::TotalsRowFunction;
 pub use workbook_records::NamedRange;
+pub use worksheet_auto_filter::WorksheetAutoFilter;
 pub use worksheet_records::{SheetPresentation, SheetVisibility};
 pub use worksheet_table::WorksheetTable;
 
@@ -179,6 +184,7 @@ pub mod data;
 mod test_support;
 
 pub use allocation_error::AllocationError;
+pub use array_formula_kind::ArrayFormulaKind;
 pub use biff_representation_error::BiffRepresentationError;
 pub use biff_resource::BiffResource;
 pub use biff_structure_error::BiffStructureError;
@@ -187,6 +193,7 @@ pub use io_error::IoError;
 pub use io_operation::IoOperation;
 pub use io_quota_error::IoQuotaError;
 pub use io_resource::IoResource;
+pub use merged_range::MergedRange;
 pub use model_error::ModelError;
 pub use numeric_fidelity_error::NumericFidelityError;
 pub use style_decode_error::StyleDecodeError;

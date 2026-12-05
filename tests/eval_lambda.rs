@@ -275,18 +275,23 @@ fn stored_named_lambda_roundtrips_xlsx_and_reacts_to_changed_inputs() {
     );
 }
 
-#[test]
-fn registered_extension_stays_authoritative_in_named_call_position() {
-    use poirot::eval::functions::{extensions::*, registry::Arity};
+/// Register the extension used to check precedence over workbook and lexical bindings.
+fn bump_extension(identity: &str) -> poirot::eval::functions::extensions::ExtensionRegistry {
+    use poirot::eval::functions::{
+        extensions::{
+            ExtensionCacheability, ExtensionCapabilities, ExtensionContract,
+            ExtensionEvaluationStrategy, ExtensionHost, ExtensionNamespace, ExtensionOutput,
+            ExtensionRegistry,
+        },
+        registry::Arity,
+    };
 
-    let mut book = worksheet();
-    book.define_name("Bump", "LAMBDA(x,100)", None).unwrap();
     let mut extensions = ExtensionRegistry::new();
     extensions
         .register(
             ExtensionNamespace::UserDefined,
             "BUMP",
-            "test-v1",
+            identity,
             ExtensionContract {
                 arity: Arity {
                     minimum: 1,
@@ -303,6 +308,14 @@ fn registered_extension_stays_authoritative_in_named_call_position() {
             |_: &mut dyn ExtensionHost| Ok(ExtensionOutput::Scalar(CellValue::Number(41.))),
         )
         .unwrap();
+    extensions
+}
+
+#[test]
+fn registered_extension_stays_authoritative_in_named_call_position() {
+    let mut book = worksheet();
+    book.define_name("Bump", "LAMBDA(x,100)", None).unwrap();
+    let extensions = bump_extension("test-v1");
     let sheet = book.sheet_mut(0).unwrap();
     sheet.set_formula("B1", "Bump(7)").unwrap();
     sheet
@@ -320,6 +333,64 @@ fn registered_extension_stays_authoritative_in_named_call_position() {
         assert_eq!(eval.cell(lexical).unwrap(), CellValue::Number(41.));
     }
     assert_eq!(value(&reopened, "B2"), CellValue::Number(100.));
+}
+
+#[test]
+fn restores_source_without_reusing_results_from_before_xlsx_extension_precedence() {
+    use poirot::eval::artifact::{
+        PreparedPolicy, PreparedStatus, SnapshotEnvelopeError, SnapshotError,
+    };
+    use std::sync::Arc;
+
+    // Synthetic checkpoint from e45c693 (source schema 14, engine revision 109).
+    // B2 contains a LET binding named Bump and a reloaded XLSX call to _xlpm.BUMP.
+    // The checkpoint retained 100 from the local lambda. The extension returns 41.
+    let old = include_bytes!("assets/xlsx-lexical-extension-v109.snapshot");
+
+    // Preserve the historical preparation while writing the same authored workbook
+    // with the current source schema. Old source schemas can be rejected before
+    // the loader checks the separately versioned prepared section.
+    let mut authored = worksheet();
+    authored
+        .sheet_mut(0)
+        .unwrap()
+        .set_formula("B2", "LET(Bump,LAMBDA(x,100),LAMBDA(x,Bump(x)))(7)")
+        .unwrap();
+    let xlsx = poirot_io::write_xlsx_to_buffer(&authored).unwrap();
+    let workbook = Workbook::load().from_bytes(&xlsx).unwrap();
+    let mut checkpoint = workbook.save_snapshot().to_buffer().unwrap();
+    let prepared_len = u64::from_le_bytes(old[32..40].try_into().unwrap()) as usize;
+    let prepared = &old[old.len() - prepared_len..];
+    let checksum = crc32fast::hash(&checkpoint[40..]);
+    checkpoint[12] = old[12];
+    checkpoint[16..24].copy_from_slice(&old[16..24]);
+    checkpoint[32..40].copy_from_slice(&old[32..40]);
+    checkpoint.extend_from_slice(&prepared[..prepared.len() - 4]);
+    checkpoint.extend_from_slice(&checksum.to_le_bytes());
+
+    let extensions = Arc::new(bump_extension("round-two-v1"));
+    let loader = Workbook::restore_snapshot().shared_extensions(extensions);
+    assert!(matches!(
+        loader
+            .clone()
+            .prepared_policy(PreparedPolicy::RequireCompatible)
+            .from_bytes(&checkpoint),
+        Err(SnapshotError::Envelope(
+            SnapshotEnvelopeError::IncompatiblePreparedEngineRevision
+        ))
+    ));
+    let source = loader.from_bytes(&checkpoint).unwrap();
+    assert_eq!(
+        source.prepared_status(),
+        PreparedStatus::DiscardedIncompatible
+    );
+    let mut scenario = source.into_overlay().unwrap();
+    let target = scenario.target("Data!B2").unwrap();
+    let context = poirot::calculation::EvaluationContext::default();
+    assert_eq!(
+        scenario.evaluation(&context).unwrap().cell(target).unwrap(),
+        CellValue::Number(41.)
+    );
 }
 
 #[test]

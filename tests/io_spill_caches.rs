@@ -1,4 +1,6 @@
-use poirot::model::{Cell, CellAddress, CellError, CellStyle, CellValue, Workbook};
+use poirot::model::{
+    ArrayFormulaKind, Cell, CellAddress, CellError, CellStyle, CellValue, Workbook,
+};
 use poirot_io::{read_workbook_bytes, write_xlsx_to_buffer};
 use std::io::{Cursor, Read};
 fn at(s: &str) -> CellAddress {
@@ -46,6 +48,10 @@ fn dynamic_metadata_typed_children_and_blank_source_style_roundtrip() {
     assert!(metadata.contains("dynamicArrayProperties"));
     let reopened = read_workbook_bytes::<poirot::model::Workbook>(&bytes).unwrap();
     let sheet = reopened.sheet(0).unwrap();
+    assert_eq!(
+        sheet.array_formula_kind(at("A1")),
+        Some(ArrayFormulaKind::Dynamic)
+    );
     assert_eq!(sheet.spill_owner(at("B1")), Some(at("A1")));
     assert_eq!(
         sheet.get(at("C1")).unwrap().unwrap().value,

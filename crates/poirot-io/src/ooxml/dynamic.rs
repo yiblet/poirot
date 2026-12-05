@@ -1,12 +1,13 @@
-//! Dynamic-array metadata added to the fresh backend package.
+//! Dynamic-array cell metadata used to distinguish spills from fixed arrays.
 use super::{
     package::Package,
-    xml::{events, write_event, xml},
+    xml::{attr, events, write_event, xml},
 };
 use crate::IoError;
 use quick_xml::{
-    Writer,
+    NsReader, Writer,
     events::{BytesStart, Event},
+    name::ResolveResult,
 };
 
 /// Add the dynamic-array cell metadata and its package declarations.
@@ -68,4 +69,110 @@ pub(super) fn add_metadata(package: &mut Package) -> Result<(), IoError> {
         package.insert(path.into(), writer.into_inner());
     }
     Ok(())
+}
+
+/// Read the one-based cell metadata slots whose XLDAPR payload marks a dynamic array.
+/// See MS-XLSX sections 2.2.4.4 and 2.6.208 for the metadata type and payload.
+pub(crate) fn dynamic_cell_slots(bytes: &[u8]) -> Result<Vec<bool>, IoError> {
+    let mut reader = NsReader::from_reader(bytes);
+    reader.config_mut().expand_empty_elements = true;
+    let mut depth = 0usize;
+    let mut types = Vec::new();
+    let mut properties = Vec::new();
+    let mut slots = Vec::new();
+    let mut dynamic_properties = false;
+    let mut cell_records = false;
+    let append = |states: &mut Vec<bool>, value| -> Result<(), IoError> {
+        states
+            .try_reserve(1)
+            .map_err(|source| IoError::Allocation(crate::AllocationError::ArrayMetadata(source)))?;
+        // SAFETY: The successful reservation above provides one slot.
+        states.push(value);
+        Ok(())
+    };
+    loop {
+        match reader.read_event().map_err(xml)? {
+            Event::Start(start) => {
+                match (depth, start.local_name().as_ref()) {
+                    (2, "metadataType") => {
+                        append(
+                            &mut types,
+                            attr(&start, "name")?.as_deref() == Some("XLDAPR"),
+                        )?;
+                    }
+                    (1, "futureMetadata") => {
+                        dynamic_properties = attr(&start, "name")?.as_deref() == Some("XLDAPR");
+                    }
+                    (2, "bk") if dynamic_properties => append(&mut properties, false)?,
+                    (5, "dynamicArrayProperties")
+                        if dynamic_properties
+                            && matches!(
+                                reader.resolver().resolve_element(start.name()).0,
+                                ResolveResult::Bound(ns)
+                                    if ns.as_ref() == "http://schemas.microsoft.com/office/spreadsheetml/2017/dynamicarray"
+                            ) =>
+                    {
+                        if let Some(property) = properties.last_mut() {
+                            *property =
+                                matches!(attr(&start, "fDynamic")?.as_deref(), Some("1" | "true"));
+                        }
+                    }
+                    (1, "cellMetadata") => cell_records = true,
+                    (2, "bk") if cell_records => append(&mut slots, false)?,
+                    (3, "rc") if cell_records => {
+                        let kind = attr(&start, "t")?
+                            .and_then(|text| text.parse::<usize>().ok())
+                            .and_then(|index| index.checked_sub(1));
+                        let payload =
+                            attr(&start, "v")?.and_then(|text| text.parse::<usize>().ok());
+                        if let Some(slot) = slots.last_mut() {
+                            *slot |= kind.and_then(|index| types.get(index)) == Some(&true)
+                                && payload.and_then(|index| properties.get(index)) == Some(&true);
+                        }
+                    }
+                    _ => {}
+                }
+                depth = depth.saturating_add(1);
+            }
+            Event::End(end) => {
+                depth = depth.saturating_sub(1);
+                match (depth, end.local_name().as_ref()) {
+                    (1, "futureMetadata") => dynamic_properties = false,
+                    (1, "cellMetadata") => cell_records = false,
+                    _ => {}
+                }
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    Ok(slots)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dynamic_cell_slots;
+
+    #[test]
+    fn dynamic_cells_require_an_active_xldapr_payload() {
+        let bytes = br#"<metadata xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+            xmlns:xda="http://schemas.microsoft.com/office/spreadsheetml/2017/dynamicarray">
+          <metadataTypes><metadataType name="other"/><metadataType name="XLDAPR"/></metadataTypes>
+          <futureMetadata name="other"><bk/></futureMetadata>
+          <futureMetadata name="XLDAPR">
+            <bk><extLst><ext><xda:dynamicArrayProperties fDynamic="0"/></ext></extLst></bk>
+            <bk><extLst><ext><xda:dynamicArrayProperties fDynamic="true"/></ext></extLst></bk>
+          </futureMetadata>
+          <cellMetadata>
+            <bk><rc t="1" v="1"/></bk>
+            <bk><rc t="2" v="0"/></bk>
+            <bk><rc t="2" v="1"/></bk>
+            <bk><rc t="2" v="99"/></bk>
+          </cellMetadata>
+        </metadata>"#;
+        assert_eq!(
+            dynamic_cell_slots(bytes).unwrap(),
+            [false, false, true, false]
+        );
+    }
 }

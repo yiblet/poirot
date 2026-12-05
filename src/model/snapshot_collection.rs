@@ -9,6 +9,8 @@ pub enum SnapshotCollection {
     Cells,
     /// Modeled Excel worksheet tables.
     Tables,
+    /// Worksheet merge records.
+    MergedRanges,
     /// Saved spill rectangles.
     SpillExtents,
     /// Saved spill child records.

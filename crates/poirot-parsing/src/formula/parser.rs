@@ -579,7 +579,7 @@ impl<const METADATA: bool> Parser<'_, METADATA> {
                 });
             }
             return Ok(Expr::Function {
-                // Keep stored namespace and lexical call spellings available to export.
+                // Preserve storage prefixes and lexical spellings for export.
                 name: if text.get(..6).is_some_and(|prefix| {
                     prefix.eq_ignore_ascii_case("_xlfn.") || prefix.eq_ignore_ascii_case("_xlpm.")
                 }) {

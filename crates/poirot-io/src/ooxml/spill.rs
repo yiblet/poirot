@@ -3,7 +3,7 @@
 use super::xml::{attr, events, text, xml};
 use crate::IoError;
 use crate::data::{SheetSink, SheetSource, WorkbookSink, WorkbookSource};
-use crate::{Cell, CellAddress, CellStyle, CellValue};
+use crate::{ArrayFormulaKind, Cell, CellAddress, CellStyle, CellValue};
 use quick_xml::events::Event;
 use std::collections::BTreeMap;
 
@@ -38,46 +38,14 @@ pub(crate) fn bounds(
     }
     Ok(ranges)
 }
-/// Check sparse rectangular ownership using a row sweep without expanding cells.
+/// Check sparse rectangular ownership of saved arrays.
 pub(super) fn validate_disjoint_ranges(
     arrays: &mut [(CellAddress, CellAddress)],
 ) -> Result<(), IoError> {
-    // SAFETY: The comparator keys constructed here contain only primitive u32
-    // fields, whose tuple order is total for every possible input coordinate.
-    arrays.sort_unstable_by_key(|(anchor, last)| (anchor.row, anchor.col, last.row, last.col));
-    let mut active = BTreeMap::<u32, u32>::new();
-    let mut endings = BTreeMap::<u32, Vec<u32>>::new();
-    for &(anchor, last) in arrays.iter() {
-        while endings
-            .first_key_value()
-            .is_some_and(|(end, _)| *end <= anchor.row)
-        {
-            if let Some((_, cols)) = endings.pop_first() {
-                for col in cols {
-                    active.remove(&col);
-                }
-            }
-        }
-        // SAFETY: Both queries have one unbounded endpoint, so their bounds
-        // cannot be reversed or equal excluded bounds for any u32 column.
-        if active
-            .range(..=anchor.col)
-            .next_back()
-            .is_some_and(|(_, end)| *end >= anchor.col)
-            || active
-                .range(anchor.col..)
-                .next()
-                .is_some_and(|(start, _)| *start <= last.col)
-        {
-            return Err(IoError::Read(
-                crate::WorkbookReadError::OverlappingArrayFormulaCacheRanges,
-            ));
-        }
-        active.insert(anchor.col, last.col);
-        endings
-            .entry(last.row.saturating_add(1))
-            .or_default()
-            .push(anchor.col);
+    if !crate::range_geometry::sort_disjoint(arrays) {
+        return Err(IoError::Read(
+            crate::WorkbookReadError::OverlappingArrayFormulaCacheRanges,
+        ));
     }
     Ok(())
 }
@@ -113,6 +81,7 @@ pub(crate) fn validate_spills(workbook: &impl WorkbookSource) -> Result<(), IoEr
 pub(crate) fn apply_sheet_spills(
     bytes: &[u8],
     name: &str,
+    dynamic_slots: &[bool],
     workbook: &mut impl WorkbookSink<Sheet: SheetSink>,
 ) -> Result<(), IoError> {
     let sheet = workbook.sheet_by_name_mut(name).ok_or(IoError::Read(
@@ -121,6 +90,8 @@ pub(crate) fn apply_sheet_spills(
     let mut reader = events(bytes);
     let mut address = None;
     let mut arrays = Vec::new();
+    let mut dynamic_anchors = std::collections::BTreeSet::new();
+    let mut array_kind = ArrayFormulaKind::Fixed;
     let mut error_cell = false;
     let mut next_row = 0u32;
     let mut row = 0u32;
@@ -143,6 +114,15 @@ pub(crate) fn apply_sheet_spills(
             }
             Event::Start(e) if e.local_name().as_ref() == "c" => {
                 error_cell = attr(&e, "t")?.as_deref() == Some("e");
+                let metadata = attr(&e, "cm")?
+                    .and_then(|text| text.parse::<usize>().ok())
+                    .and_then(|index| index.checked_sub(1))
+                    .and_then(|index| dynamic_slots.get(index));
+                array_kind = if metadata == Some(&true) {
+                    ArrayFormulaKind::Dynamic
+                } else {
+                    ArrayFormulaKind::Fixed
+                };
                 let at = match attr(&e, "r")? {
                     Some(s) => s.parse::<CellAddress>()?,
                     None => CellAddress::new(row, next_col)?,
@@ -167,6 +147,9 @@ pub(crate) fn apply_sheet_spills(
                         ));
                     }
                     arrays.push((anchor, last));
+                    if array_kind == ArrayFormulaKind::Dynamic {
+                        dynamic_anchors.insert(anchor);
+                    }
                 }
             }
             Event::Start(e) if error_cell && e.local_name().as_ref() == "v" => {
@@ -243,7 +226,12 @@ pub(crate) fn apply_sheet_spills(
         crate::WorkbookReadError::MissingArrayWorksheet,
     ))?;
     for (anchor, last, formula, children) in publication {
-        sheet.set_spill_extent(anchor, last, &formula)?;
+        let kind = if dynamic_anchors.contains(&anchor) {
+            ArrayFormulaKind::Dynamic
+        } else {
+            ArrayFormulaKind::Fixed
+        };
+        sheet.set_array_formula_extent(anchor, last, &formula, kind)?;
         for (at, value) in children {
             sheet.set_spill_cached_value(at, anchor, &formula, value)?;
         }
@@ -268,7 +256,12 @@ mod tests {
         workbook: &mut Workbook,
     ) -> Result<(), IoError> {
         for identity in plan.sheets.iter().filter(|s| s.supported) {
-            apply_sheet_spills(part(package, &identity.part)?, &identity.name, workbook)?;
+            apply_sheet_spills(
+                part(package, &identity.part)?,
+                &identity.name,
+                &[],
+                workbook,
+            )?;
         }
         Ok(())
     }
@@ -283,6 +276,7 @@ mod tests {
             styles_part: None,
             theme_part: None,
             shared_strings_part: None,
+            sheet_metadata_part: None,
             warnings: vec![],
             sheets: vec![crate::opc::SheetIdentity {
                 source_index: 0,

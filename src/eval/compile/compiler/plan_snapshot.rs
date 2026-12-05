@@ -24,8 +24,8 @@ use std::sync::Arc;
 /// Snapshot validation result carrying a diagnostic for unsupported or inconsistent compiled data.
 type Result<T> = std::result::Result<T, PlanSnapshotError>;
 
-/// Wire version of the plan snapshot layout.
-pub(super) const VERSION: u32 = 47;
+/// Version of the serialized plans and their lowering semantics.
+pub(super) const VERSION: u32 = 50;
 
 /// Serde view preserving source-to-program sharing for a trusted compiled workbook plan.
 #[derive(Clone, Serialize, Deserialize)]

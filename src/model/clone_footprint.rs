@@ -15,7 +15,8 @@
 //! assert_eq!(book.sheet(0).ok_or("missing sheet")?.cells().len(), 1);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
-use crate::model::Workbook;
+use crate::model::{Cell, Workbook};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Logical record counts and text bytes that a workbook clone would retain.
 /// See the [module example](crate::model::clone_footprint) for checking projected assignments without cloning.
@@ -45,59 +46,71 @@ impl CloneFootprint {
         assignments: &[(usize, crate::model::CellAddress, crate::model::CellValue)],
     ) -> Option<Self> {
         let mut result = Self::measure(workbook)?;
-        let mut final_values = std::collections::BTreeMap::new();
+        let mut sheets = BTreeMap::new();
         for (sheet, address, value) in assignments {
             address.validate().ok()?;
             workbook.sheet(*sheet)?;
-            final_values.insert((*sheet, *address), value);
+            sheets
+                .entry(*sheet)
+                .or_insert_with(BTreeMap::new)
+                .insert(*address, value);
         }
-        let mut invalidated_extents = std::collections::BTreeSet::new();
-        for &(sheet, address) in final_values.keys() {
+        for (sheet, final_values) in sheets {
             let worksheet = workbook.sheet(sheet)?;
-            if worksheet.spill_extents.contains_key(&address) {
-                invalidated_extents.insert((sheet, address));
-            }
-            if let Some(child) = worksheet.spill_cache.get(&address) {
-                invalidated_extents.insert((sheet, child.owner));
-            }
-        }
-        for (sheet, anchor) in invalidated_extents {
-            if let Some(extent) = workbook.sheet(sheet)?.spill_extents.get(&anchor) {
-                result.text_bytes = result.text_bytes.checked_sub(extent.formula.len())?;
-            }
-        }
-        for (sheet, worksheet) in workbook.sheets().iter().enumerate() {
-            for (address, spill) in &worksheet.spill_cache {
-                let removed_style = if final_values.contains_key(&(sheet, spill.owner)) {
-                    worksheet.get_validated(*address).map(|cell| &cell.style)
-                } else if final_values.contains_key(&(sheet, *address)) {
-                    spill.source.as_ref().map(|cell| &cell.style)
-                } else {
-                    None
-                };
-                if let Some(style) = removed_style {
-                    result.text_bytes = result.text_bytes.checked_sub(style.text_bytes()?)?;
+            let fixed_invalidated = worksheet.fixed_spill_anchors_touched(&final_values);
+            let restores_source =
+                |owner| final_values.contains_key(&owner) || fixed_invalidated.contains(&owner);
+            let invalidated_extents = fixed_invalidated
+                .iter()
+                .copied()
+                .chain(final_values.keys().copied())
+                .chain(final_values.keys().filter_map(|address| {
+                    worksheet.spill_cache.get(address).map(|spill| spill.owner)
+                }))
+                .collect::<BTreeSet<_>>();
+            for anchor in invalidated_extents {
+                if let Some(extent) = worksheet.saved_spill_extents().get(&anchor) {
+                    result.text_bytes = result.text_bytes.checked_sub(extent.formula.len())?;
                 }
             }
-        }
-        let mut added_rows = std::collections::BTreeSet::new();
-        for ((sheet, address), value) in final_values {
-            let worksheet = workbook.sheet(sheet)?;
-            if let Some(cell) = worksheet.get_validated(address) {
-                result.text_bytes = result
-                    .text_bytes
-                    .checked_sub(cell.value.text_storage_bytes())?;
-                result.text_bytes = result
-                    .text_bytes
-                    .checked_sub(cell.formula.as_ref().map_or(0, String::len))?;
-            } else {
-                result.cells = result.cells.checked_add(1)?;
-                if !worksheet.rows.contains(&address.row) && added_rows.insert((sheet, address.row))
+            for (&address, spill) in &worksheet.spill_cache {
+                if restores_source(spill.owner) {
+                    if let Some(cell) = worksheet.get_validated(address) {
+                        result.cells = result.cells.checked_sub(1)?;
+                        result.text_bytes = result
+                            .text_bytes
+                            .checked_sub(content_bytes(cell)?)?
+                            .checked_sub(cell.style.text_bytes()?)?;
+                    }
+                    if let Some(source) = &spill.source {
+                        result.cells = result.cells.checked_add(1)?;
+                        // Source style is already counted while the child is cached.
+                        result.text_bytes =
+                            result.text_bytes.checked_add(content_bytes(source)?)?;
+                    }
+                } else if final_values.contains_key(&address)
+                    && let Some(source) = &spill.source
                 {
-                    result.rows = result.rows.checked_add(1)?;
+                    result.text_bytes =
+                        result.text_bytes.checked_sub(source.style.text_bytes()?)?;
                 }
             }
-            result.text_bytes = result.text_bytes.checked_add(value.text_storage_bytes())?;
+            let mut added_rows = BTreeSet::new();
+            for (&address, &value) in &final_values {
+                let cell = match worksheet.spill_cache.get(&address) {
+                    Some(spill) if restores_source(spill.owner) => spill.source.as_ref(),
+                    _ => worksheet.get_validated(address),
+                };
+                if let Some(cell) = cell {
+                    result.text_bytes = result.text_bytes.checked_sub(content_bytes(cell)?)?;
+                } else {
+                    result.cells = result.cells.checked_add(1)?;
+                    if !worksheet.rows.contains(&address.row) && added_rows.insert(address.row) {
+                        result.rows = result.rows.checked_add(1)?;
+                    }
+                }
+                result.text_bytes = result.text_bytes.checked_add(value.text_storage_bytes())?;
+            }
         }
         Some(result)
     }
@@ -114,7 +127,18 @@ impl CloneFootprint {
             result.rows = result.rows.checked_add(sheet.rows.len())?;
             result.row_visibility = result.row_visibility.checked_add(sheet.visibility.len())?;
             result.text_bytes = result.text_bytes.checked_add(sheet.name.len())?;
-            for extent in sheet.spill_extents.values() {
+            if let Some(filter) = sheet.auto_filter() {
+                for filters in filter
+                    .columns
+                    .iter()
+                    .filter_map(|column| column.filters.as_ref())
+                {
+                    for value in &filters.values {
+                        result.text_bytes = result.text_bytes.checked_add(value.len())?;
+                    }
+                }
+            }
+            for extent in sheet.saved_spill_extents().values() {
                 result.text_bytes = result.text_bytes.checked_add(extent.formula.len())?;
             }
             for cell in sheet
@@ -146,6 +170,13 @@ impl CloneFootprint {
         Some(result)
     }
 }
+/// Count a cell's value and formula payload without its display style.
+fn content_bytes(cell: &Cell) -> Option<usize> {
+    cell.value
+        .text_storage_bytes()
+        .checked_add(cell.formula.as_ref().map_or(0, String::len))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,5 +249,74 @@ mod spill_extent_accounting_tests {
         let expected = CloneFootprint::measure_with_assignments(&book, &assignments).unwrap();
         book.sheet_mut(0).unwrap().set_value(at, 9.).unwrap();
         assert_eq!(expected, CloneFootprint::measure(&book).unwrap());
+    }
+
+    #[test]
+    fn projected_fixed_array_edits_match_source_and_batch_storage() {
+        use crate::model::{ArrayFormulaKind, CellAddress, CellStyle, CellValue};
+
+        let anchor: CellAddress = "A1".parse().unwrap();
+        let edited: CellAddress = "A2".parse().unwrap();
+        let synthetic: CellAddress = "A3".parse().unwrap();
+        let styled: CellAddress = "A4".parse().unwrap();
+        let formula = "SEQUENCE(4)";
+        let style = CellStyle {
+            number_format: Some("0.000".into()),
+            ..Default::default()
+        };
+        for cached in [false, true] {
+            let mut book = Workbook::new();
+            let sheet = book.add_sheet("Data").unwrap();
+            sheet.set_formula(anchor, formula).unwrap();
+            sheet
+                .set_array_formula_extent(anchor, styled, formula, ArrayFormulaKind::Fixed)
+                .unwrap();
+            if cached {
+                sheet.set_style(styled, style.clone()).unwrap();
+                sheet
+                    .set_spill_cached_value(synthetic, anchor, formula, "temporary text".into())
+                    .unwrap();
+                sheet
+                    .set_spill_cached_value(styled, anchor, formula, "cached styled text".into())
+                    .unwrap();
+            }
+            for addresses in [&[edited][..], &[edited, synthetic][..]] {
+                let assignments: Vec<_> = addresses
+                    .iter()
+                    .map(|&address| (0, address, CellValue::Text("input".into())))
+                    .collect();
+                let projected =
+                    CloneFootprint::measure_with_assignments(&book, &assignments).unwrap();
+                let mut direct = book.clone();
+                for (_, address, value) in &assignments {
+                    direct
+                        .sheet_mut(0)
+                        .unwrap()
+                        .set_value(*address, value.clone())
+                        .unwrap();
+                }
+                let mut batch = book.clone();
+                batch
+                    .replace_cells(
+                        assignments.into_iter().map(|(sheet, address, value)| {
+                            (sheet, address, Some(Cell::new(value)))
+                        }),
+                    )
+                    .unwrap();
+                for staged in [&direct, &batch] {
+                    assert_eq!(projected, CloneFootprint::measure(staged).unwrap());
+                    let sheet = staged.sheet(0).unwrap();
+                    assert_eq!(sheet.spill_extent(anchor), None);
+                    if !addresses.contains(&synthetic) {
+                        assert!(sheet.get(synthetic).unwrap().is_none());
+                    }
+                    if cached {
+                        let source = sheet.get(styled).unwrap().unwrap();
+                        assert_eq!(source.value, CellValue::Blank);
+                        assert_eq!(source.style, style);
+                    }
+                }
+            }
+        }
     }
 }

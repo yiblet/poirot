@@ -206,3 +206,166 @@ fn empty_physical_rows_remain_sparse_without_a_separate_row_scan() {
         vec![1, 999999]
     );
 }
+
+#[test]
+fn fixed_xlsx_arrays_keep_their_extent_and_legacy_result_shapes() {
+    use poirot::model::{ArrayFormulaKind, CellError};
+
+    // Independently authored worksheet XML with ordinary SpreadsheetML arrays
+    // and no XLDAPR metadata. Microsoft documents clipping and #N/A padding.
+    // https://support.microsoft.com/en-us/excel/dynamic-array-formulas-vs-legacy-cse-array-formulas
+    let xml = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+        <row r="1">
+          <c r="B1"><f t="array" ref="B1:B3">TRANSPOSE({4,9})</f><v>1</v></c>
+          <c r="D1"><f t="array" ref="D1:D2">TRANSPOSE({5,10,15})</f><v>1</v></c>
+          <c r="F1"><f>ROWS(_xlfn.ANCHORARRAY(B1))</f><v>3</v></c>
+        </row>
+        <row r="2"><c r="B2"><v>2</v></c><c r="D2"><v>2</v></c></row>
+        <row r="3"><c r="D3"><v>99</v></c></row>
+        <row r="4"><c r="B4"><v>100</v></c></row>
+        </sheetData></worksheet>"#;
+    let mut book = read_workbook_bytes::<Workbook>(&fixture(xml)).unwrap();
+    for (anchor, last) in [("B1", "B3"), ("D1", "D2")] {
+        let sheet = book.sheet(0).unwrap();
+        assert_eq!(
+            sheet.array_formula_kind(at(anchor)),
+            Some(ArrayFormulaKind::Fixed)
+        );
+        assert_eq!(sheet.spill_extent(at(anchor)), Some(at(last)));
+    }
+    {
+        // Demand the missing cached child first to exercise fixed-range discovery.
+        let mut eval = book.evaluation().build().unwrap();
+        let child = eval.target("Data!B3").unwrap();
+        assert_eq!(eval.cell(child).unwrap(), CellValue::Error(CellError::NA));
+    }
+    let expected = [
+        ("B1", 4.0.into()),
+        ("B2", 9.0.into()),
+        ("B3", CellValue::Error(CellError::NA)),
+        ("B4", 100.0.into()),
+        ("D1", 5.0.into()),
+        ("D2", 10.0.into()),
+        ("D3", 99.0.into()),
+        ("F1", CellValue::Error(CellError::Ref)),
+    ];
+    book.recalculate().unwrap();
+    for (address, expected) in &expected {
+        assert_eq!(
+            &book.stored_cell("Data", *address).unwrap().unwrap().value,
+            expected,
+            "{address}"
+        );
+    }
+    let bytes = write_xlsx_to_buffer(&book).unwrap();
+    let exported = parts(&bytes);
+    let sheet = std::str::from_utf8(&exported["xl/worksheets/sheet1.xml"]).unwrap();
+    assert!(sheet.contains(r#"<f t="array" ref="B1:B3">TRANSPOSE({4,9})</f>"#));
+    assert!(sheet.contains(r#"<f t="array" ref="D1:D2">TRANSPOSE({5,10,15})</f>"#));
+    assert!(!sheet.contains("cm="));
+    assert!(!exported.contains_key("xl/metadata.xml"));
+
+    let mut reopened = read_workbook_bytes::<Workbook>(&bytes).unwrap();
+    reopened.recalculate().unwrap();
+    for (address, expected) in &expected {
+        assert_eq!(
+            &reopened
+                .stored_cell("Data", *address)
+                .unwrap()
+                .unwrap()
+                .value,
+            expected,
+            "{address}"
+        );
+    }
+    let bytes = reopened.save_snapshot().to_buffer().unwrap();
+    let restored = Workbook::restore_snapshot()
+        .from_bytes(&bytes)
+        .unwrap()
+        .into_evaluation(Default::default())
+        .unwrap()
+        .evaluation
+        .into_workbook();
+    let sheet = restored.sheet(0).unwrap();
+    assert_eq!(
+        sheet.array_formula_kind(at("B1")),
+        Some(ArrayFormulaKind::Fixed)
+    );
+    assert_eq!(sheet.spill_extent(at("B1")), Some(at("B3")));
+}
+
+#[test]
+fn authored_fixed_range_blocks_a_crossing_dynamic_spill_before_child_caches_exist() {
+    use poirot::model::CellError;
+
+    // The only intersection is B2, which has no saved cell in this package.
+    let xml = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+        <row r="1"><c r="B1"><f>_xlfn.SEQUENCE(3)</f></c></row>
+        <row r="2"><c r="A2"><f t="array" ref="A2:C2">{11,12,13}</f></c></row>
+        </sheetData></worksheet>"#;
+    let mut book = read_workbook_bytes::<Workbook>(&fixture(xml)).unwrap();
+    assert!(book.stored_cell("Data", "B2").unwrap().is_none());
+    let spill_error = CellValue::Error(CellError::Spill);
+    for order in [
+        [("Data!B2", 12.0.into()), ("Data!B1", spill_error.clone())],
+        [("Data!B1", spill_error.clone()), ("Data!B2", 12.0.into())],
+    ] {
+        let mut eval = book.evaluation().build().unwrap();
+        for (address, expected) in order {
+            let target = eval.target(address).unwrap();
+            assert_eq!(eval.cell(target).unwrap(), expected, "{address}");
+        }
+    }
+    book.recalculate().unwrap();
+    for (address, expected) in [
+        ("A2", 11.0.into()),
+        ("B2", 12.0.into()),
+        ("C2", 13.0.into()),
+        ("B1", spill_error),
+    ] {
+        assert_eq!(
+            book.stored_cell("Data", address).unwrap().unwrap().value,
+            expected,
+            "{address}"
+        );
+    }
+}
+
+#[test]
+fn editing_a_fixed_array_child_invalidates_the_extent_with_or_without_cached_values() {
+    use poirot::model::ArrayFormulaKind;
+
+    let anchor = CellAddress::new(0, 0).unwrap();
+    let child = CellAddress::new(1, 0).unwrap();
+    let last = CellAddress::new(2, 0).unwrap();
+    let formula = "SEQUENCE(3)";
+    for (cache_child, cache_last) in [(false, false), (false, true), (true, true)] {
+        let mut book = Workbook::new();
+        let sheet = book.add_sheet("Data").unwrap();
+        sheet.set_formula(anchor, formula).unwrap();
+        sheet
+            .set_array_formula_extent(anchor, last, formula, ArrayFormulaKind::Fixed)
+            .unwrap();
+        if cache_child {
+            sheet
+                .set_spill_cached_value(child, anchor, formula, 2.0.into())
+                .unwrap();
+        }
+        if cache_last {
+            sheet
+                .set_spill_cached_value(last, anchor, formula, 3.0.into())
+                .unwrap();
+        }
+        let mut batch = book.clone();
+        batch
+            .replace_cells([(0, child, Some(poirot::model::Cell::new(99.0)))])
+            .unwrap();
+        book.sheet_mut(0).unwrap().set_value(child, 99.0).unwrap();
+        for workbook in [&book, &batch] {
+            let sheet = workbook.sheet(0).unwrap();
+            assert_eq!(sheet.spill_extent(anchor), None);
+            assert_eq!(sheet.get(child).unwrap().unwrap().value, 99.0.into());
+            assert!(sheet.get(last).unwrap().is_none());
+        }
+    }
+}

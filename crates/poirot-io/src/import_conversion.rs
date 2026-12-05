@@ -129,6 +129,10 @@ fn read_xlsx<W: WorkbookSink<Sheet: SheetSink>>(
             .transpose()?;
         ooxml::shared_strings(bytes.as_deref())?
     };
+    let dynamic_slots = match &plan.sheet_metadata_part {
+        Some(path) => ooxml::dynamic_cell_slots(&package.read(path)?)?,
+        None => Vec::new(),
+    };
     for identity in plan.sheets.iter().filter(|s| s.supported) {
         let bytes = package.read(&identity.part)?;
         let tables = ooxml::read_sheet_tables(
@@ -159,11 +163,39 @@ fn read_xlsx<W: WorkbookSink<Sheet: SheetSink>>(
             .ok_or(IoError::Read(
                 crate::WorkbookReadError::MissingTextWorksheet,
             ))?;
+        let features = ooxml::WorksheetFeatures::read(&bytes, &identity.part, &mut warnings)?;
+        if !features.merged_ranges.is_empty() {
+            match sheet.import_merged_ranges(features.merged_ranges) {
+                Err(crate::ModelError::UnsupportedMergedRanges) => warnings.push(ImportDiagnostic {
+                    kind: ImportDiagnosticKind::OmittedFeatures,
+                    detail: format!(
+                        "worksheet merged ranges omitted from {:?} because worksheet storage does not support it",
+                        identity.name
+                    ),
+                }),
+                result => result?,
+            }
+        }
+        if let Some(filter) = features.auto_filter {
+            match sheet.import_auto_filter(filter) {
+                Err(crate::ModelError::UnsupportedWorksheetAutoFilter) => warnings.push(ImportDiagnostic {
+                    kind: ImportDiagnosticKind::OmittedFeatures,
+                    detail: format!(
+                        "worksheet AutoFilter omitted from {:?} because worksheet storage does not support it",
+                        identity.name
+                    ),
+                }),
+                result => result?,
+            }
+        }
         for table in tables {
             sheet.import_table(table)?;
         }
-        if ooxml::apply_sheet_text(&bytes, &shared, sheet, &styles.cells, &mut warnings)? {
-            ooxml::apply_sheet_spills(&bytes, &identity.name, &mut workbook)?;
+        let needs_spills =
+            ooxml::apply_sheet_text(&bytes, &shared, sheet, &styles.cells, &mut warnings)?;
+        ooxml::recover_table_filtered_rows(sheet)?;
+        if needs_spills {
+            ooxml::apply_sheet_spills(&bytes, &identity.name, &dynamic_slots, &mut workbook)?;
         }
     }
     identifier_warnings(&workbook, &mut warnings);
@@ -340,4 +372,35 @@ fn read_xls<W: WorkbookSink<Sheet: SheetSink>>(
         import_warnings: warnings,
     });
     Ok(workbook)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_workbook_bytes;
+    use crate::ImportDiagnosticKind;
+    use crate::test_support::Workbook;
+
+    #[test]
+    fn import_keeps_workbook_when_sink_omits_merged_ranges() {
+        let bytes = include_bytes!("../../../tests/assets/XlsxWriter/merge_range03.xlsx");
+        let book: Workbook = read_workbook_bytes(bytes).unwrap();
+        assert!(book.sheet(0).is_some());
+        let warnings = book.file_metadata.unwrap().import_warnings;
+        assert!(warnings.iter().any(|warning| {
+            warning.kind == ImportDiagnosticKind::OmittedFeatures
+                && warning.detail.contains("worksheet merged ranges omitted")
+        }));
+    }
+
+    #[test]
+    fn import_keeps_workbook_when_sink_omits_auto_filter() {
+        let bytes = include_bytes!("../../../tests/assets/XlsxWriter/autofilter02.xlsx");
+        let book: Workbook = read_workbook_bytes(bytes).unwrap();
+        assert!(book.sheet(0).is_some());
+        let warnings = book.file_metadata.unwrap().import_warnings;
+        assert!(warnings.iter().any(|warning| {
+            warning.kind == ImportDiagnosticKind::OmittedFeatures
+                && warning.detail.contains("worksheet AutoFilter omitted")
+        }));
+    }
 }

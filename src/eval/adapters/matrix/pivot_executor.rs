@@ -1,7 +1,7 @@
 //! PIVOTBY connects workbook reads to independent grouping and reduction kernels.
-//! Supports one value column and one reducer, with field_headers 0/1 or
-//! single-level automatic detection. Field-header output, multiple values,
-//! reducer vectors report UnsupportedCapability.
+//! Supports multiple value columns and one reducer, with field_headers 0/1 or
+//! automatic detection. Field-header output and reducer vectors report
+//! UnsupportedCapability.
 //! Reducer names come from the shared BuiltinAggregator::from_name mapping;
 //! unrecognized names retain the shared resolver's #NAME? outcome.
 //! Contract: <https://support.microsoft.com/en-us/excel/functions/pivotby-function>
@@ -34,32 +34,27 @@ impl<'h, 'call, 'workbook> PivotExecutor<'h, 'call, 'workbook> {
         Self { host }
     }
 
-    /// Distinguish invalid header selectors from valid, unsupported presentation modes.
-    fn headers(&mut self, rows: usize, fields: usize) -> FunctionResult<bool> {
-        let (consume, show) = match option(self.host, 4)? {
-            Some(0) => (false, false),
-            Some(1) => (true, false),
-            Some(2) => (false, true),
-            Some(3) => (true, true),
+    /// Decide whether the input starts with headers.
+    fn consumes_header(&mut self, rows: usize) -> FunctionResult<bool> {
+        match option(self.host, 4)? {
+            Some(0) => Ok(false),
+            Some(1) => Ok(true),
+            Some(2 | 3) => Err(self.host.unsupported(
+                CapabilityId::FunctionAdapter,
+                crate::eval::limits::EvaluationReasonError::PivotFieldHeaderPublication,
+            )),
             None => {
+                // Automatic mode consumes detected headers, but only publishes the axis keys.
                 let first = OperandReader::new(self.host).read_cell(2, 0, 0)?.value;
-                let consume = rows > 1
+                Ok(rows > 1
                     && first.text_ref().is_some()
                     && matches!(
                         OperandReader::new(self.host).read_cell(2, 1, 0)?.value,
                         CellValue::Number(_)
-                    );
-                (consume, fields > 1)
+                    ))
             }
-            _ => return Err(CellError::Value.into()),
-        };
-        if show {
-            return Err(self.host.unsupported(
-                CapabilityId::FunctionAdapter,
-                crate::eval::limits::EvaluationReasonError::PivotFieldHeaderPublication,
-            ));
+            _ => Err(CellError::Value.into()),
         }
-        Ok(consume)
     }
 
     /// Collect grouping keys and check the budget before building an axis hierarchy.
@@ -110,10 +105,11 @@ impl<'h, 'call, 'workbook> PivotExecutor<'h, 'call, 'workbook> {
         axis: &PivotAxis,
         total_index: usize,
         sort_index: usize,
+        measures: usize,
     ) -> FunctionResult<(i64, Vec<i64>)> {
         let fields = axis.keys.cols();
-        let depth = option(self.host, total_index)?.unwrap_or(fields as i64);
-        if depth.unsigned_abs() > fields as u64 {
+        let depth = option(self.host, total_index)?;
+        if depth.is_some_and(|depth| depth.unsigned_abs() > fields as u64) {
             return Err(CellError::Value.into());
         }
         let mut sorts = reserve(self.host, fields)?;
@@ -127,7 +123,7 @@ impl<'h, 'call, 'workbook> PivotExecutor<'h, 'call, 'workbook> {
                 IntegerControl::Exact,
                 |n, count| {
                     if n == 0
-                        || n.unsigned_abs() > fields.saturating_add(1) as u64
+                        || n.unsigned_abs() > fields.saturating_add(measures) as u64
                         || count > 1 && n.unsigned_abs() > fields as u64
                     {
                         return Err(CellError::Value.into());
@@ -143,6 +139,14 @@ impl<'h, 'call, 'workbook> PivotExecutor<'h, 'call, 'workbook> {
                 append(&mut sorts, field as i64)?;
             }
         }
+        // Excel's default uses grand totals and adds subtotals for aggregate sorting.
+        let depth = depth.unwrap_or_else(|| {
+            if sorts.iter().any(|sort| sort.unsigned_abs() > fields as u64) {
+                fields as i64
+            } else {
+                1
+            }
+        });
         Ok((depth, sorts))
     }
 
@@ -156,8 +160,12 @@ impl<'h, 'call, 'workbook> PivotExecutor<'h, 'call, 'workbook> {
         let fields = axis.keys.cols();
         let comparison = |left: usize, right: usize| {
             for &sort in &sorts {
-                // SAFETY: Every selector is nonzero by the local validation or positive default loop above.
-                let index = sort.unsigned_abs() as usize - 1;
+                let Some(index) = usize::try_from(sort.unsigned_abs())
+                    .ok()
+                    .and_then(|ordinal| ordinal.checked_sub(1))
+                else {
+                    continue;
+                };
                 let pair = if index < fields {
                     axis.groups
                         .get(left)
@@ -212,9 +220,10 @@ impl<'h, 'call, 'workbook> PivotExecutor<'h, 'call, 'workbook> {
         &mut self,
         values: &Matrix<ScalarOperand>,
         members: &[usize],
+        measure: usize,
         operation: &GroupReducer,
     ) -> FunctionResult<CellValue> {
-        let operands = self.operands(values, members)?;
+        let operands = self.operands(values, members, measure)?;
         aggregate_group(self.host, operation, &operands)
     }
 
@@ -223,13 +232,14 @@ impl<'h, 'call, 'workbook> PivotExecutor<'h, 'call, 'workbook> {
         &mut self,
         values: &'v Matrix<ScalarOperand>,
         members: &[usize],
+        measure: usize,
     ) -> FunctionResult<Vec<&'v ScalarOperand>> {
         let mut operands = reserve(self.host, members.len())?;
         for &row in members {
             append(
                 &mut operands,
                 values
-                    .get(row, 0)
+                    .get(row, measure)
                     .map_err(|error| matrices::failure(self.host, error))?,
             )?;
         }
@@ -261,7 +271,13 @@ impl<'h, 'call, 'workbook> PivotExecutor<'h, 'call, 'workbook> {
     }
 
     /// Copy one grouping label with host text accounting or generate a total marker.
-    fn label(&mut self, axis: &PivotAxis, index: usize, field: usize) -> FunctionResult<CellValue> {
+    fn label(
+        &mut self,
+        axis: &PivotAxis,
+        index: usize,
+        field: usize,
+        has_subtotals: bool,
+    ) -> FunctionResult<CellValue> {
         let group = axis.groups.get(index).ok_or(CellError::Value)?;
         if field < group.depth {
             let row = *axis
@@ -274,17 +290,15 @@ impl<'h, 'call, 'workbook> PivotExecutor<'h, 'call, 'workbook> {
                 .get(row, field)
                 .map_err(|error| matrices::failure(self.host, error))?;
             Ok(normalized(self.host.copy_cell_value(value)?))
-        } else if field == group.depth {
-            generated_text(
-                self.host,
-                &[crate::model::TextRef::Utf8(if group.depth == 0 {
-                    "Total"
-                } else {
-                    "Subtotal"
-                })],
-            )
+        } else if group.depth == 0 && field == 0 {
+            let label = if has_subtotals {
+                "Grand Total"
+            } else {
+                "Total"
+            };
+            generated_text(self.host, &[crate::model::TextRef::Utf8(label)])
         } else {
-            Ok(CellValue::Blank)
+            generated_text(self.host, &[])
         }
     }
 
@@ -294,6 +308,7 @@ impl<'h, 'call, 'workbook> PivotExecutor<'h, 'call, 'workbook> {
         axes: (&PivotAxis, &PivotAxis),
         values: &Matrix<ScalarOperand>,
         position: (usize, usize),
+        measure: usize,
         operation: &GroupReducer,
         relative: PivotRelativeTo,
     ) -> FunctionResult<CellValue> {
@@ -310,8 +325,8 @@ impl<'h, 'call, 'workbook> PivotExecutor<'h, 'call, 'workbook> {
         match operation {
             GroupReducer::RelativeCallback(callback) => {
                 let denominator = self.relative_members(axes, position, relative)?;
-                let subset = self.operands(values, &members)?;
-                let total = self.operands(values, &denominator)?;
+                let subset = self.operands(values, &members, measure)?;
+                let total = self.operands(values, &denominator, measure)?;
                 let subset = callback_column(self.host, &subset)?;
                 let total = callback_column(self.host, &total)?;
                 callback_scalar(
@@ -321,18 +336,19 @@ impl<'h, 'call, 'workbook> PivotExecutor<'h, 'call, 'workbook> {
                 )
             }
             GroupReducer::Builtin(BuiltinAggregator::PercentOf) => {
-                let value = self.reduce(values, &members, operation)?;
+                let value = self.reduce(values, &members, measure, operation)?;
                 let denominator = self.relative_members(axes, position, relative)?;
                 Ok(ratio(
                     value,
                     self.reduce(
                         values,
                         &denominator,
+                        measure,
                         &GroupReducer::Builtin(BuiltinAggregator::Sum),
                     )?,
                 ))
             }
-            _ => self.reduce(values, &members, operation),
+            _ => self.reduce(values, &members, measure, operation),
         }
     }
 
@@ -375,12 +391,14 @@ impl<'h, 'call, 'workbook> PivotExecutor<'h, 'call, 'workbook> {
         columns: &PivotAxis,
         row_count: usize,
         column_count: usize,
+        measures: usize,
     ) -> FunctionResult<(usize, usize, usize)> {
         let output_rows = row_count
             .checked_add(columns.keys.cols())
             .ok_or_else(|| self.host.size_overflow())?;
         let output_columns = column_count
-            .checked_add(rows.keys.cols())
+            .checked_mul(measures)
+            .and_then(|columns| columns.checked_add(rows.keys.cols()))
             .ok_or_else(|| self.host.size_overflow())?;
         if output_rows > crate::model::MAX_ROWS as usize
             || output_columns > crate::model::MAX_COLUMNS as usize
@@ -407,10 +425,10 @@ impl<'h, 'call, 'workbook> PivotExecutor<'h, 'call, 'workbook> {
             return Err(CellError::Value.into());
         }
         let aggregators = Aggregators::resolve(self.host, 3, true)?;
-        if aggregators.members.len() != 1 || value_shape.columns != 1 {
+        if aggregators.members.len() != 1 {
             return Err(self.host.unsupported(
                 CapabilityId::FunctionAdapter,
-                crate::eval::limits::EvaluationReasonError::PivotMultipleValuesOrReducers,
+                crate::eval::limits::EvaluationReasonError::PivotMultipleReducers,
             ));
         }
         let operation = aggregators.members.first().ok_or(CellError::Value)?;
@@ -422,7 +440,7 @@ impl<'h, 'call, 'workbook> PivotExecutor<'h, 'call, 'workbook> {
             4 => PivotRelativeTo::ParentRow,
             _ => return Err(CellError::Value.into()),
         };
-        let consume = self.headers(row_shape.rows, row_shape.columns.max(col_shape.columns))?;
+        let consume = self.consumes_header(row_shape.rows)?;
         let included = WholeCollection::at(9).selected_rows(
             self.host,
             row_shape.rows,
@@ -433,120 +451,149 @@ impl<'h, 'call, 'workbook> PivotExecutor<'h, 'call, 'workbook> {
         }
         let rows = self.axis(0, &included, row_shape.columns)?;
         let columns = self.axis(1, &included, col_shape.columns)?;
-        let values = matrices::collect(self.host, 2, included.iter().copied(), 1, |_, operand| {
-            Ok(operand)
-        })?;
-        let (row_layout, col_layout, row_sort_values, col_sort_values) =
-            if !matches!(operation, GroupReducer::Builtin(_)) {
-                let row_controls = self.layout_controls(&rows, 5, 6)?;
-                let col_controls = self.layout_controls(&columns, 7, 8)?;
-                // Sorting affects group order only, so admit the output before any reducer runs.
-                let visible = |axis: &PivotAxis, depth| {
-                    axis.groups
-                        .iter()
-                        .filter(|group| group.visible(axis.keys.cols(), depth))
-                        .count()
-                };
-                let (_, _, count) = self.output_shape(
-                    &rows,
-                    &columns,
-                    visible(&rows, row_controls.0),
-                    visible(&columns, col_controls.0),
-                )?;
-                self.host.check_values_capacity(count)?;
-                let mut sort_values = |axis: &PivotAxis,
-                                       sorts: &[i64],
-                                       position: fn(usize) -> (usize, usize)|
-                 -> FunctionResult<Option<Vec<CellValue>>> {
-                    if !sorts
-                        .iter()
-                        .any(|sort| sort.unsigned_abs() > axis.keys.cols() as u64)
-                    {
-                        return Ok(None);
-                    }
-                    let mut totals = reserve(self.host, axis.groups.len())?;
-                    // The grand total is never a sibling sort key.
-                    append(&mut totals, CellValue::Blank)?;
-                    for index in 1..axis.groups.len() {
-                        append(
-                            &mut totals,
-                            self.cell(
-                                (&rows, &columns),
-                                &values,
-                                position(index),
-                                operation,
-                                relative,
-                            )?,
-                        )?;
-                    }
-                    Ok(Some(totals))
-                };
-                let row_sort_values = sort_values(&rows, &row_controls.1, |row| (row, 0))?;
-                let col_sort_values = sort_values(&columns, &col_controls.1, |column| (0, column))?;
-                (
-                    self.layout(&rows, row_controls, row_sort_values.as_deref())?,
-                    self.layout(&columns, col_controls, col_sort_values.as_deref())?,
-                    row_sort_values,
-                    col_sort_values,
-                )
-            } else {
-                let mut row_totals = reserve(self.host, rows.groups.len())?;
-                for row in 0..rows.groups.len() {
-                    append(
-                        &mut row_totals,
-                        self.cell((&rows, &columns), &values, (row, 0), operation, relative)?,
-                    )?;
-                }
-                let mut col_totals = reserve(self.host, columns.groups.len())?;
-                for column in 0..columns.groups.len() {
-                    append(
-                        &mut col_totals,
-                        self.cell((&rows, &columns), &values, (0, column), operation, relative)?,
-                    )?;
-                }
-                let row_controls = self.layout_controls(&rows, 5, 6)?;
-                let row_layout = self.layout(&rows, row_controls, Some(&row_totals))?;
-                let col_controls = self.layout_controls(&columns, 7, 8)?;
-                let col_layout = self.layout(&columns, col_controls, Some(&col_totals))?;
-                (row_layout, col_layout, None, None)
+        let measures = value_shape.columns;
+        let values = matrices::collect(
+            self.host,
+            2,
+            included.iter().copied(),
+            measures,
+            |_, operand| Ok(operand),
+        )?;
+
+        let row_controls = self.layout_controls(&rows, 5, 6, measures)?;
+        let col_controls = self.layout_controls(&columns, 7, 8, measures)?;
+        // Sorting changes only group order. Admit the output before invoking any reducer.
+        let visible = |axis: &PivotAxis, depth| {
+            axis.groups
+                .iter()
+                .filter(|group| group.visible(axis.keys.cols(), depth))
+                .count()
+        };
+        let (output_rows, output_cols, count) = self.output_shape(
+            &rows,
+            &columns,
+            visible(&rows, row_controls.0),
+            visible(&columns, col_controls.0),
+            measures,
+        )?;
+        self.host.check_values_capacity(count)?;
+
+        let mut sort_values = |axis: &PivotAxis,
+                               sorts: &[i64],
+                               position: fn(usize) -> (usize, usize)|
+         -> FunctionResult<Option<(usize, Vec<CellValue>)>> {
+            // An aggregate sort is always the only selector on its axis.
+            let measure = sorts.first().and_then(|sort| {
+                (sort.unsigned_abs() as usize).checked_sub(axis.keys.cols().saturating_add(1))
+            });
+            let Some(measure) = measure else {
+                return Ok(None);
             };
-        let (output_rows, output_cols, count) =
-            self.output_shape(&rows, &columns, row_layout.len(), col_layout.len())?;
+            let mut totals = reserve(self.host, axis.groups.len())?;
+            // The grand total is never a sibling sort key.
+            append(&mut totals, CellValue::Blank)?;
+            for index in 1..axis.groups.len() {
+                append(
+                    &mut totals,
+                    self.cell(
+                        (&rows, &columns),
+                        &values,
+                        position(index),
+                        measure,
+                        operation,
+                        relative,
+                    )?,
+                )?;
+            }
+            Ok(Some((measure, totals)))
+        };
+        let row_sort_values = sort_values(&rows, &row_controls.1, |row| (row, 0))?;
+        let col_sort_values = sort_values(&columns, &col_controls.1, |column| (0, column))?;
+        let row_layout = self.layout(
+            &rows,
+            row_controls,
+            row_sort_values
+                .as_ref()
+                .map(|(_, values)| values.as_slice()),
+        )?;
+        let col_layout = self.layout(
+            &columns,
+            col_controls,
+            col_sort_values
+                .as_ref()
+                .map(|(_, values)| values.as_slice()),
+        )?;
+        let subtotals_in = |axis: &PivotAxis, layout: &[usize]| {
+            layout.iter().any(|&index| {
+                axis.groups
+                    .get(index)
+                    .is_some_and(|group| group.depth > 0 && group.depth < axis.keys.cols())
+            })
+        };
+        let row_subtotals = subtotals_in(&rows, &row_layout);
+        let col_subtotals = subtotals_in(&columns, &col_layout);
+
         let mut output = reserve(self.host, count)?;
         for field in 0..columns.keys.cols() {
             for _ in 0..rows.keys.cols() {
-                append(&mut output, CellValue::Blank)?;
+                append(&mut output, generated_text(self.host, &[])?)?;
             }
             for &column in &col_layout {
-                append(&mut output, self.label(&columns, column, field)?)?;
+                for _ in 0..measures {
+                    append(
+                        &mut output,
+                        self.label(&columns, column, field, col_subtotals)?,
+                    )?;
+                }
             }
         }
         for &row in &row_layout {
             for field in 0..rows.keys.cols() {
-                append(&mut output, self.label(&rows, row, field)?)?;
+                append(&mut output, self.label(&rows, row, field, row_subtotals)?)?;
             }
             for &column in &col_layout {
-                let cached = match (row, column) {
-                    (row, 0) if row != 0 => {
-                        row_sort_values.as_ref().and_then(|values| values.get(row))
-                    }
-                    (0, column) if column != 0 => col_sort_values
-                        .as_ref()
-                        .and_then(|values| values.get(column)),
-                    _ => None,
-                };
-                let value = if let Some(cached) = cached {
-                    self.host.copy_cell_value(cached)?
-                } else {
-                    self.cell(
-                        (&rows, &columns),
-                        &values,
-                        (row, column),
-                        operation,
-                        relative,
-                    )?
-                };
-                append(&mut output, value)?;
+                let column_group = columns.groups.get(column).ok_or(CellError::Value)?;
+                for measure in 0..measures {
+                    // Excel leaves column subtotal and grand-total cells empty for multiple measures.
+                    let value = if measures > 1 && column_group.depth < columns.keys.cols() {
+                        generated_text(self.host, &[])?
+                    } else {
+                        let cached = match (row, column) {
+                            (row, 0) if row != 0 => {
+                                row_sort_values.as_ref().and_then(|(sorted, values)| {
+                                    if measure == *sorted {
+                                        values.get(row)
+                                    } else {
+                                        None
+                                    }
+                                })
+                            }
+                            (0, column) if column != 0 => {
+                                col_sort_values.as_ref().and_then(|(sorted, values)| {
+                                    if measure == *sorted {
+                                        values.get(column)
+                                    } else {
+                                        None
+                                    }
+                                })
+                            }
+                            _ => None,
+                        };
+                        if let Some(cached) = cached {
+                            self.host.copy_cell_value(cached)?
+                        } else {
+                            self.cell(
+                                (&rows, &columns),
+                                &values,
+                                (row, column),
+                                measure,
+                                operation,
+                                relative,
+                            )?
+                        }
+                    };
+                    append(&mut output, value)?;
+                }
             }
         }
         matrices::array(

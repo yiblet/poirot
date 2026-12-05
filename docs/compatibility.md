@@ -67,7 +67,7 @@ These available functions have restrictions that may affect your workbook:
 | `SHEETS`, `ISFORMULA`, `FORMULATEXT` | `SHEETS` counts worksheets; chart, macro and dialog sheets are unsupported. `ISFORMULA` and `FORMULATEXT` inspect stored or scenario-edited formula text without calculating the referenced formula, and update when that text changes. | [Formula metadata tests](https://github.com/yiblet/poirot/blob/master/tests/eval_formula_metadata.rs) |
 | `CELL` | Requires an explicit reference; ranges use the upper-left cell. Supports `address`, `row`, `col`, `contents`, `type`, `prefix`, `format`, `color` and `parentheses`. Format requests accept recognized format strings only; `parentheses` always returns 0, even for formats using parentheses. Other formats, filename, protection and width are unsupported. | [Cell information tests](https://github.com/yiblet/poirot/blob/master/tests/eval_cell_information.rs) |
 | `GROUPBY` | Supports builtin aggregators, lists of builtins supplied with `HSTACK` or `VSTACK`, and a single unary `LAMBDA` over each selected group. Sort by grouping fields or aggregate values. | [Grouping tests](https://github.com/yiblet/poirot/blob/master/tests/eval_grouping.rs) |
-| `PIVOTBY` | Groups rows and columns with multiple grouping fields, one value column and one aggregator, such as `SUM` or a unary `LAMBDA`. Supports totals, sorting by fields or aggregate values, filtering and relative modes 0–4 for `PERCENTOF` or a two-argument `LAMBDA`. `field_headers=0` uses all rows as data; `1` skips the first row. Automatic header detection requires one field per axis. Output field headers and reducer vectors are unsupported. | [Pivot tests](https://github.com/yiblet/poirot/blob/master/tests/eval_pivotby.rs) |
+| `PIVOTBY` | Groups rows and columns with multiple grouping fields, multiple value columns and one aggregator, such as `SUM` or a unary `LAMBDA`. Supports totals, sorting by fields or aggregate values, filtering and relative modes 0–4 for `PERCENTOF` or a two-argument `LAMBDA`. With multiple value columns, each column group lists the measures in source order. Column subtotal and grand-total cells are empty in that layout. `field_headers=0` uses all rows as data; `1` skips the first row. Automatic mode detects source headers and displays the column grouping labels. Explicit field-header output and reducer vectors are unsupported. | [Pivot tests](https://github.com/yiblet/poirot/blob/master/tests/eval_pivotby.rs) |
 | `FILTERXML` | XPath paths with simple predicates return a vertical array; numeric/date text uses the evaluation locale. Unrestricted XPath, DTDs and namespace prefixes that change meaning within a document are unsupported. Input, query and output limits apply even without application quotas; see the [query contract](https://github.com/yiblet/poirot/blob/master/crates/poirot-functions/src/text/xml/query.rs). | [XML tests](https://github.com/yiblet/poirot/blob/master/tests/eval_filterxml.rs) |
 
 ## Regex backends
@@ -102,10 +102,10 @@ authored source remains portable.
 | Structured table references | Supports table data by name, qualified columns and adjacent column ranges, and section selectors `#Headers`, `#Data`, `#Totals` and `#All`. `Table[]` selects the same rows as `Table[#Data]`. Insert placeholders are excluded from data. Supports the ordered pairs `#Headers` with `#Data` and `#Data` with `#Totals`. Supports `@` and `#This Row` for the formula’s row, and unqualified selectors inside the enclosing table. `INDIRECT` accepts supported structured references as A1-mode text. | [Table integration tests](../tests/io_worksheet_tables.rs) |
 | Three-dimensional references | Supports aggregates such as `SUM(Sheet1:Sheet3!A1)`, `AVERAGE` and `COUNT`. Reversed sheet endpoints stop evaluation. If only the first endpoint is missing, the reference selects the first worksheet; a missing last endpoint stops evaluation. | [Sheet-span tests](https://github.com/yiblet/poirot/blob/master/tests/eval_sheet_spans.rs) |
 | Dynamic arrays | Implements `FILTER`, `SORT`, `SORTBY`, `UNIQUE`, `SEQUENCE`, `RANDARRAY`, `HSTACK`, `VSTACK`, `TAKE`, `DROP`, `CHOOSECOLS`, `CHOOSEROWS`, `EXPAND`, `TOCOL`, `TOROW`, `WRAPCOLS`, `WRAPROWS` and `TEXTSPLIT`. | [Array tests](https://github.com/yiblet/poirot/blob/master/tests/eval_internal_array_context.rs) |
-| Worksheet spills and `#` references | Tracks spill ranges across edits and removes obsolete spill cells. Formulas and nonblank cells block spills. Multi-cell spills also fail if the output range intersects a worksheet table. Competing spills favor the top-left anchor (row, then column); agreement with Excel for that priority is unverified. | [Spill tests](https://github.com/yiblet/poirot/blob/master/tests/dynamic_spills.rs), [spill-reference tests](https://github.com/yiblet/poirot/blob/master/tests/eval_spill_references.rs) |
+| Worksheet spills and `#` references | Tracks spill ranges across edits and removes obsolete spill cells. Formulas and nonblank cells block spills. Multi-cell spills also fail if the output range intersects a worksheet table or merged cells. Competing spills favor the top-left anchor (row, then column); agreement with Excel for that priority is unverified. | [Spill tests](https://github.com/yiblet/poirot/blob/master/tests/dynamic_spills.rs), [spill-reference tests](https://github.com/yiblet/poirot/blob/master/tests/eval_spill_references.rs) |
 | Explicit `@` and scalar array results | `@A1:A3` selects the cell in the formula's row. `ArrayResultPolicy::ScalarIntersection` returns a scalar final result while preserving intermediate arrays. | [Array policy](../src/eval/config/array_result_policy.rs) |
 | Shared formulas | Imported shared formulas become independent, complete formula strings. Replacing the original anchor does not change its former followers. | [Shared-formula tests](https://github.com/yiblet/poirot/blob/master/tests/shared_formula_lifecycle.rs) |
-| Legacy Ctrl+Shift+Enter arrays | Unsupported. XLS and XLSX imports retain different parts of these formulas; see [known incompatibilities](#known-incompatibilities). | [File-loss table](#known-incompatibilities) |
+| Legacy Ctrl+Shift+Enter arrays | XLSX retains the authored range, truncates excess output, and fills remaining cells with `#N/A` under the default evaluation policy. BIFF8 XLS retains saved values when formula tokens cannot be decoded. | [Fixed-array tests](https://github.com/yiblet/poirot/blob/master/tests/io_fresh_package.rs) |
 | Custom functions | Applications can register functions without replacing builtins. | [Custom functions](../README.md#calculate-the-way-your-application-needs) |
 | Excel application features | Excel add-ins, VBA, application automation, PivotTable calculation and what-if data tables are unsupported. | — |
 
@@ -210,10 +210,17 @@ XLSX import and export preserve table identity, bounds, column captions, and
 header and totals row presence. They also retain table style names and display
 flags, calculated-column formula definitions, per-column totals functions, labels and
 custom formulas, and table AutoFilter controls with value-list and blank criteria.
-Cell formulas are stored separately. Poirot saves
-filter definitions without applying them to worksheet rows. Custom table-style
+Cell formulas are stored separately. Poirot uses supported table filters to infer
+why saved rows are hidden. Editing a cell leaves saved row visibility as authored.
+Custom table-style
 definitions, other filter criteria, sort state, and table extensions are outside
 this preservation scope. A worksheet containing tables cannot be duplicated.
+
+XLSX saves preserve imported merged ranges.
+
+Worksheet-level AutoFilter ranges, controls, and value-list and blank criteria
+round-trip separately from table filters. Poirot saves the source rows’ visibility
+and does not apply worksheet-level criteria to recalculate which rows are hidden.
 
 Use `Worksheet::grow_table_rows` to append data rows to an imported table. The
 edit preserves styled blanks, fills ordinary calculated columns using the
@@ -251,13 +258,12 @@ encryption failures have a `BiffRepresentationError` source. Encrypted XLSX uses
 | Saving as XLS | Not available; every save writes XLSX. | No XLS save API |
 | XLS styles and number formats | Not decoded; cells import with the default style. | Warning: `XLS raw number formats are not retained; ...` |
 | XLS formula tokens Poirot cannot decode, including legacy array formulas entered with Ctrl+Shift+Enter | Keeps the saved value without a formula. | Warning: `Unsupported BIFF formula tokens on sheet N at <cell>` (`N` counts from 0) |
-| XLSX legacy array formulas (`t="array"`) | Keeps the formula at the top-left cell and treats its range as a dynamic-array spill. Saves write it as a dynamic-array formula. | No warning |
 | Shared formulas | Every cell gets an independent formula. Saves write independent formulas unless you supply shared provenance. | No warning |
 | Charts, drawings, macros, conditional formats, data validation, external links, merged cells and other unmodeled parts | Omitted. Original XML and unknown attributes are not kept. | Warning: `XLSX charts, macros, drawings, ...` or `XLS charts, macros, drawings, rich styles, ...` |
 | Gradient fills, diagonal borders, named styles and row/column style inheritance (XLSX) | Omitted or flattened into cell styles. | Warning: `Unsupported XLSX style records omitted ...` or `XLSX row/column style inheritance is omitted` |
 | Rich text runs | Imported as plain text. | No separate warning |
-| Print areas, print titles and filter ranges (XLSX) | Omitted. | No warning |
-| Filtered-out rows (`RowVisibility::filtered_out`) | Saves write filtered-out rows as hidden; reads mark hidden XLSX and XLS rows as manually hidden. After a reopen, `SUBTOTAL` 1-11 and `AGGREGATE` options that keep hidden rows include these rows again. | No warning |
+| Print areas and print titles (XLSX) | Omitted. | No warning |
+| Filtered-out rows (`RowVisibility::filtered_out`) | Saves write filtered-out rows as hidden. On XLSX import, hidden table data rows that fail a retained ASCII text or blank selection recover filtered-out status. Other hidden rows import as manually hidden. | No warning |
 
 ## Checking your workbook
 

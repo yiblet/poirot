@@ -2,7 +2,7 @@
 use super::xml::{attr, element, events, write_event, xml};
 use crate::IoError;
 use crate::data::SheetSource;
-use crate::{CellAddress, CellValue};
+use crate::{CellAddress, CellValue, MergedRange};
 use quick_xml::{
     Writer,
     events::{BytesEnd, BytesStart, BytesText, Event},
@@ -90,7 +90,7 @@ fn write_cells<W: Write>(
             ))?
             .to_string();
         start.push_attribute(("r", number.as_str()));
-        // OOXML has one row-hiding flag; the reader maps it back to `manually_hidden`.
+        // OOXML shares one row-hiding flag for both causes.
         let visibility = sheet.row_visibility(index);
         if visibility.manually_hidden || visibility.filtered_out {
             start.push_attribute(("hidden", "1"));
@@ -113,7 +113,9 @@ fn write_cells<W: Write>(
                 start.push_attribute(("s", style.as_str()));
             }
             if spills.contains_key(address) {
-                start.push_attribute(("cm", "1"));
+                if sheet.array_formula_kind(*address) != Some(crate::ArrayFormulaKind::Fixed) {
+                    start.push_attribute(("cm", "1"));
+                }
             } else if let Some(index) = metadata.get(address) {
                 start.push_attribute(("cm", index.as_str()));
             }
@@ -181,6 +183,24 @@ fn write_cells<W: Write>(
     }
     Ok(())
 }
+/// Serialize checked merge geometry in worksheet schema order.
+fn write_merges<W: Write>(writer: &mut Writer<W>, ranges: &[MergedRange]) -> Result<(), IoError> {
+    if ranges.is_empty() {
+        return Ok(());
+    }
+    let mut node = BytesStart::new("mergeCells");
+    let count = ranges.len().to_string();
+    node.push_attribute(("count", count.as_str()));
+    write_event(writer, Event::Start(node))?;
+    for range in ranges {
+        let mut node = BytesStart::new("mergeCell");
+        let address = format!("{}:{}", range.first, range.last);
+        node.push_attribute(("ref", address.as_str()));
+        write_event(writer, Event::Empty(node))?;
+    }
+    write_event(writer, Event::End(BytesEnd::new("mergeCells")))
+}
+
 impl<S: SheetSource> SheetPatch<'_, S> {
     /// Rewrite worksheet XML using canonical cell types and saved results.
     pub(super) fn execute<W: Write>(&self, output: W) -> Result<W, IoError> {
@@ -191,12 +211,31 @@ impl<S: SheetSource> SheetPatch<'_, S> {
             styles,
             stored_formulas,
         } = *self;
+        let merges = sheet.merged_ranges();
+        let filter = sheet.auto_filter();
+        let filter_active = filter
+            .is_some_and(|filter| filter.columns.iter().any(|column| column.filters.is_some()));
+        let mut needs_filter_mode = filter_active;
         let metadata = style_map(bytes, "cm")?;
         let mut reader = events(bytes);
         let mut writer = Writer::new(output);
         loop {
             let event = reader.read_event().map_err(xml)?;
             match event {
+                Event::Start(mut e)
+                    if needs_filter_mode && e.local_name().as_ref() == "sheetPr" =>
+                {
+                    e.push_attribute(("filterMode", "1"));
+                    write_event(&mut writer, Event::Start(e))?;
+                    needs_filter_mode = false;
+                }
+                Event::Start(e) if needs_filter_mode && e.local_name().as_ref() == "dimension" => {
+                    let mut properties = BytesStart::new("sheetPr");
+                    properties.push_attribute(("filterMode", "1"));
+                    write_event(&mut writer, Event::Empty(properties))?;
+                    write_event(&mut writer, Event::Start(e))?;
+                    needs_filter_mode = false;
+                }
                 Event::Start(e) if e.local_name().as_ref() == "sheetData" => {
                     write_event(&mut writer, Event::Start(e.clone().into_owned()))?;
                     reader.read_to_end(e.name()).map_err(xml)?;
@@ -209,6 +248,14 @@ impl<S: SheetSource> SheetPatch<'_, S> {
                         stored_formulas,
                     )?;
                     write_event(&mut writer, Event::End(BytesEnd::new("sheetData")))?;
+                    if let Some(filter) = filter {
+                        super::table_export::write_filter(
+                            &mut writer,
+                            Some((filter.first, filter.last)),
+                            &filter.columns,
+                        )?;
+                    }
+                    write_merges(&mut writer, merges)?;
                 }
                 Event::Eof => break,
                 _ => write_event(&mut writer, event.into_owned())?,

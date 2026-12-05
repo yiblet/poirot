@@ -103,3 +103,45 @@ fn names_resolve_local_before_global() {
     assert!(w.define_name("Rate", "1", None).is_err());
     assert!(w.define_name("Other", "1", Some(1)).is_err());
 }
+
+#[test]
+fn fixed_spill_index_tracks_replacements_and_restored_kinds() {
+    use poirot_io::ArrayFormulaKind;
+
+    let mut book = Workbook::new();
+    let sheet = book.add_sheet("Data").unwrap();
+    let fixed = "A1".parse().unwrap();
+    let dynamic = "C1".parse().unwrap();
+    let last = "A2".parse().unwrap();
+    let dynamic_last = "C2".parse().unwrap();
+    let formula = "SEQUENCE(2)";
+    sheet.set_formula(fixed, formula).unwrap();
+    sheet.set_formula(dynamic, formula).unwrap();
+    sheet
+        .set_spill_extent(dynamic, dynamic_last, formula)
+        .unwrap();
+    assert_eq!(sheet.fixed_spill_extents().next(), None);
+
+    for kind in [
+        ArrayFormulaKind::Fixed,
+        ArrayFormulaKind::Dynamic,
+        ArrayFormulaKind::Fixed,
+    ] {
+        sheet
+            .set_array_formula_extent(fixed, last, formula, kind)
+            .unwrap();
+        let expected = (kind == ArrayFormulaKind::Fixed).then_some((fixed, last));
+        assert!(sheet.fixed_spill_extents().eq(expected));
+    }
+    sheet.clear_spill_cache(fixed);
+    assert!(sheet.fixed_spill_extents().eq([(fixed, last)]));
+
+    let mut restored = Workbook::from_snapshot(book.snapshot()).unwrap();
+    let sheet = restored.sheet_mut(0).unwrap();
+    assert!(sheet.fixed_spill_extents().eq([(fixed, last)]));
+    assert_eq!(sheet.spill_extent(dynamic), Some(dynamic_last));
+    sheet.set_value(last, 5.0).unwrap();
+    assert_eq!(sheet.spill_extent(fixed), None);
+    assert_eq!(sheet.spill_extent(dynamic), Some(dynamic_last));
+    assert_eq!(sheet.fixed_spill_extents().next(), None);
+}

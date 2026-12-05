@@ -104,6 +104,23 @@ impl<'a, W: WorkbookSource> ExportPlan<'a, W> {
         serialize_xlsx(self.workbook, self.options)
     }
 }
+/// Charge each filter control and any owned value-list storage.
+fn charge_filter_columns(
+    columns: &[crate::TableFilterColumn],
+    charge: &mut impl FnMut(usize) -> Result<(), IoError>,
+) -> Result<(), IoError> {
+    for column in columns {
+        charge(std::mem::size_of::<crate::TableFilterColumn>())?;
+        if let Some(criteria) = &column.filters {
+            for value in &criteria.values {
+                charge(std::mem::size_of::<String>())?;
+                charge(value.len())?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Validate source features and resource claims before XLSX serialization.
 pub fn plan_xlsx_export<W: WorkbookSource>(
     workbook: &W,
@@ -142,6 +159,14 @@ pub fn plan_xlsx_export<W: WorkbookSource>(
     )?;
     let mut previous_tables = Vec::new();
     for sheet in workbook.sheets() {
+        let merges = sheet.merged_ranges();
+        charge(std::mem::size_of_val(merges))?;
+        crate::MergedRange::validate_all(merges)?;
+        if let Some(filter) = sheet.auto_filter() {
+            charge(std::mem::size_of::<crate::WorksheetAutoFilter>())?;
+            charge_filter_columns(&filter.columns, &mut charge)?;
+            filter.validate()?;
+        }
         let mut previous_in_sheet = Vec::new();
         for table in sheet.tables() {
             table.validate(
@@ -172,15 +197,7 @@ pub fn plan_xlsx_export<W: WorkbookSource>(
                 charge(name.len())?;
             }
             if let Some(filter) = &table.auto_filter {
-                for column in &filter.columns {
-                    charge(std::mem::size_of::<crate::TableFilterColumn>())?;
-                    if let Some(criteria) = &column.filters {
-                        for value in &criteria.values {
-                            charge(std::mem::size_of::<String>())?;
-                            charge(value.len())?;
-                        }
-                    }
-                }
+                charge_filter_columns(&filter.columns, &mut charge)?;
             }
         }
         let mut sheet_text_bytes = 0u64;
@@ -243,6 +260,11 @@ pub fn plan_xlsx_export<W: WorkbookSource>(
         }
     }
     for name in workbook.named_ranges() {
+        if name.name.eq_ignore_ascii_case("_xlnm._FilterDatabase") {
+            return Err(IoError::Unsupported(
+                crate::WorkbookFeatureError::ReservedWorksheetFilterName,
+            ));
+        }
         charge(name.name.len())?;
         charge(name.formula.len())?;
     }
@@ -256,7 +278,7 @@ pub fn plan_xlsx_export<W: WorkbookSource>(
 }
 
 #[cfg(test)]
-mod custom_row_tests {
+mod custom_source_tests {
     use super::*;
     use crate::data::WorkbookSink;
     use crate::test_support::Workbook;
@@ -279,6 +301,35 @@ mod custom_row_tests {
                 "row={row}"
             );
         }
+    }
+
+    #[test]
+    fn custom_source_merge_geometry_obeys_plan_validation_and_source_limits() {
+        let mut source = Workbook::new();
+        let sheet = source.add_sheet("Data").unwrap();
+        sheet.merged_ranges.push(crate::MergedRange {
+            first: "B2".parse().unwrap(),
+            last: "C2".parse().unwrap(),
+        });
+        let baseline = plan_xlsx_export(&source, WriteOptions::default()).unwrap();
+        let options = WriteOptions {
+            max_source_bytes: baseline.source_bytes() - 1,
+            ..Default::default()
+        };
+        assert!(matches!(
+            plan_xlsx_export(&source, options),
+            Err(IoError::Limit(crate::ExportLimitError::SourceBytes { .. }))
+        ));
+
+        let sheet = source.sheet_mut(0).unwrap();
+        sheet.merged_ranges.push(crate::MergedRange {
+            first: "C2".parse().unwrap(),
+            last: "D2".parse().unwrap(),
+        });
+        assert!(matches!(
+            plan_xlsx_export(&source, WriteOptions::default()),
+            Err(IoError::Model(crate::ModelError::InvalidMergedRanges))
+        ));
     }
 
     #[test]

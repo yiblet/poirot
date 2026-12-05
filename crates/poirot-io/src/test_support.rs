@@ -9,9 +9,11 @@ pub struct Worksheet {
     cells: BTreeMap<CellAddress, Cell>,
     // Deliberately accessible so codec tests can supply invalid custom-source rows.
     pub(super) rows: BTreeSet<u32>,
+    /// Exposed so codec tests can supply invalid merge geometry.
+    pub(super) merged_ranges: Vec<MergedRange>,
     visibility: BTreeMap<u32, RowVisibility>,
     presentation: SheetPresentation,
-    extents: BTreeMap<CellAddress, (CellAddress, String)>,
+    extents: BTreeMap<CellAddress, (CellAddress, String, ArrayFormulaKind)>,
     children: BTreeMap<CellAddress, (CellAddress, Option<Cell>)>,
 }
 impl Worksheet {
@@ -60,6 +62,10 @@ impl Worksheet {
     }
 }
 impl SheetSource for Worksheet {
+    fn merged_ranges(&self) -> &[MergedRange] {
+        &self.merged_ranges
+    }
+
     fn name(&self) -> &str {
         &self.name
     }
@@ -79,13 +85,17 @@ impl SheetSource for Worksheet {
         self.presentation
     }
     fn spill_extents(&self) -> impl Iterator<Item = (CellAddress, CellAddress)> {
-        self.extents.iter().filter_map(|(at, (last, formula))| {
+        self.extents.iter().filter_map(|(at, (last, formula, _))| {
             (self.get(*at)?.formula.as_ref()? == formula).then_some((*at, *last))
         })
     }
     fn spill_extent(&self, at: CellAddress) -> Option<CellAddress> {
         self.spill_extents()
             .find_map(|(first, last)| (first == at).then_some(last))
+    }
+    fn array_formula_kind(&self, at: CellAddress) -> Option<ArrayFormulaKind> {
+        let (_, formula, kind) = self.extents.get(&at)?;
+        (self.get(at)?.formula.as_ref()? == formula).then_some(*kind)
     }
     fn spill_owner(&self, at: CellAddress) -> Option<CellAddress> {
         self.children.get(&at).map(|(owner, _)| *owner)
@@ -136,13 +146,22 @@ impl SheetSink for Worksheet {
     }
     fn set_spill_extent(
         &mut self,
-        at: CellAddress,
+        anchor: CellAddress,
         last: CellAddress,
         formula: &str,
     ) -> Result<(), ModelError> {
+        self.set_array_formula_extent(anchor, last, formula, ArrayFormulaKind::Dynamic)
+    }
+    fn set_array_formula_extent(
+        &mut self,
+        at: CellAddress,
+        last: CellAddress,
+        formula: &str,
+        kind: ArrayFormulaKind,
+    ) -> Result<(), ModelError> {
         at.validate()?;
         last.validate()?;
-        self.extents.insert(at, (last, formula.into()));
+        self.extents.insert(at, (last, formula.into(), kind));
         Ok(())
     }
     fn set_spill_cached_value(

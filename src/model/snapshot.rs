@@ -33,7 +33,7 @@ use std::sync::Arc;
 /// Source snapshot wire revision, checked by the public artifact envelope before decoding.
 /// Bump whenever the serialized source layout changes; provide an explicit migration or
 /// reject older revisions. Prepared engine compatibility is versioned separately.
-pub const SCHEMA_VERSION: u16 = 14;
+pub const SCHEMA_VERSION: u16 = 17;
 
 /// Borrowed-or-owned Serde transport for source state, separate from runtime workbook types.
 /// See the [module example](crate::model::snapshot) for capturing an owned copy before editing the source.
@@ -60,6 +60,8 @@ type SnapshotCell<'a> = (
 struct Sheet<'a> {
     name: Cow<'a, str>,
     presentation: SheetPresentation,
+    merged_ranges: Cow<'a, [super::MergedRange]>,
+    auto_filter: Option<Cow<'a, super::WorksheetAutoFilter>>,
     tables: Cow<'a, [super::WorksheetTable]>,
     rows: Vec<u32>,
     visibility: Vec<(u32, RowVisibility)>,
@@ -117,6 +119,8 @@ impl<'a> Snapshot<'a> {
             && self.sheets.iter().zip(&other.sheets).all(|(a, b)| {
                 a.name == b.name
                     && a.presentation == b.presentation
+                    && a.merged_ranges == b.merged_ranges
+                    && a.auto_filter == b.auto_filter
                     && a.tables == b.tables
                     && a.rows == b.rows
                     && a.visibility == b.visibility
@@ -152,11 +156,13 @@ impl<'a> Snapshot<'a> {
                 .map(|s| Sheet {
                     name: Cow::Borrowed(s.name()),
                     presentation: s.presentation(),
+                    merged_ranges: Cow::Borrowed(s.merged_ranges()),
+                    auto_filter: s.auto_filter().map(Cow::Borrowed),
                     tables: Cow::Borrowed(s.tables()),
                     rows: s.row_indices().collect(),
                     visibility: s.row_visibility_entries().collect(),
                     spill_extents: s
-                        .spill_extents
+                        .saved_spill_extents()
                         .iter()
                         .map(|(at, extent)| (*at, extent.clone()))
                         .collect(),
@@ -214,6 +220,8 @@ impl<'a> Snapshot<'a> {
                 .map(|s| Sheet {
                     name: Cow::Owned(s.name.into_owned()),
                     presentation: s.presentation,
+                    merged_ranges: Cow::Owned(s.merged_ranges.into_owned()),
+                    auto_filter: s.auto_filter.map(|filter| Cow::Owned(filter.into_owned())),
                     tables: Cow::Owned(s.tables.into_owned()),
                     rows: s.rows,
                     visibility: s.visibility,
@@ -280,6 +288,11 @@ impl<'a> Snapshot<'a> {
             for (kind, count, limit) in [
                 (SnapshotCollection::Cells, s.cells.len(), 10_000_000),
                 (
+                    SnapshotCollection::MergedRanges,
+                    s.merged_ranges.len(),
+                    10_000_000,
+                ),
+                (
                     SnapshotCollection::Tables,
                     s.tables.len(),
                     crate::model::MAX_ROWS as usize,
@@ -321,6 +334,9 @@ impl<'a> Snapshot<'a> {
                 )?;
             }
             let sheet = workbook.import_sheet(s.name.into_owned())?;
+            super::MergedRange::validate_all(&s.merged_ranges)?;
+            sheet.merged_ranges = s.merged_ranges.into_owned();
+            sheet.set_auto_filter(s.auto_filter.map(Cow::into_owned))?;
             sheet.tables = s.tables.into_owned();
             sheet.set_presentation(s.presentation);
             for row in s.rows {
@@ -379,7 +395,12 @@ impl<'a> Snapshot<'a> {
                     .and_then(|cell| cell.formula.as_deref())
                     == Some(extent.formula.as_str())
                 {
-                    sheet.set_spill_extent(anchor, extent.last, &extent.formula)?;
+                    sheet.set_array_formula_extent(
+                        anchor,
+                        extent.last,
+                        &extent.formula,
+                        extent.kind,
+                    )?;
                 }
             }
             for (at, owner, source) in s.spill_cache {
@@ -469,6 +490,8 @@ mod tests {
             .map(|index| Sheet {
                 name: Cow::Owned(format!("S{index}")),
                 presentation: SheetPresentation::default(),
+                merged_ranges: Cow::Borrowed(&[]),
+                auto_filter: None,
                 tables: Cow::Borrowed(&[]),
                 rows: vec![],
                 visibility: vec![],
@@ -708,6 +731,7 @@ mod spill_extent_validation_tests {
         snapshot.sheets[0].spill_extents.push((
             at("A1"),
             SavedSpillExtent {
+                kind: poirot_io::ArrayFormulaKind::Dynamic,
                 last: CellAddress {
                     row: MAX_ROWS,
                     col: 0,
@@ -720,6 +744,7 @@ mod spill_extent_validation_tests {
         snapshot.sheets[0].spill_extents.push((
             at("A1"),
             SavedSpillExtent {
+                kind: poirot_io::ArrayFormulaKind::Dynamic,
                 last: at("A1"),
                 formula: "stale".into(),
             },

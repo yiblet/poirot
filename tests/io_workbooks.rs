@@ -25,6 +25,85 @@ fn cell<'a>(w: &'a Workbook, s: &str) -> &'a Cell {
 }
 
 #[test]
+fn lexical_names_are_encoded_in_worksheet_and_defined_name_formulas() {
+    use poirot::model::CellValue;
+
+    // MS-XLSX §2.2.2 defines the lexical parameter and optional declarations.
+    // https://learn.microsoft.com/en-us/openspecs/office_standards/ms-xlsx/3d025add-118d-4413-9856-ab65712ec1b0
+    // The outer amount is 3 and the inner amount is 4, used twice in AddAmount.
+    let mut book = Workbook::new();
+    book.add_sheet("Data").unwrap();
+    book.define_name(
+        "AddAmount",
+        "LAMBDA(amount,[extra],IF(ISOMITTED(extra),amount,amount+extra))",
+        None,
+    )
+    .unwrap();
+    book.sheet_mut(0)
+        .unwrap()
+        .set_formula("A1", "LET(amount,3,add,LAMBDA(amount,AddAmount(amount,amount)),add(amount+1)+AddAmount(amount))")
+        .unwrap();
+
+    book.define_name("outside", "7", Some(0)).unwrap();
+    book.define_name("PlusOne", "LAMBDA(x,x+1)", None).unwrap();
+    let sheet = book.sheet_mut(0).unwrap();
+    for (at, formula) in [
+        ("A2", "LET(rate,3,rate*2)"),
+        ("A3", "LAMBDA(x,x+1)(4)"),
+        ("A4", "LAMBDA(x,[y],IF(ISOMITTED(y),x,y))(4)"),
+        ("A5", "PlusOne(4)"),
+        ("A6", "LET(outside,2,Data!outside+outside)"),
+    ] {
+        sheet.set_formula(at, formula).unwrap();
+    }
+
+    let bytes = write_xlsx_to_buffer(&book).unwrap();
+    let worksheet = xml(&bytes, "xl/worksheets/sheet1.xml").replace("&apos;", "'");
+    let workbook = xml(&bytes, "xl/workbook.xml");
+    assert!(
+        worksheet.contains("_xlfn.LET(_xlpm.amount,3,_xlpm.add,_xlfn.LAMBDA(_xlpm.amount,ADDAMOUNT(_xlpm.amount,_xlpm.amount)),_xlpm.ADD(_xlpm.amount+1)+ADDAMOUNT(_xlpm.amount))"),
+        "{worksheet}"
+    );
+    assert!(
+        workbook.contains("_xlfn.LAMBDA(_xlpm.amount,_xlop.extra,IF"),
+        "{workbook}"
+    );
+    assert!(
+        workbook.contains("IF(_xlfn.ISOMITTED(_xlpm.extra),_xlpm.amount,_xlpm.amount+_xlpm.extra)"),
+        "{workbook}"
+    );
+    for stored in [
+        "_xlfn.LET(_xlpm.rate,3,_xlpm.rate*2)",
+        "_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1)(4)",
+        "_xlfn.LAMBDA(_xlpm.x,_xlop.y,IF(_xlfn.ISOMITTED(_xlpm.y),_xlpm.x,_xlpm.y))(4)",
+        "'Data'!outside+_xlpm.outside",
+    ] {
+        assert!(worksheet.contains(stored), "{stored}: {worksheet}");
+    }
+    assert!(workbook.contains("_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1)"));
+    let mut reopened = read_workbook_bytes::<Workbook>(&bytes).unwrap();
+    reopened.recalculate().unwrap();
+    for (at, expected) in [
+        ("A1", 11.),
+        ("A2", 6.),
+        ("A3", 5.),
+        ("A4", 4.),
+        ("A5", 5.),
+        ("A6", 9.),
+    ] {
+        assert_eq!(
+            reopened.stored_cell("Data", at).unwrap().unwrap().value,
+            CellValue::Number(expected),
+            "{at}"
+        );
+    }
+    let saved_again = write_xlsx_to_buffer(&reopened).unwrap();
+    for path in ["xl/worksheets/sheet1.xml", "xl/workbook.xml"] {
+        assert!(!xml(&saved_again, path).contains("_xlpm._xlpm."));
+    }
+}
+
+#[test]
 fn real_poi_xls_and_xlsx_preserve_sparse_values_and_empty_sheets() {
     for file in ["SimpleMultiCell.xlsx", "SimpleMultiCell.xls"] {
         let w = read_workbook::<poirot::model::Workbook>(
@@ -305,4 +384,273 @@ fn file_and_buffer_routes_retain_the_same_workbook_and_warnings() {
         ));
     }
     std::fs::remove_dir_all(directory).unwrap();
+}
+
+fn with_merge_records(bytes: &[u8], records: &str) -> Vec<u8> {
+    use std::io::Write;
+
+    let mut source = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..source.len() {
+        let mut entry = source.by_index(index).unwrap();
+        let name = entry.name().unwrap();
+        let is_worksheet = name == "xl/worksheets/sheet1.xml";
+        output
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        if is_worksheet {
+            let mut worksheet = String::new();
+            entry.read_to_string(&mut worksheet).unwrap();
+            let end = format!("</sheetData>{records}");
+            output
+                .write_all(worksheet.replacen("</sheetData>", &end, 1).as_bytes())
+                .unwrap();
+        } else {
+            std::io::copy(&mut entry, &mut output).unwrap();
+        }
+    }
+    output.finish().unwrap().into_inner()
+}
+
+#[test]
+fn blank_merged_ranges_block_spills_after_xlsx_and_snapshot_round_trips() {
+    // Microsoft documents a #SPILL! error when the range intersects merged cells.
+    // https://support.microsoft.com/en-gb/excel/how-to-correct-a-spill-error
+    let mut plain = Workbook::new();
+    plain
+        .add_sheet("Data")
+        .unwrap()
+        .set_formula("A2", "SEQUENCE(1,3)")
+        .unwrap();
+    let input = write_xlsx_to_buffer(&plain).unwrap();
+    let xlsx = with_merge_records(
+        &input,
+        r#"<mergeCells count="1"><mergeCell ref="B2:C2"/></mergeCells>"#,
+    );
+    let mut merged = read_workbook_bytes::<Workbook>(&xlsx).unwrap();
+    assert_eq!(
+        merged.sheet(0).unwrap().merged_ranges(),
+        &[poirot::model::MergedRange {
+            first: address("B2"),
+            last: address("C2"),
+        }]
+    );
+    merged.recalculate().unwrap();
+    assert_eq!(
+        cell(&merged, "A2").value,
+        CellValue::Error(CellError::Spill)
+    );
+    let exported = write_xlsx_to_buffer(&merged).unwrap();
+    let worksheet = xml(&exported, "xl/worksheets/sheet1.xml");
+    assert!(worksheet.contains(r#"<mergeCells count="1"><mergeCell ref="B2:C2"/></mergeCells>"#));
+    assert!(worksheet.contains("<v>#SPILL!</v>"));
+    let snapshot = merged.save_snapshot().to_buffer().unwrap();
+
+    for mut restored in [
+        merged,
+        read_workbook_bytes::<Workbook>(&exported).unwrap(),
+        Workbook::restore_snapshot()
+            .from_bytes(&snapshot)
+            .unwrap()
+            .into_evaluation(Default::default())
+            .unwrap()
+            .evaluation
+            .into_workbook(),
+    ] {
+        restored.recalculate().unwrap();
+        assert_eq!(
+            cell(&restored, "A2").value,
+            CellValue::Error(CellError::Spill)
+        );
+        for at in ["B2", "C2"] {
+            let sheet = restored.sheet(0).unwrap();
+            assert!(sheet.get(at).unwrap().is_none());
+            assert!(sheet.spill_owner(address(at)).is_none());
+        }
+    }
+
+    let mut control = read_workbook_bytes::<Workbook>(&input).unwrap();
+    control.recalculate().unwrap();
+    for (at, expected) in [("A2", 1.), ("B2", 2.), ("C2", 3.)] {
+        assert_eq!(cell(&control, at).value, CellValue::Number(expected));
+    }
+}
+
+#[test]
+fn neighboring_xlsx_merges_survive_and_overlapping_ranges_are_rejected() {
+    // Fixture provenance and redistribution license are in assets/XlsxWriter.
+    let input = include_bytes!("assets/XlsxWriter/merge_range03.xlsx");
+    let imported = read_workbook_bytes::<Workbook>(input).unwrap();
+    let output = write_xlsx_to_buffer(&imported).unwrap();
+    let reopened = read_workbook_bytes::<Workbook>(&output).unwrap();
+    assert_eq!(
+        reopened
+            .sheet(0)
+            .unwrap()
+            .merged_ranges()
+            .iter()
+            .map(|range| (range.first.to_string(), range.last.to_string()))
+            .collect::<Vec<_>>(),
+        [
+            ("B2".into(), "C2".into()),
+            ("D2".into(), "E2".into()),
+            ("F2".into(), "G2".into()),
+        ]
+    );
+    for at in ["B2", "D2", "F2"] {
+        assert_eq!(cell(&imported, at), cell(&reopened, at));
+    }
+
+    let mut plain = Workbook::new();
+    plain.add_sheet("Data").unwrap().set_value("A1", 1).unwrap();
+    let input = write_xlsx_to_buffer(&plain).unwrap();
+    for records in [
+        r#"<mergeCells><mergeCell ref="B2:D3"/><mergeCell ref="D3:E4"/></mergeCells>"#,
+        r#"<mergeCells><mergeCell ref="B3:B2"/></mergeCells>"#,
+    ] {
+        assert!(matches!(
+            read_workbook_bytes::<Workbook>(&with_merge_records(&input, records)),
+            Err(IoError::Model(poirot_io::ModelError::InvalidMergedRanges))
+        ));
+    }
+}
+
+#[test]
+fn worksheet_auto_filter_survives_xlsx_and_snapshot_round_trips() {
+    // Fixture provenance and redistribution license are in assets/XlsxWriter.
+    let bytes = include_bytes!("assets/XlsxWriter/autofilter02.xlsx");
+    let mut workbook = read_workbook_bytes::<Workbook>(bytes).unwrap();
+    let input = workbook.sheet(0).unwrap();
+    assert!(input.tables().is_empty());
+    let filter = input.auto_filter().unwrap();
+    assert_eq!((filter.first, filter.last), (address("A1"), address("D51")));
+    assert_eq!(filter.columns[0].index, 0);
+    assert_eq!(filter.columns[0].filters.as_ref().unwrap().values, ["East"]);
+    assert!(input.row_visibility(3).manually_hidden);
+    assert!(!input.row_visibility(1).manually_hidden);
+
+    let restored = Workbook::restore_snapshot()
+        .from_bytes(&workbook.save_snapshot().to_buffer().unwrap())
+        .unwrap()
+        .into_evaluation(Default::default())
+        .unwrap()
+        .evaluation
+        .into_workbook();
+    assert_eq!(restored.sheet(0).unwrap(), input);
+    workbook.rename_sheet(0, "Bob's Sales").apply().unwrap();
+
+    let output = write_xlsx_to_buffer(&workbook).unwrap();
+    let sheet_xml = xml(&output, "xl/worksheets/sheet1.xml");
+    assert!(sheet_xml.contains(r#"<sheetPr filterMode="1""#));
+    assert!(sheet_xml.contains(r#"<autoFilter ref="A1:D51"><filterColumn colId="0"><filters><filter val="East"/></filters></filterColumn></autoFilter>"#));
+    let book_xml = xml(&output, "xl/workbook.xml").replace("&apos;", "'");
+    assert!(book_xml.contains(r#"<definedName name="_xlnm._FilterDatabase" localSheetId="0" hidden="1">'Bob''s Sales'!$A$1:$D$51</definedName>"#));
+    let reopened = read_workbook_bytes::<Workbook>(&output).unwrap();
+    let expected = workbook.sheet(0).unwrap();
+    let reopened = reopened.sheet(0).unwrap();
+    assert_eq!(reopened.auto_filter(), expected.auto_filter());
+    assert_eq!(
+        reopened.row_visibility_entries().collect::<Vec<_>>(),
+        expected.row_visibility_entries().collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn worksheet_auto_filter_rejects_out_of_range_column_offsets() {
+    use poirot::model::{TableFilterColumn, WorksheetAutoFilter};
+
+    let mut workbook = Workbook::new();
+    let sheet = workbook.add_sheet("Data").unwrap();
+    let mut filter = WorksheetAutoFilter {
+        first: address("A1"),
+        last: address("B3"),
+        columns: vec![TableFilterColumn {
+            index: 1,
+            hidden_button: Some(true),
+            show_button: Some(false),
+            filters: None,
+        }],
+    };
+    sheet.set_auto_filter(Some(filter.clone())).unwrap();
+    filter.last = address("A3");
+    assert!(sheet.set_auto_filter(Some(filter)).is_err());
+    let output = write_xlsx_to_buffer(&workbook).unwrap();
+    let sheet_xml = xml(&output, "xl/worksheets/sheet1.xml");
+    assert!(sheet_xml.contains(r#"<autoFilter ref="A1:B3"><filterColumn colId="1" hiddenButton="1" showButton="0"/></autoFilter>"#));
+    assert!(!sheet_xml.contains("filterMode="));
+}
+
+#[test]
+fn worksheet_filter_criteria_count_toward_export_limit() {
+    use poirot::model::{TableFilterColumn, TableFilterValues, WorksheetAutoFilter};
+    use poirot_io::{ExportLimitError, WriteOptions, plan_xlsx_export};
+
+    let mut workbook = Workbook::new();
+    let sheet = workbook.add_sheet("Data").unwrap();
+    let mut filter = WorksheetAutoFilter {
+        first: address("A1"),
+        last: address("A2"),
+        columns: vec![TableFilterColumn {
+            index: 0,
+            hidden_button: None,
+            show_button: None,
+            filters: Some(TableFilterValues {
+                blank: None,
+                values: vec!["East".into()],
+            }),
+        }],
+    };
+    sheet.set_auto_filter(Some(filter.clone())).unwrap();
+    let max_source_bytes = plan_xlsx_export(&workbook, WriteOptions::default())
+        .unwrap()
+        .source_bytes();
+    filter.columns[0].filters.as_mut().unwrap().values[0] = "x".repeat(512);
+    workbook
+        .sheet_mut(0)
+        .unwrap()
+        .set_auto_filter(Some(filter))
+        .unwrap();
+    assert!(matches!(
+        plan_xlsx_export(
+            &workbook,
+            WriteOptions {
+                max_source_bytes,
+                ..Default::default()
+            }
+        ),
+        Err(IoError::Limit(ExportLimitError::SourceBytes { .. }))
+    ));
+}
+
+#[test]
+fn worksheet_filter_database_is_reserved_for_generated_names() {
+    use poirot::model::{NamedRange, WorksheetAutoFilter};
+    use poirot_io::WorkbookFeatureError;
+
+    let mut workbook = Workbook::new();
+    workbook
+        .add_sheet("Data")
+        .unwrap()
+        .set_auto_filter(Some(WorksheetAutoFilter {
+            first: address("A1"),
+            last: address("A2"),
+            columns: Vec::new(),
+        }))
+        .unwrap();
+    let reserved = "_XLNM._filterdatabase";
+    assert!(workbook.define_name(reserved, "Data!A1", Some(0)).is_err());
+
+    // The public name records also accept direct edits. The writer checks them
+    // before synthesizing the worksheet's local Excel name.
+    workbook.named_ranges.push(NamedRange {
+        name: reserved.into(),
+        formula: "Data!A1".into(),
+        sheet_scope: Some(0),
+    });
+    assert!(matches!(
+        write_xlsx_to_buffer(&workbook),
+        Err(IoError::Unsupported(
+            WorkbookFeatureError::ReservedWorksheetFilterName
+        ))
+    ));
 }

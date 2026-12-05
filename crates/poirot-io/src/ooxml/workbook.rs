@@ -1,8 +1,9 @@
 //! Borrowed workbook metadata projection and XML execution.
+use super::formula::stored_formula;
 use super::xml::{events, write_event, xml};
 use crate::DateSystem;
 use crate::IoError;
-use crate::data::WorkbookSource;
+use crate::data::{SheetSource, WorkbookSource};
 use quick_xml::{
     Writer,
     events::{BytesEnd, BytesStart, BytesText, Event},
@@ -21,7 +22,12 @@ fn write_names<W: Write>(
     writer: &mut Writer<W>,
     workbook: &impl WorkbookSource,
 ) -> Result<(), IoError> {
-    if workbook.named_ranges().is_empty() {
+    if workbook.named_ranges().is_empty()
+        && workbook
+            .sheets()
+            .iter()
+            .all(|sheet| sheet.auto_filter().is_none())
+    {
         return Ok(());
     }
     write_event(writer, Event::Start(BytesStart::new("definedNames")))?;
@@ -33,7 +39,22 @@ fn write_names<W: Write>(
             start.push_attribute(("localSheetId", scope.as_str()));
         }
         write_event(writer, Event::Start(start))?;
-        let formula = super::formula::stored_formula(&name.formula)?;
+        let formula = stored_formula(&name.formula)?;
+        write_event(writer, Event::Text(BytesText::new(&formula)))?;
+        write_event(writer, Event::End(BytesEnd::new("definedName")))?;
+    }
+    for (index, sheet) in workbook.sheets().iter().enumerate() {
+        let Some(filter) = sheet.auto_filter() else {
+            continue;
+        };
+        let mut start = BytesStart::new("definedName");
+        let scope = index.to_string();
+        start.push_attribute(("name", "_xlnm._FilterDatabase"));
+        start.push_attribute(("localSheetId", scope.as_str()));
+        start.push_attribute(("hidden", "1"));
+        let name = sheet.name().replace('\'', "''");
+        let formula = format!("'{name}'!{:#}:{:#}", filter.first, filter.last);
+        write_event(writer, Event::Start(start))?;
         write_event(writer, Event::Text(BytesText::new(&formula)))?;
         write_event(writer, Event::End(BytesEnd::new("definedName")))?;
     }

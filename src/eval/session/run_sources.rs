@@ -95,6 +95,19 @@ impl<'a> RunSources<'a> {
             .or_else(|| Some(self.prepare_source(source)))
     }
 
+    /// Read the fixed extent for the effective array formula at an anchor.
+    pub(in crate::eval) fn fixed_array_extent(
+        &self,
+        sheet: usize,
+        at: CellAddress,
+    ) -> Option<CellAddress> {
+        let formula = EffectiveWorkbook::new(self.workbook, self.inputs)
+            .cell(sheet, at)?
+            .formula
+            .as_deref()?;
+        self.workbook.sheet(sheet)?.fixed_array_extent(at, formula)
+    }
+
     /// Read formal source geometry without evaluating the producer.
     pub(in crate::eval) fn source_spill_shape(
         &self,
