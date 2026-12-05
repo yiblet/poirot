@@ -10,6 +10,9 @@ pub enum ModelError {
     /// Worksheet filter rectangle or column offsets are invalid.
     #[error("invalid worksheet AutoFilter")]
     InvalidWorksheetAutoFilter,
+    /// Worksheet storage does not implement the worksheet AutoFilter import hook.
+    #[error("worksheet AutoFilter storage is unsupported")]
+    UnsupportedWorksheetAutoFilter,
     /// Invalid scalar input.
     #[error("invalid scalar value")]
     Value(#[from] poirot_functions::scalar::ValueError),

@@ -160,7 +160,16 @@ fn read_xlsx<W: WorkbookSink<Sheet: SheetSink>>(
                 crate::WorkbookReadError::MissingTextWorksheet,
             ))?;
         if let Some(filter) = ooxml::read_sheet_filter(&bytes, &identity.part, &mut warnings)? {
-            sheet.import_auto_filter(filter)?;
+            match sheet.import_auto_filter(filter) {
+                Err(crate::ModelError::UnsupportedWorksheetAutoFilter) => warnings.push(ImportDiagnostic {
+                    kind: ImportDiagnosticKind::OmittedFeatures,
+                    detail: format!(
+                        "worksheet AutoFilter omitted from {:?} because worksheet storage does not support it",
+                        identity.name
+                    ),
+                }),
+                result => result?,
+            }
         }
         for table in tables {
             sheet.import_table(table)?;
@@ -343,4 +352,23 @@ fn read_xls<W: WorkbookSink<Sheet: SheetSink>>(
         import_warnings: warnings,
     });
     Ok(workbook)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_workbook_bytes;
+    use crate::ImportDiagnosticKind;
+    use crate::test_support::Workbook;
+
+    #[test]
+    fn import_keeps_workbook_when_sink_omits_auto_filter() {
+        let bytes = include_bytes!("../../../tests/assets/XlsxWriter/autofilter02.xlsx");
+        let book: Workbook = read_workbook_bytes(bytes).unwrap();
+        assert!(book.sheet(0).is_some());
+        let warnings = book.file_metadata.unwrap().import_warnings;
+        assert!(warnings.iter().any(|warning| {
+            warning.kind == ImportDiagnosticKind::OmittedFeatures
+                && warning.detail.contains("worksheet AutoFilter omitted")
+        }));
+    }
 }
