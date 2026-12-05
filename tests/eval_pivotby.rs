@@ -207,6 +207,86 @@ fn invalid_shapes_controls_and_arity_remain_spreadsheet_errors() {
 }
 
 #[test]
+fn automatic_headers_allow_multilevel_groups_with_or_without_source_headers() {
+    // Contextures' Excel-authored required-argument examples 02 and 04 show
+    // group keys and grand totals without a separate field-name row.
+    // https://contextures.com/excelpivotbyfunctionexamples.html
+    let mut book = Workbook::new();
+    let sheet = book.add_sheet("S").unwrap();
+    for (cell, value) in [
+        ("A1", "Region"),
+        ("B1", "Product"),
+        ("C1", "Year"),
+        ("D1", "Units"),
+        ("A2", "East"),
+        ("A3", "East"),
+        ("B2", "Tea"),
+        ("B3", "Coffee"),
+    ] {
+        sheet.set_value(cell, value).unwrap();
+    }
+    for (cell, value) in [("C2", 2025.0), ("C3", 2025.0), ("D2", 3.0), ("D3", 7.0)] {
+        sheet.set_value(cell, value).unwrap();
+    }
+
+    for source in [
+        "PIVOTBY(A1:B3,C1:C3,D1:D3,SUM)",
+        "PIVOTBY(A2:B3,C2:C3,D2:D3,SUM)",
+        "PIVOTBY(A1:B3,C1:C3,D1:D3,SUM,1)",
+    ] {
+        assert_eq!(result(&book, &format!("ROWS({source})")), 4.0.into());
+        assert_eq!(result(&book, &format!("COLUMNS({source})")), 4.0.into());
+        for (row, column, expected) in [
+            (1, 1, CellValue::Text(String::new())),
+            (1, 2, CellValue::Text(String::new())),
+            (1, 3, 2025.0.into()),
+            (2, 2, CellValue::Text("Coffee".into())),
+            (2, 3, 7.0.into()),
+            (3, 2, CellValue::Text("Tea".into())),
+            (3, 3, 3.0.into()),
+            (4, 1, CellValue::Text("Total".into())),
+            (4, 4, 10.0.into()),
+        ] {
+            assert_eq!(
+                result(&book, &format!("INDEX({source},{row},{column})")),
+                expected,
+                "{source}"
+            );
+        }
+    }
+
+    // Optional-argument example 01 shows empty labels beside subtotals and
+    // uses “Grand Total” when the same axis includes subtotals.
+    let by_units = "PIVOTBY(A1:B3,C1:C3,D1:D3,SUM,,,-3)";
+    assert_eq!(result(&book, &format!("ROWS({by_units})")), 5.0.into());
+    for (row, column, expected) in [
+        (4, 1, CellValue::Text("East".into())),
+        (4, 2, CellValue::Text(String::new())),
+        (4, 4, 10.0.into()),
+        (5, 1, CellValue::Text("Grand Total".into())),
+    ] {
+        assert_eq!(
+            result(&book, &format!("INDEX({by_units},{row},{column})")),
+            expected
+        );
+    }
+
+    for source in [
+        "PIVOTBY(C1:C3,A1:B3,D1:D3,SUM)",
+        "PIVOTBY(C2:C3,A2:B3,D2:D3,SUM)",
+    ] {
+        assert_eq!(result(&book, &format!("ROWS({source})")), 4.0.into());
+        assert_eq!(result(&book, &format!("COLUMNS({source})")), 4.0.into());
+        assert_eq!(
+            result(&book, &format!("INDEX({source},2,2)")),
+            CellValue::Text("Coffee".into())
+        );
+        assert_eq!(result(&book, &format!("INDEX({source},3,3)")), 3.0.into());
+        assert_eq!(result(&book, &format!("INDEX({source},4,4)")), 10.0.into());
+    }
+}
+
+#[test]
 fn valid_unimplemented_layout_modes_are_operational() {
     let mut book = Workbook::new();
     book.add_sheet("S").unwrap();
@@ -215,7 +295,6 @@ fn valid_unimplemented_layout_modes_are_operational() {
         "PIVOTBY(1,2,3,HSTACK(SUM,AVERAGE),0)",
         "PIVOTBY(1,2,3,SUM,2)",
         r#"PIVOTBY({"Row";1},{"Column";2},{"Value";3},SUM,3)"#,
-        "PIVOTBY({1,2},{3,4},5,SUM)",
     ] {
         assert!(
             matches!(
