@@ -35,6 +35,8 @@ pub(crate) fn stored_formula(source: &str) -> Result<Cow<'_, str>, IoError> {
 /// Only format names were used; no upstream implementation or tests reused.
 /// REGEXTEST/EXTRACT/REPLACE and TRIMRANGE postdate those tables and use `_xlfn.`
 /// future-function convention; native Excel storage verification is still pending.
+/// Sheet 34, I10 in ExcelBasics09.xlsx records PIVOTBY with the `_xlfn.` prefix:
+/// <https://people.highline.edu/mgirvin/AllClasses/218M365/Content/ExcelBasics09.xlsx>
 /// Storage support does not make an unsupported function executable.
 fn modern_stored_name(name: &str) -> Option<&'static str> {
     const NAMES: &[&str] = &[
@@ -158,6 +160,7 @@ fn modern_stored_name(name: &str) -> Option<&'static str> {
         "_xlfn.REGEXEXTRACT",
         "_xlfn.REGEXREPLACE",
         "_xlfn.GROUPBY",
+        "_xlfn.PIVOTBY",
         "_xlfn.TRIMRANGE",
         "_xlfn.PERCENTOF",
         "_xlfn.REGEXTEST",
