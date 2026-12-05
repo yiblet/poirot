@@ -38,7 +38,10 @@ pub trait SheetSource {
     /// Read a saved array's final coordinate.
     fn spill_extent(&self, anchor: CellAddress) -> Option<CellAddress>;
     /// Read the formula kind at a saved array anchor.
-    fn array_formula_kind(&self, anchor: CellAddress) -> Option<ArrayFormulaKind>;
+    /// The default treats stored spill extents as dynamic arrays.
+    fn array_formula_kind(&self, anchor: CellAddress) -> Option<ArrayFormulaKind> {
+        self.spill_extent(anchor).map(|_| ArrayFormulaKind::Dynamic)
+    }
     /// Read the saved array anchor owning this cell.
     fn spill_owner(&self, address: CellAddress) -> Option<CellAddress>;
     /// Iterate only stored cells within an inclusive rectangular range.
@@ -87,14 +90,25 @@ pub trait SheetSink: SheetSource {
         formula: String,
         value: CellValue,
     ) -> Result<(), ModelError>;
+    /// Attach a checked saved spill extent to its source formula.
+    fn set_spill_extent(
+        &mut self,
+        anchor: CellAddress,
+        last: CellAddress,
+        formula: &str,
+    ) -> Result<(), ModelError>;
     /// Attach a checked saved array extent to its source formula.
+    /// The default retains either kind through the legacy spill hook.
+    /// Override this method to preserve the distinction between fixed and dynamic arrays.
     fn set_array_formula_extent(
         &mut self,
         anchor: CellAddress,
         last: CellAddress,
         formula: &str,
-        kind: ArrayFormulaKind,
-    ) -> Result<(), ModelError>;
+        _kind: ArrayFormulaKind,
+    ) -> Result<(), ModelError> {
+        self.set_spill_extent(anchor, last, formula)
+    }
     /// Attach one stored saved array child without expanding its rectangle.
     fn set_spill_cached_value(
         &mut self,

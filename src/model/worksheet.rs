@@ -449,8 +449,30 @@ impl Worksheet {
     fn invalidate_cell_array(&mut self, address: CellAddress) {
         self.spill_extents.remove(&address);
         self.clear_spill_children(address);
-        if let Some(child) = self.spill_cache.remove(&address) {
-            self.spill_extents.remove(&child.owner);
+        let cached_owner = self.spill_cache.get(&address).map(|child| child.owner);
+        let owner = cached_owner.or_else(|| {
+            // A declared fixed rectangle can own an address without a saved child.
+            self.spill_extents
+                .range(..address)
+                .find_map(|(&anchor, extent)| {
+                    (extent.kind == ArrayFormulaKind::Fixed
+                        && anchor.row <= address.row
+                        && address.row <= extent.last.row
+                        && anchor.col <= address.col
+                        && address.col <= extent.last.col)
+                        .then_some(anchor)
+                })
+        });
+        if let Some(owner) = owner {
+            let fixed = self
+                .spill_extents
+                .remove(&owner)
+                .is_some_and(|extent| extent.kind == ArrayFormulaKind::Fixed);
+            if fixed {
+                self.clear_spill_children(owner);
+            } else {
+                self.spill_cache.remove(&address);
+            }
         }
     }
     /// Remove one anchor's derived values and dynamic extent, restoring authored cells.

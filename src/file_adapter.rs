@@ -108,6 +108,14 @@ impl SheetSink for Worksheet {
     ) -> Result<(), ModelError> {
         self.set_formula_with_cached_value(address, formula, value)
     }
+    fn set_spill_extent(
+        &mut self,
+        anchor: CellAddress,
+        last: CellAddress,
+        formula: &str,
+    ) -> Result<(), ModelError> {
+        Worksheet::set_spill_extent(self, anchor, last, formula)
+    }
     fn set_array_formula_extent(
         &mut self,
         anchor: CellAddress,

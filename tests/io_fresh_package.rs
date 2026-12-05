@@ -330,3 +330,35 @@ fn authored_fixed_range_blocks_a_crossing_dynamic_spill_before_child_caches_exis
         );
     }
 }
+
+#[test]
+fn editing_a_fixed_array_child_invalidates_the_extent_with_or_without_cached_values() {
+    use poirot::model::ArrayFormulaKind;
+
+    let anchor = CellAddress::new(0, 0).unwrap();
+    let child = CellAddress::new(1, 0).unwrap();
+    let last = CellAddress::new(2, 0).unwrap();
+    let formula = "SEQUENCE(3)";
+    for (cache_child, cache_last) in [(false, false), (false, true), (true, true)] {
+        let mut book = Workbook::new();
+        let sheet = book.add_sheet("Data").unwrap();
+        sheet.set_formula(anchor, formula).unwrap();
+        sheet
+            .set_array_formula_extent(anchor, last, formula, ArrayFormulaKind::Fixed)
+            .unwrap();
+        if cache_child {
+            sheet
+                .set_spill_cached_value(child, anchor, formula, 2.0.into())
+                .unwrap();
+        }
+        if cache_last {
+            sheet
+                .set_spill_cached_value(last, anchor, formula, 3.0.into())
+                .unwrap();
+        }
+        sheet.set_value(child, 99.0).unwrap();
+        assert_eq!(sheet.spill_extent(anchor), None);
+        assert_eq!(sheet.get(child).unwrap().unwrap().value, 99.0.into());
+        assert!(sheet.get(last).unwrap().is_none());
+    }
+}
