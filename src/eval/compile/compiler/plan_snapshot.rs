@@ -25,7 +25,7 @@ use std::sync::Arc;
 type Result<T> = std::result::Result<T, PlanSnapshotError>;
 
 /// Version of the serialized plans and their lowering semantics.
-pub(super) const VERSION: u32 = 46;
+pub(super) const VERSION: u32 = 48;
 
 /// Serde view preserving source-to-program sharing for a trusted compiled workbook plan.
 #[derive(Clone, Serialize, Deserialize)]

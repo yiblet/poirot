@@ -1,4 +1,5 @@
 //! Borrowed workbook metadata projection and XML execution.
+use super::formula::stored_formula;
 use super::xml::{events, write_event, xml};
 use crate::DateSystem;
 use crate::IoError;
@@ -38,7 +39,8 @@ fn write_names<W: Write>(
             start.push_attribute(("localSheetId", scope.as_str()));
         }
         write_event(writer, Event::Start(start))?;
-        write_event(writer, Event::Text(BytesText::new(&name.formula)))?;
+        let formula = stored_formula(&name.formula)?;
+        write_event(writer, Event::Text(BytesText::new(&formula)))?;
         write_event(writer, Event::End(BytesEnd::new("definedName")))?;
     }
     for (index, sheet) in workbook.sheets().iter().enumerate() {

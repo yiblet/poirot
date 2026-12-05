@@ -12,9 +12,9 @@ use std::borrow::Cow;
 
 /// Version of the serialized payload and retained evaluation semantics.
 pub(super) const VERSION: u32 = match poirot_functions::text::regex::Program::BACKEND {
-    poirot_functions::text::RegexBackend::Pcre2 => 106,
+    poirot_functions::text::RegexBackend::Pcre2 => 109,
     // Source workbooks remain portable; retained results must not cross regex engines.
-    poirot_functions::text::RegexBackend::Rust => 106 | (1 << 31),
+    poirot_functions::text::RegexBackend::Rust => 109 | (1 << 31),
 };
 
 /// Versioned wire payload; runtime providers are reattached during restoration.

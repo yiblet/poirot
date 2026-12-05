@@ -1,6 +1,8 @@
 //! AST-aware storage spelling for modern functions and spill-range references.
 use crate::IoError;
-use poirot_parsing::formula::{Expr, FormulaPrinter, UnaryOp, parse_formula};
+use poirot_parsing::formula::{
+    Expr, FormulaPrinter, LambdaForm, LetForm, TableColumns, UnaryOp, parse_formula,
+};
 use std::borrow::Cow;
 
 /// Encode modern function names and postfix spill syntax for XLSX storage.
@@ -16,7 +18,8 @@ pub(crate) fn stored_formula(source: &str) -> Result<Cow<'_, str>, IoError> {
         // Existing export accepts formulas beyond Poirot's executable grammar.
         return Ok(unchanged);
     };
-    if !rewrite(&mut expression)? {
+    let lexical = rewrite_lexical(&mut expression, &mut Vec::new(), 128);
+    if !rewrite(&mut expression)? && !lexical {
         return Ok(unchanged);
     }
     FormulaPrinter::print(&expression)
@@ -210,6 +213,119 @@ fn modern_stored_name(name: &str) -> Option<&'static str> {
             .is_some_and(|canonical| name.eq_ignore_ascii_case(canonical))
     })
 }
+/// Encode parameter declarations and references in their lexical scopes.
+fn rewrite_lexical(expression: &mut Expr, bindings: &mut Vec<String>, depth: usize) -> bool {
+    let Some(depth) = depth.checked_sub(1) else {
+        // FormulaPrinter rejects rewritten trees beyond its depth limit.
+        return false;
+    };
+    match expression {
+        Expr::Name(name) => encode_local_use(name, bindings),
+        Expr::Unary { operand, .. } => rewrite_lexical(operand, bindings, depth),
+        Expr::Binary { left, right, .. } => {
+            rewrite_lexical(left, bindings, depth) | rewrite_lexical(right, bindings, depth)
+        }
+        Expr::Invoke { callee, args } => {
+            rewrite_lexical(callee, bindings, depth)
+                | rewrite_lexical_children(args.iter_mut(), bindings, depth)
+        }
+        Expr::Array(rows) => rewrite_lexical_children(rows.iter_mut().flatten(), bindings, depth),
+        Expr::Function { name, args }
+            if LetForm::matches(name) && LetForm::parse(args).is_some() =>
+        {
+            let base = bindings.len();
+            let mut changed = false;
+            if let Some((result, pairs)) = args.split_last_mut() {
+                let (bindings_and_initializers, _) = pairs.as_chunks_mut::<2>();
+                for [declaration, initializer] in bindings_and_initializers {
+                    changed |= rewrite_lexical(initializer, bindings, depth);
+                    changed |= encode_declaration(declaration, bindings);
+                }
+                changed |= rewrite_lexical(result, bindings, depth);
+            }
+            bindings.truncate(base);
+            changed
+        }
+        Expr::Function { name, args }
+            if LambdaForm::matches(name) && LambdaForm::parse(args).is_some() =>
+        {
+            let base = bindings.len();
+            let mut changed = false;
+            if let Some((body, declarations)) = args.split_last_mut() {
+                for declaration in declarations {
+                    changed |= encode_declaration(declaration, bindings);
+                }
+                changed |= rewrite_lexical(body, bindings, depth);
+            }
+            bindings.truncate(base);
+            changed
+        }
+        Expr::Function { name, args } => {
+            let mut changed = false;
+            if let poirot_parsing::formula::FunctionName::Unknown(spelling) = name
+                && modern_stored_name(spelling).is_none()
+            {
+                changed = encode_local_use(spelling, bindings);
+            }
+            changed | rewrite_lexical_children(args.iter_mut(), bindings, depth)
+        }
+        _ => false,
+    }
+}
+
+/// Rewrite each sibling in the same lexical scope.
+fn rewrite_lexical_children<'a>(
+    children: impl Iterator<Item = &'a mut Expr>,
+    bindings: &mut Vec<String>,
+    depth: usize,
+) -> bool {
+    children.fold(false, |changed, child| {
+        rewrite_lexical(child, bindings, depth) | changed
+    })
+}
+
+/// Activate the declaration and write its required or optional XLSX spelling.
+fn encode_declaration(declaration: &mut Expr, bindings: &mut Vec<String>) -> bool {
+    let (local, prefix) = match declaration {
+        Expr::Name(name) => {
+            let local = LetForm::local_name(name);
+            if local != name {
+                bindings.push(local.to_owned());
+                return false;
+            }
+            if let Some((prefix, local)) = name.split_once('.')
+                && prefix.eq_ignore_ascii_case("_xlop")
+            {
+                bindings.push(local.to_owned());
+                return false;
+            }
+            (local, "_xlpm.")
+        }
+        Expr::Table(table) => match &table.columns {
+            TableColumns::One(name) => (name.as_str(), "_xlop."),
+            _ => return false,
+        },
+        _ => return false,
+    };
+    bindings.push(local.to_owned());
+    *declaration = Expr::Name(format!("{prefix}{local}"));
+    true
+}
+
+/// Encode an unqualified name only when an enclosing declaration binds it.
+fn encode_local_use(name: &mut String, bindings: &[String]) -> bool {
+    if LetForm::local_name(name) == name
+        && bindings
+            .iter()
+            .rev()
+            .any(|local| crate::identifiers::matches(local, name))
+    {
+        *name = format!("_xlpm.{name}");
+        return true;
+    }
+    false
+}
+
 /// Rewrite storage-only syntax using a fallibly grown stack of disjoint mutable nodes.
 fn rewrite(expression: &mut Expr) -> Result<bool, IoError> {
     let allocation = |source| IoError::Allocation(crate::AllocationError::SpillFormula(source));

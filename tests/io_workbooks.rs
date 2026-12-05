@@ -25,6 +25,85 @@ fn cell<'a>(w: &'a Workbook, s: &str) -> &'a Cell {
 }
 
 #[test]
+fn lexical_names_are_encoded_in_worksheet_and_defined_name_formulas() {
+    use poirot::model::CellValue;
+
+    // MS-XLSX §2.2.2 defines the lexical parameter and optional declarations.
+    // https://learn.microsoft.com/en-us/openspecs/office_standards/ms-xlsx/3d025add-118d-4413-9856-ab65712ec1b0
+    // The outer amount is 3 and the inner amount is 4, used twice in AddAmount.
+    let mut book = Workbook::new();
+    book.add_sheet("Data").unwrap();
+    book.define_name(
+        "AddAmount",
+        "LAMBDA(amount,[extra],IF(ISOMITTED(extra),amount,amount+extra))",
+        None,
+    )
+    .unwrap();
+    book.sheet_mut(0)
+        .unwrap()
+        .set_formula("A1", "LET(amount,3,add,LAMBDA(amount,AddAmount(amount,amount)),add(amount+1)+AddAmount(amount))")
+        .unwrap();
+
+    book.define_name("outside", "7", Some(0)).unwrap();
+    book.define_name("PlusOne", "LAMBDA(x,x+1)", None).unwrap();
+    let sheet = book.sheet_mut(0).unwrap();
+    for (at, formula) in [
+        ("A2", "LET(rate,3,rate*2)"),
+        ("A3", "LAMBDA(x,x+1)(4)"),
+        ("A4", "LAMBDA(x,[y],IF(ISOMITTED(y),x,y))(4)"),
+        ("A5", "PlusOne(4)"),
+        ("A6", "LET(outside,2,Data!outside+outside)"),
+    ] {
+        sheet.set_formula(at, formula).unwrap();
+    }
+
+    let bytes = write_xlsx_to_buffer(&book).unwrap();
+    let worksheet = xml(&bytes, "xl/worksheets/sheet1.xml").replace("&apos;", "'");
+    let workbook = xml(&bytes, "xl/workbook.xml");
+    assert!(
+        worksheet.contains("_xlfn.LET(_xlpm.amount,3,_xlpm.add,_xlfn.LAMBDA(_xlpm.amount,ADDAMOUNT(_xlpm.amount,_xlpm.amount)),_xlpm.ADD(_xlpm.amount+1)+ADDAMOUNT(_xlpm.amount))"),
+        "{worksheet}"
+    );
+    assert!(
+        workbook.contains("_xlfn.LAMBDA(_xlpm.amount,_xlop.extra,IF"),
+        "{workbook}"
+    );
+    assert!(
+        workbook.contains("IF(_xlfn.ISOMITTED(_xlpm.extra),_xlpm.amount,_xlpm.amount+_xlpm.extra)"),
+        "{workbook}"
+    );
+    for stored in [
+        "_xlfn.LET(_xlpm.rate,3,_xlpm.rate*2)",
+        "_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1)(4)",
+        "_xlfn.LAMBDA(_xlpm.x,_xlop.y,IF(_xlfn.ISOMITTED(_xlpm.y),_xlpm.x,_xlpm.y))(4)",
+        "'Data'!outside+_xlpm.outside",
+    ] {
+        assert!(worksheet.contains(stored), "{stored}: {worksheet}");
+    }
+    assert!(workbook.contains("_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1)"));
+    let mut reopened = read_workbook_bytes::<Workbook>(&bytes).unwrap();
+    reopened.recalculate().unwrap();
+    for (at, expected) in [
+        ("A1", 11.),
+        ("A2", 6.),
+        ("A3", 5.),
+        ("A4", 4.),
+        ("A5", 5.),
+        ("A6", 9.),
+    ] {
+        assert_eq!(
+            reopened.stored_cell("Data", at).unwrap().unwrap().value,
+            CellValue::Number(expected),
+            "{at}"
+        );
+    }
+    let saved_again = write_xlsx_to_buffer(&reopened).unwrap();
+    for path in ["xl/worksheets/sheet1.xml", "xl/workbook.xml"] {
+        assert!(!xml(&saved_again, path).contains("_xlpm._xlpm."));
+    }
+}
+
+#[test]
 fn real_poi_xls_and_xlsx_preserve_sparse_values_and_empty_sheets() {
     for file in ["SimpleMultiCell.xlsx", "SimpleMultiCell.xls"] {
         let w = read_workbook::<poirot::model::Workbook>(
