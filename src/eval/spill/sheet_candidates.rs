@@ -4,6 +4,7 @@ use crate::eval::coordinates::EvaluationTarget;
 use crate::eval::limits::{BudgetMeter, CapabilityId, EvalResult, EvaluationError};
 use crate::eval::values::Area;
 use crate::model::CellAddress;
+use std::ops::Range;
 
 /// A sheet's possible array producers and the source regions already inspected for them.
 /// The inspected prefixes prove discovery is complete for a demand; candidate
@@ -51,11 +52,23 @@ impl SheetCandidates {
         before: Option<CellAddress>,
         settled_prefix: usize,
     ) -> &[ProducerCandidate] {
+        self.candidates
+            .get(self.possible_range(area, before, settled_prefix))
+            .unwrap_or_default()
+    }
+
+    /// Locate the candidate window without examining settled membership.
+    pub(super) fn possible_range(
+        &self,
+        area: Area,
+        before: Option<CellAddress>,
+        settled_prefix: usize,
+    ) -> Range<usize> {
         if self
             .columns
             .is_none_or(|(first, last)| area.c1 < first || area.c0 > last)
         {
-            return &[];
+            return 0..0;
         }
         let end = match before {
             Some(anchor) => self.candidates.partition_point(|c| c.anchor < anchor),
@@ -66,7 +79,7 @@ impl SheetCandidates {
             .partition_point(|row| *row < area.r0)
             .max(settled_prefix)
             .min(end);
-        self.candidates.get(start..end).unwrap_or_default()
+        start..end
     }
 
     /// Stage only uncovered bands and dominated endpoints, without changing the proof.

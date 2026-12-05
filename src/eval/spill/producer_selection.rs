@@ -37,17 +37,21 @@ impl ProducerSelection<'_> {
         let consumer = self.consumer;
         let mut select = |index: &CandidateIndex| -> EvalResult<()> {
             let discovery = index.get(&area.sheet).ok_or(EvaluationError::StalePlan)?;
-            if !settled.is_empty() {
-                *settled_prefix = Some(SettledCandidatePrefix::advance(
-                    *settled_prefix,
-                    area.sheet,
-                    discovery,
-                    settled,
-                ));
-            }
             let prefix = SettledCandidatePrefix::end(*settled_prefix, area.sheet, discovery);
+            let mut window = discovery.possible_range(area, competitor.map(|c| c.anchor), prefix);
+            *settled_prefix = SettledCandidatePrefix::advance(
+                *settled_prefix,
+                area.sheet,
+                discovery,
+                settled,
+                window.clone(),
+            );
+            let prefix = SettledCandidatePrefix::end(*settled_prefix, area.sheet, discovery);
+            window.start = window.start.max(prefix).min(window.end);
             for candidate in discovery
-                .possible_in(area, competitor.map(|c| c.anchor), prefix)
+                .candidates
+                .get(window)
+                .unwrap_or_default()
                 .iter()
                 .copied()
             {

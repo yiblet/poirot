@@ -218,8 +218,9 @@ fn interleaved_discovery_updates_candidate_bounds() {
     let settled = [(0, late)].into_iter().collect();
     let prefix = SpillQuery::new(&session)
         .inspect(0, |p| {
-            let prefix = SettledCandidatePrefix::advance(None, 0, p, &settled);
-            assert_eq!(SettledCandidatePrefix::end(Some(prefix), 0, p), 1);
+            let prefix =
+                SettledCandidatePrefix::advance(None, 0, p, &settled, 0..p.candidates.len());
+            assert_eq!(SettledCandidatePrefix::end(prefix, 0, p), 1);
             prefix
         })
         .unwrap();
@@ -237,18 +238,65 @@ fn interleaved_discovery_updates_candidate_bounds() {
             );
             assert_eq!(p.ending_rows, [4, 9]);
             assert_eq!(p.columns, Some((0, 4)));
-            assert_eq!(SettledCandidatePrefix::end(Some(prefix), 0, p), 0);
-            let updated = SettledCandidatePrefix::advance(Some(prefix), 0, p, &settled);
-            assert_eq!(SettledCandidatePrefix::end(Some(updated), 0, p), 0);
+            assert_eq!(SettledCandidatePrefix::end(prefix, 0, p), 0);
+            let updated =
+                SettledCandidatePrefix::advance(prefix, 0, p, &settled, 0..p.candidates.len());
+            assert_eq!(SettledCandidatePrefix::end(updated, 0, p), 0);
             let updated = SettledCandidatePrefix::advance(
-                Some(updated),
+                updated,
                 0,
                 p,
                 &[(0, late), (0, early)].into_iter().collect(),
+                0..p.candidates.len(),
             );
-            assert_eq!(SettledCandidatePrefix::end(Some(updated), 0, p), 2);
+            assert_eq!(SettledCandidatePrefix::end(updated, 0, p), 2);
         })
         .unwrap();
+}
+
+#[test]
+fn settled_prefix_does_not_scan_before_or_after_the_candidate_window() {
+    use super::super::settled_candidate_prefix::SettledCandidatePrefix;
+
+    let mut discovery = SheetCandidates::default();
+    let mut settled = crate::eval::coordinates::CellSet::default();
+    for row in 0..3 {
+        let anchor = CellAddress { row, col: 0 };
+        let candidate = ProducerCandidate::new(0, anchor, crate::model::ShapeBounds::new(1, 2));
+        discovery.candidates.push(candidate);
+        discovery.ending_rows.push(row);
+        discovery.include_columns(&[candidate]);
+        settled.insert((0, anchor));
+        settled.insert((1, anchor));
+    }
+    let first_row = Area {
+        kind: AreaKind::Cell,
+        sheet: 0,
+        r0: 0,
+        r1: 0,
+        c0: 1,
+        c1: 1,
+    };
+    let window = discovery.possible_range(first_row, None, 0);
+    assert_eq!(window, 0..1);
+    let first = SettledCandidatePrefix::advance(None, 0, &discovery, &settled, window);
+    assert_eq!(SettledCandidatePrefix::end(first, 0, &discovery), 1);
+
+    let other_sheet_later_row = Area {
+        sheet: 1,
+        r0: 2,
+        r1: 2,
+        ..first_row
+    };
+    let window = discovery.possible_range(other_sheet_later_row, None, 0);
+    assert_eq!(window, 2..3);
+    let unchanged = SettledCandidatePrefix::advance(first, 1, &discovery, &settled, window);
+    assert_eq!(SettledCandidatePrefix::end(unchanged, 0, &discovery), 1);
+    assert_eq!(SettledCandidatePrefix::end(unchanged, 1, &discovery), 0);
+
+    let window = discovery.possible_range(Area { r1: 2, ..first_row }, None, 1);
+    let widened = SettledCandidatePrefix::advance(unchanged, 0, &discovery, &settled, window);
+    assert_eq!(SettledCandidatePrefix::end(widened, 0, &discovery), 3);
 }
 
 #[test]
