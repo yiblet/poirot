@@ -1,5 +1,6 @@
 //! Read view combining a baseline workbook with scenario inputs.
 
+use super::cell_edit::CellEdit;
 use super::column_traversal::ColumnTraversal;
 use super::effective_stored_cells::EffectiveStoredCells;
 use super::input_rows::InputRows;
@@ -28,6 +29,26 @@ impl<'a> EffectiveWorkbook<'a> {
             Some(edit) => edit.cell(),
             None => self.workbook.sheet(sheet)?.source_cell(address),
         }
+    }
+
+    /// Preserve the fixed declaration unless an edit replaced or deleted the anchor.
+    pub(in crate::eval) fn fixed_array_extent(
+        self,
+        sheet: usize,
+        address: CellAddress,
+        formula: &str,
+    ) -> Option<CellAddress> {
+        if self.inputs.is_some_and(|inputs| {
+            matches!(
+                inputs.edit(sheet, address),
+                Some(CellEdit::Replace(_) | CellEdit::Delete)
+            )
+        }) {
+            return None;
+        }
+        self.workbook
+            .sheet(sheet)?
+            .fixed_array_extent(address, formula)
     }
 
     /// Read effective content and saved ownership, reusing the baseline storage lookup.

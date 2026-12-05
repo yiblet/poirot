@@ -105,7 +105,7 @@ authored source remains portable.
 | Worksheet spills and `#` references | Tracks spill ranges across edits and removes obsolete spill cells. Formulas and nonblank cells block spills. Multi-cell spills also fail if the output range intersects a worksheet table. Competing spills favor the top-left anchor (row, then column); agreement with Excel for that priority is unverified. | [Spill tests](https://github.com/yiblet/poirot/blob/master/tests/dynamic_spills.rs), [spill-reference tests](https://github.com/yiblet/poirot/blob/master/tests/eval_spill_references.rs) |
 | Explicit `@` and scalar array results | `@A1:A3` selects the cell in the formula's row. `ArrayResultPolicy::ScalarIntersection` returns a scalar final result while preserving intermediate arrays. | [Array policy](../src/eval/config/array_result_policy.rs) |
 | Shared formulas | Imported shared formulas become independent, complete formula strings. Replacing the original anchor does not change its former followers. | [Shared-formula tests](https://github.com/yiblet/poirot/blob/master/tests/shared_formula_lifecycle.rs) |
-| Legacy Ctrl+Shift+Enter arrays | Fixed-array evaluation is unsupported, including with `TrustSaved`. XLSX preserves the source and saved results. See [known incompatibilities](#known-incompatibilities). | [File-loss table](#known-incompatibilities) |
+| Legacy Ctrl+Shift+Enter arrays | XLSX preserves the source, declared rectangle, and saved results. Default calculation clips results to that rectangle and fills unused cells with `#N/A`. `ScalarIntersection` and `TrustSaved` do not support fixed arrays. | [File-loss table](#known-incompatibilities) |
 | External workbooks | Linked workbooks are not loaded or calculated. | [Reference failure tests](https://github.com/yiblet/poirot/blob/master/tests/eval_reference_host_contracts.rs) |
 | Iterative circular calculation | Unsupported. Recursive cell reads can produce `#REF!`; circular spill dependencies can stop evaluation. | [Cell execution](../src/eval/session/cells/cell_attempt.rs) |
 | Custom functions | Applications can register functions without replacing builtins. | [Custom functions](../README.md#calculate-the-way-your-application-needs) |
@@ -200,9 +200,8 @@ TSV explicitly.
 | Native snapshot | Yes | Yes | Poirot-only state; not an Excel interchange format. |
 
 Reading and saving use stored formula results. `Workbook::recalculate()` updates
-results throughout a workbook with supported formulas. If evaluation reaches a
-fixed legacy array, recalculation fails and leaves the stored results intact.
-Calculating selected outputs leaves other saved results intact.
+results throughout a workbook with supported formulas. Calculating selected
+outputs leaves other saved results intact.
 
 CSV and TSV import literal fields as text, including numbers, leading zeroes and
 formula-like strings. Quoted empty fields become empty text. Unquoted empty
@@ -282,7 +281,7 @@ encryption failures have a `BiffRepresentationError` source. Encrypted XLSX uses
 | XLS worksheet layout | Omits freeze panes, dimensions and merged ranges. | Warning: `XLS charts, macros, drawings, rich styles, ...` |
 | XLS styles and number formats | Not decoded; cells import with the default style. | Warning: `XLS raw number formats are not retained; ...` |
 | XLS formula tokens Poirot cannot decode, including legacy array formulas entered with Ctrl+Shift+Enter | Keeps the saved value without a formula. | Warning: `Unsupported BIFF formula tokens on sheet N at <cell>` (`N` counts from 0) |
-| XLSX legacy array formulas (Ctrl+Shift+Enter) | Preserves the anchor formula, fixed extent and saved results on read and save. | Evaluation returns `FixedArrayEvaluation` when it needs the fixed array. |
+| XLSX legacy array formulas (Ctrl+Shift+Enter) | Preserves the anchor formula, fixed extent and saved results on read and save. | The `ScalarIntersection` and `TrustSaved` policies return `FixedArrayEvaluation` when they need the fixed array. |
 | XLSX worksheet dimensions | Reads cell coordinates from the required `sheetData` element. The optional `dimension` hint is ignored. | `WorkbookReadError::MissingWorksheetData` when `sheetData` is absent |
 | Shared formulas | Resolves each worksheet-local group from its master cell's actual position and imports independent formulas. A present `ref` identifies the master even if its range is empty, stale or malformed. Saves write independent formulas unless you supply shared provenance. | A missing or duplicate master is a read error. Relative references that leave the grid become `#REF!`. |
 | XML characters in XLSX exports | Validates cell formulas and defined-name captions and formulas before writing. Cell values retain Excel's UTF-16 escape support. | An invalid XML character in a cell formula or defined name returns `IoError::Unsupported`. |

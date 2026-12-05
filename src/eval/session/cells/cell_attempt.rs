@@ -399,7 +399,12 @@ impl CellAttempt {
                     }))
                 }
                 Some(formula) => {
-                    session.sources.require_supported_array(sheet, address)?;
+                    session.sources.require_supported_array(
+                        sheet,
+                        address,
+                        session.policies.array_result_policy,
+                        session.policies.producer_policy,
+                    )?;
                     session.state.runtime.budget.text(formula.len())?;
                     if session.state.runtime.budget.profiling {
                         session.state.runtime.run_usage.formula_executions = session

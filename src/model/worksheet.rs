@@ -342,6 +342,17 @@ impl Worksheet {
         (self.get_validated(anchor)?.formula.as_deref()? == extent.formula).then_some(extent.kind)
     }
 
+    /// Read the authored fixed extent for this exact anchor formula.
+    pub(crate) fn fixed_array_extent(
+        &self,
+        anchor: CellAddress,
+        formula: &str,
+    ) -> Option<CellAddress> {
+        let extent = self.spill_extents.get(&anchor)?;
+        (extent.kind == crate::model::SavedArrayKind::Fixed && extent.formula == formula)
+            .then_some(extent.last)
+    }
+
     /// Save dynamic array geometry without asserting that every cached child is present.
     pub fn set_spill_extent(
         &mut self,

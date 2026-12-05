@@ -427,7 +427,7 @@ impl Workbook {
     /// If calculation fails, none of the calculated values are written. Edits made
     /// before this call remain. Spreadsheet errors such as `#DIV/0!` are stored as
     /// cell values and do not make this method return an error. Fixed legacy arrays
-    /// retain their saved values and prevent recalculation of the workbook.
+    /// calculate within their declared rectangles.
     pub fn recalculate(&mut self) -> Result<(), CalculationError> {
         self.recalculate_with_context(crate::calculation::EvaluationContext::default())
     }
@@ -634,7 +634,15 @@ impl Workbook {
                 value,
             } => {
                 let worksheet = self.change_sheet(sheet)?;
-                worksheet.set_spill_extent(anchor, last, &expected_formula)?;
+                let kind = worksheet
+                    .saved_array_kind(anchor)
+                    .unwrap_or(super::SavedArrayKind::Dynamic);
+                if kind == super::SavedArrayKind::Fixed
+                    && worksheet.spill_extent(anchor) != Some(last)
+                {
+                    return Err(io::ModelError::InvalidSpillExtent { anchor, last }.into());
+                }
+                worksheet.set_saved_array_extent(anchor, last, &expected_formula, kind)?;
                 let cell = worksheet
                     .get_mut(anchor)?
                     .ok_or(ModelError::MissingSpillAnchor { sheet, anchor })?;

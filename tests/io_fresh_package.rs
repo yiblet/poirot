@@ -588,30 +588,116 @@ fn fixed_and_dynamic_arrays_retain_kinds_through_xlsx_and_native_snapshots() {
 }
 
 #[test]
-fn fixed_array_evaluation_errors_leave_saved_results_available() {
-    use poirot::calculation::{
-        CalculationError, Evaluation, EvaluationError, EvaluationPolicy, EvaluationTarget,
-    };
+fn fixed_arrays_recalculate_into_their_declared_xlsx_rectangles() {
+    use poirot::model::{CellError, SavedArrayKind};
+
+    // Microsoft documents clipping and #N/A padding for legacy CSE arrays.
+    // https://support.microsoft.com/en-us/excel/dynamic-array-formulas-vs-legacy-cse-array-formulas
+    let xml = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+        <row r="1">
+          <c r="A1"><v>5</v></c>
+          <c r="B1"><f t="array" ref="B1:B2">A1+{0;1}</f><v>2</v></c>
+          <c r="D1"><f t="array" ref="D1:D3">{7;9}</f><v>1</v></c>
+          <c r="G1"><f t="array" ref="G1:G2">{10;20;30}</f><v>1</v></c>
+          <c r="H1"><f>ROWS(_xlfn.ANCHORARRAY(B1))</f><v>2</v></c>
+        </row>
+        <row r="2"><c r="B2"><v>3</v></c><c r="D2"><v>1</v></c><c r="G2"><v>1</v></c></row>
+        <row r="3"><c r="G3"><v>99</v></c></row>
+        </sheetData></worksheet>"#;
+    let mut book = Workbook::from_bytes(&fixture(xml)).unwrap();
+    assert_eq!(
+        book.stored_cell("Data", "B2").unwrap().unwrap().value,
+        3.0.into()
+    );
+    assert!(book.stored_cell("Data", "D3").unwrap().is_none());
+    {
+        let mut evaluation = book.evaluation().build().unwrap();
+        let child = evaluation.target("Data!D3").unwrap();
+        assert_eq!(
+            evaluation.cell(child).unwrap(),
+            CellValue::Error(CellError::NA)
+        );
+    }
+
+    book.recalculate().unwrap();
+    let reopened = Workbook::from_bytes(&write_xlsx_to_buffer(&book).unwrap()).unwrap();
+    let snapshot = book.save_snapshot().to_buffer().unwrap();
+    let restored = Workbook::restore_snapshot()
+        .from_bytes(&snapshot)
+        .unwrap()
+        .into_artifact()
+        .into_parts()
+        .0;
+    for workbook in [&book, &reopened, &restored] {
+        for (address, value) in [
+            ("B1", 5.0.into()),
+            ("B2", 6.0.into()),
+            ("D1", 7.0.into()),
+            ("D2", 9.0.into()),
+            ("D3", CellValue::Error(CellError::NA)),
+            ("G1", 10.0.into()),
+            ("G2", 20.0.into()),
+            ("G3", 99.0.into()),
+            ("H1", CellValue::Error(CellError::Ref)),
+        ] {
+            assert_eq!(
+                workbook
+                    .stored_cell("Data", address)
+                    .unwrap()
+                    .unwrap()
+                    .value,
+                value
+            );
+        }
+        let sheet = workbook.sheet(0).unwrap();
+        for (anchor, last) in [("B1", "B2"), ("D1", "D3"), ("G1", "G2")] {
+            assert_eq!(
+                sheet.saved_array_kind(at(anchor)),
+                Some(SavedArrayKind::Fixed)
+            );
+            assert_eq!(sheet.spill_extent(at(anchor)), Some(at(last)));
+        }
+    }
+}
+
+#[test]
+fn an_uncached_fixed_rectangle_blocks_an_intersecting_dynamic_array() {
+    use poirot::model::CellError;
+
+    let xml = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+        <row r="1"><c r="C1"><f>_xlfn.SEQUENCE(3)</f></c></row>
+        <row r="2"><c r="B2"><f t="array" ref="B2:D2">{4,8,12}</f></c></row>
+        </sheetData></worksheet>"#;
+    let mut book = Workbook::from_bytes(&fixture(xml)).unwrap();
+    assert!(book.stored_cell("Data", "C2").unwrap().is_none());
+    let blocked = CellValue::Error(CellError::Spill);
+    for order in [
+        [("Data!C1", blocked.clone()), ("Data!C2", 8.0.into())],
+        [("Data!C2", 8.0.into()), ("Data!C1", blocked.clone())],
+    ] {
+        let mut evaluation = book.evaluation().build().unwrap();
+        for (address, value) in order {
+            let target = evaluation.target(address).unwrap();
+            assert_eq!(evaluation.cell(target).unwrap(), value);
+        }
+    }
+    book.recalculate().unwrap();
+    assert_eq!(
+        book.stored_cell("Data", "C1").unwrap().unwrap().value,
+        blocked
+    );
+    assert_eq!(
+        book.stored_cell("Data", "C2").unwrap().unwrap().value,
+        8.0.into()
+    );
+}
+
+#[test]
+fn nondefault_array_policies_reject_fixed_arrays_and_keep_saved_values() {
+    use poirot::calculation::{Evaluation, EvaluationError, EvaluationPolicy, EvaluationTarget};
     use poirot::eval::{ArrayResultPolicy, CapabilityId, EvaluationReasonError, ProducerPolicy};
 
-    let mut book = Workbook::from_bytes(&fixture_with_cell_metadata(MIXED_ARRAYS)).unwrap();
-    let target = |address| EvaluationTarget {
-        sheet: 0,
-        address: at(address),
-    };
-    let mut run = Evaluation::with_workbook(&book).build().unwrap();
-    assert_eq!(run.cell(target("G1")).unwrap(), 7.0.into());
-    for address in ["A1", "A2"] {
-        assert!(matches!(
-            run.cell(target(address)),
-            Err(EvaluationError::UnsupportedCapability {
-                capability: CapabilityId::ArrayEvaluation,
-                reason: EvaluationReasonError::FixedArrayEvaluation,
-                ..
-            })
-        ));
-    }
-    drop(run);
+    let book = Workbook::from_bytes(&fixture_with_cell_metadata(MIXED_ARRAYS)).unwrap();
     for policy in [
         EvaluationPolicy {
             arrays: ArrayResultPolicy::ScalarIntersection,
@@ -627,7 +713,10 @@ fn fixed_array_evaluation_errors_leave_saved_results_available() {
             .build()
             .unwrap();
         assert!(matches!(
-            run.cell(target("A1")),
+            run.cell(EvaluationTarget {
+                sheet: 0,
+                address: at("A1")
+            }),
             Err(EvaluationError::UnsupportedCapability {
                 capability: CapabilityId::ArrayEvaluation,
                 reason: EvaluationReasonError::FixedArrayEvaluation,
@@ -635,22 +724,9 @@ fn fixed_array_evaluation_errors_leave_saved_results_available() {
             })
         ));
     }
-    assert!(matches!(
-        book.recalculate(),
-        Err(CalculationError::Evaluation(
-            EvaluationError::UnsupportedCapability {
-                reason: EvaluationReasonError::FixedArrayEvaluation,
-                ..
-            }
-        ))
-    ));
     assert_eq!(
         book.stored_cell("Data", "A2").unwrap().unwrap().value,
         2.0.into()
-    );
-    assert_eq!(
-        book.stored_cell("Data", "G1").unwrap().unwrap().value,
-        100.0.into()
     );
 }
 

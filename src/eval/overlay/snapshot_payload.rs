@@ -10,11 +10,11 @@ use crate::model::{Cell, CellAddress};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 
-/// Wire version of the serialized payload layout.
+/// Version of the serialized payload and retained evaluation contracts.
 pub(super) const VERSION: u32 = match poirot_functions::text::regex::Program::BACKEND {
-    poirot_functions::text::RegexBackend::Pcre2 => 106,
+    poirot_functions::text::RegexBackend::Pcre2 => 107,
     // Source workbooks remain portable; retained results must not cross regex engines.
-    poirot_functions::text::RegexBackend::Rust => 106 | (1 << 31),
+    poirot_functions::text::RegexBackend::Rust => 107 | (1 << 31),
 };
 
 /// Versioned wire payload; runtime providers are reattached during restoration.

@@ -105,8 +105,8 @@ pub enum EvaluationReasonError {
     /// Bounded integer entropy rejection exhausted.
     #[error("bounded integer entropy rejection exhausted")]
     BoundedIntegerEntropyRejectionExhausted,
-    /// A fixed legacy array cannot use the dynamic spill evaluator.
-    #[error("fixed legacy array evaluation is unsupported")]
+    /// The selected policies do not compute fixed legacy arrays.
+    #[error("fixed legacy array evaluation is unsupported under the selected policy")]
     FixedArrayEvaluation,
     /// Caller-trusted saved spill has an edited child.
     #[error("caller-trusted saved spill has an edited child")]
