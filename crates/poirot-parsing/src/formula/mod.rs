@@ -32,7 +32,7 @@ pub use lambda_form::LambdaForm;
 pub use let_form::LetForm;
 // Parsed source with explicit limits and spans for diagnostics and rewriting.
 pub use metadata::{FormulaParsePolicy, FormulaSpan, FunctionInvocation, ParsedFormula};
-pub use parser::{parse_formula, parse_formula_with_policy};
+pub use parser::{parse_expression_with_policy, parse_formula, parse_formula_with_policy};
 pub use syntax::{FormulaPrinter, GroupingContext, needs_parentheses};
 pub use table_columns::TableColumns;
 pub use table_reference::TableReference;
