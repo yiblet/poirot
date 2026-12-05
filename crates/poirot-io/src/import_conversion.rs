@@ -174,7 +174,10 @@ fn read_xlsx<W: WorkbookSink<Sheet: SheetSink>>(
         for table in tables {
             sheet.import_table(table)?;
         }
-        if ooxml::apply_sheet_text(&bytes, &shared, sheet, &styles.cells, &mut warnings)? {
+        let needs_spills =
+            ooxml::apply_sheet_text(&bytes, &shared, sheet, &styles.cells, &mut warnings)?;
+        ooxml::recover_table_filtered_rows(sheet)?;
+        if needs_spills {
             ooxml::apply_sheet_spills(&bytes, &identity.name, &mut workbook)?;
         }
     }

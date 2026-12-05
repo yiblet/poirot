@@ -151,6 +151,7 @@ fn candidate_row_filter_matches_an_independent_rectangle_oracle() {
                 .unwrap_or(0)
                 .max(candidate.area.r1),
         );
+        discovery.include_columns(&[candidate]);
         discovery.candidates.push(candidate);
     }
     for r0 in 0..10 {
@@ -183,7 +184,7 @@ fn candidate_row_filter_matches_an_independent_rectangle_oracle() {
                             .map(|c| c.anchor)
                             .collect();
                         let actual: Vec<_> = discovery
-                            .possible_in(area, before)
+                            .possible_in(area, before, 0)
                             .iter()
                             .filter(|c| c.intersects(area))
                             .map(|c| c.anchor)
@@ -197,7 +198,9 @@ fn candidate_row_filter_matches_an_independent_rectangle_oracle() {
 }
 
 #[test]
-fn interleaved_discovery_rebuilds_the_candidate_row_summary() {
+fn interleaved_discovery_updates_candidate_bounds() {
+    use super::super::settled_candidate_prefix::SettledCandidatePrefix;
+
     let mut book = Workbook::new();
     let sheet = book.add_sheet("S").unwrap();
     sheet
@@ -209,6 +212,17 @@ fn interleaved_discovery_rebuilds_the_candidate_row_summary() {
     let mut session = Session::with_context(&book, Default::default());
     SpillAccess::new(&mut session)
         .discover(0, CellAddress { row: 9, col: 0 })
+        .unwrap();
+    let late = CellAddress { row: 8, col: 0 };
+    let early = CellAddress { row: 2, col: 4 };
+    let settled = [(0, late)].into_iter().collect();
+    let prefix = SpillQuery::new(&session)
+        .inspect(0, |p| {
+            let prefix =
+                SettledCandidatePrefix::advance(None, 0, p, &settled, 0..p.candidates.len());
+            assert_eq!(SettledCandidatePrefix::end(prefix, 0, p), 1);
+            prefix
+        })
         .unwrap();
     SpillAccess::new(&mut session)
         .discover(0, CellAddress { row: 4, col: 4 })
@@ -223,8 +237,66 @@ fn interleaved_discovery_rebuilds_the_candidate_row_summary() {
                 [2, 8]
             );
             assert_eq!(p.ending_rows, [4, 9]);
+            assert_eq!(p.columns, Some((0, 4)));
+            assert_eq!(SettledCandidatePrefix::end(prefix, 0, p), 0);
+            let updated =
+                SettledCandidatePrefix::advance(prefix, 0, p, &settled, 0..p.candidates.len());
+            assert_eq!(SettledCandidatePrefix::end(updated, 0, p), 0);
+            let updated = SettledCandidatePrefix::advance(
+                updated,
+                0,
+                p,
+                &[(0, late), (0, early)].into_iter().collect(),
+                0..p.candidates.len(),
+            );
+            assert_eq!(SettledCandidatePrefix::end(updated, 0, p), 2);
         })
         .unwrap();
+}
+
+#[test]
+fn settled_prefix_does_not_scan_before_or_after_the_candidate_window() {
+    use super::super::settled_candidate_prefix::SettledCandidatePrefix;
+
+    let mut discovery = SheetCandidates::default();
+    let mut settled = crate::eval::coordinates::CellSet::default();
+    for row in 0..3 {
+        let anchor = CellAddress { row, col: 0 };
+        let candidate = ProducerCandidate::new(0, anchor, crate::model::ShapeBounds::new(1, 2));
+        discovery.candidates.push(candidate);
+        discovery.ending_rows.push(row);
+        discovery.include_columns(&[candidate]);
+        settled.insert((0, anchor));
+        settled.insert((1, anchor));
+    }
+    let first_row = Area {
+        kind: AreaKind::Cell,
+        sheet: 0,
+        r0: 0,
+        r1: 0,
+        c0: 1,
+        c1: 1,
+    };
+    let window = discovery.possible_range(first_row, None, 0);
+    assert_eq!(window, 0..1);
+    let first = SettledCandidatePrefix::advance(None, 0, &discovery, &settled, window);
+    assert_eq!(SettledCandidatePrefix::end(first, 0, &discovery), 1);
+
+    let other_sheet_later_row = Area {
+        sheet: 1,
+        r0: 2,
+        r1: 2,
+        ..first_row
+    };
+    let window = discovery.possible_range(other_sheet_later_row, None, 0);
+    assert_eq!(window, 2..3);
+    let unchanged = SettledCandidatePrefix::advance(first, 1, &discovery, &settled, window);
+    assert_eq!(SettledCandidatePrefix::end(unchanged, 0, &discovery), 1);
+    assert_eq!(SettledCandidatePrefix::end(unchanged, 1, &discovery), 0);
+
+    let window = discovery.possible_range(Area { r1: 2, ..first_row }, None, 1);
+    let widened = SettledCandidatePrefix::advance(unchanged, 0, &discovery, &settled, window);
+    assert_eq!(SettledCandidatePrefix::end(widened, 0, &discovery), 3);
 }
 
 #[test]
