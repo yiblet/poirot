@@ -4,6 +4,7 @@ mod backend;
 mod budget;
 pub(crate) use backend::{backend_package, needs_backend_adapter};
 mod dynamic;
+pub(crate) use dynamic::dynamic_cell_slots;
 mod generated;
 mod metadata;
 mod styles;
@@ -149,11 +150,13 @@ pub(crate) fn patch_export(
     let updated = patch.execute(Vec::new())?;
     package.insert(plan.workbook_part, updated);
     if workbook.sheets().iter().any(|sheet| {
-        sheet.spill_extents().next().is_some()
-            || sheet
-                .cells()
-                .into_iter()
-                .any(|(address, _)| sheet.spill_owner(*address).is_some())
+        sheet.spill_extents().any(|(anchor, _)| {
+            sheet.array_formula_kind(anchor) != Some(crate::ArrayFormulaKind::Fixed)
+        }) || sheet.cells().any(|(address, _)| {
+            sheet.spill_owner(*address).is_some_and(|anchor| {
+                sheet.array_formula_kind(anchor) != Some(crate::ArrayFormulaKind::Fixed)
+            })
+        })
     }) {
         dynamic::add_metadata(&mut package)?;
     }

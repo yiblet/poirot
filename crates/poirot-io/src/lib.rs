@@ -67,6 +67,7 @@
 //! upstream notices and provenance.
 
 mod allocation_error;
+mod array_formula_kind;
 mod biff_representation_error;
 mod biff_resource;
 mod biff_structure_error;
@@ -183,6 +184,7 @@ pub mod data;
 mod test_support;
 
 pub use allocation_error::AllocationError;
+pub use array_formula_kind::ArrayFormulaKind;
 pub use biff_representation_error::BiffRepresentationError;
 pub use biff_resource::BiffResource;
 pub use biff_structure_error::BiffStructureError;

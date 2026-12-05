@@ -114,3 +114,5 @@ pub mod snapshot;
 mod tests;
 
 pub use poirot_io::NumericFidelityError;
+
+pub use poirot_io::ArrayFormulaKind;
