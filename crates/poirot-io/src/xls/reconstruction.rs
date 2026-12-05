@@ -349,7 +349,7 @@ pub(super) fn reconstruct(
 #[cfg(test)]
 mod tests {
     //! Original synthetic BIFF8 streams; record layouts follow [MS-XLS] section 2.4.
-    use crate::data::{SheetSource, WorkbookSource};
+
     use crate::test_support::Workbook;
     use crate::{CellAddress, CellError, CellValue, DateSystem, IoError, PreflightError};
     use std::io::{Cursor, Write};
@@ -426,21 +426,31 @@ mod tests {
 
     /// One-worksheet compound file; `declared` controls BoundSheet's lbPlyPos.
     fn workbook(globals: &[u8], cells: &[u8], declared: bool) -> Vec<u8> {
+        workbook_with_sheets(globals, &[("Data", cells)], declared)
+    }
+
+    /// Compound file with ordered BIFF8 worksheets and their cell records.
+    fn workbook_with_sheets(globals: &[u8], sheets: &[(&str, &[u8])], declared: bool) -> Vec<u8> {
         let mut stream = bof(5);
-        stream.extend(globals);
-        let bound = stream.len() + 4;
-        let mut sheet = vec![0; 8];
-        sheet[6] = 4;
-        sheet.extend(b"Data");
-        stream.extend(record(0x85, &sheet));
-        stream.extend(record(0xa, &[]));
-        if declared {
-            let at = stream.len() as u32;
-            stream[bound..bound + 4].copy_from_slice(&at.to_le_bytes());
+        let mut bounds = Vec::new();
+        for (name, _) in sheets {
+            bounds.push(stream.len() + 4);
+            let mut sheet = vec![0; 8];
+            sheet[6] = name.len().try_into().unwrap();
+            sheet.extend(name.as_bytes());
+            stream.extend(record(0x85, &sheet));
         }
-        stream.extend(bof(0x10));
-        stream.extend(cells);
+        stream.extend(globals);
         stream.extend(record(0xa, &[]));
+        for (bound, (_, cells)) in bounds.into_iter().zip(sheets) {
+            if declared {
+                let at = stream.len() as u32;
+                stream[bound..bound + 4].copy_from_slice(&at.to_le_bytes());
+            }
+            stream.extend(bof(0x10));
+            stream.extend(*cells);
+            stream.extend(record(0xa, &[]));
+        }
         let mut file =
             cfb::CompoundFile::create_with_version(cfb::Version::V3, Cursor::new(Vec::new()))
                 .unwrap();
@@ -508,7 +518,7 @@ mod tests {
         }
         // BLANK records carry formatting only; blanks are not stored.
         assert!(book.sheets()[0].get("C3".parse().unwrap()).is_none());
-        assert_eq!(book.date_system(), DateSystem::Excel1900);
+        assert_eq!(book.date_system, DateSystem::Excel1900);
     }
 
     #[test]
@@ -518,7 +528,7 @@ mod tests {
         cells.extend(formula(2, 0, typed(2, 0x07), &[0x1c, 0x07]));
         cells.extend(formula(3, 0, typed(3, 0), &[0x17, 0, 0]));
         let book = read(&workbook(&record(0x22, &[1, 0]), &cells, true));
-        assert_eq!(book.date_system(), DateSystem::Excel1904);
+        assert_eq!(book.date_system, DateSystem::Excel1904);
         for (reference, formula, value) in [
             ("A1", "2", CellValue::Number(2.5)),
             ("A2", "TRUE", CellValue::Boolean(true)),
@@ -684,6 +694,90 @@ mod tests {
     }
 
     #[test]
+    fn three_dimensional_tokens_follow_supporting_workbook_identity() {
+        // SupBook and XTI encode link type, zero-based book position and sheet scope
+        // independently (MS-XLS 2.4.271 and 2.5.344).
+        let local = record(0x1ae, &[2, 0, 1, 4]);
+        let external = record(
+            0x1ae,
+            b"\x01\x00\x0a\x00\x00\x01Other.xls\x07\x00\x00Outside",
+        );
+        let cases = [
+            (0x3a, &[0; 4][..], "'O''Brien Data'!$A$1"),
+            (
+                0x3b,
+                &[0, 0, 0, 0, 0, 0, 1, 0][..],
+                "'O''Brien Data'!$A$1:$B$1",
+            ),
+            (0x3c, &[0; 4][..], "'O''Brien Data'!#REF!"),
+            (0x3d, &[0; 8][..], "'O''Brien Data'!#REF!"),
+        ];
+        for external_slot in [0u8, 1] {
+            let mut globals = if external_slot == 0 {
+                [external.as_slice(), local.as_slice()].concat()
+            } else {
+                [local.as_slice(), external.as_slice()].concat()
+            };
+            globals.extend(record(
+                0x17,
+                &[
+                    2,
+                    0,
+                    external_slot,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    1 - external_slot,
+                    0,
+                    1,
+                    0,
+                    1,
+                    0,
+                ],
+            ));
+            let mut cells = Vec::new();
+            for (row, (opcode, location, _)) in cases.into_iter().enumerate() {
+                for xti in [0u8, 1] {
+                    let mut tokens = vec![opcode, xti, 0];
+                    tokens.extend(location);
+                    let result = if opcode >= 0x3c {
+                        typed(2, 0x17)
+                    } else {
+                        (41. + f64::from(xti)).to_le_bytes()
+                    };
+                    cells.extend(formula(row as u16, u16::from(xti), result, &tokens));
+                }
+            }
+            let local_cells = cell(0x203, 0, 0, &42f64.to_le_bytes());
+            let book = read(&workbook_with_sheets(
+                &globals,
+                &[("Data", &cells), ("O'Brien Data", &local_cells)],
+                true,
+            ));
+            let warnings = &book.file_metadata.as_ref().unwrap().import_warnings;
+            for (row, (opcode, _, source)) in cases.into_iter().enumerate() {
+                let external_address = format!("A{}", row + 1);
+                let external = at(&book, &external_address);
+                let local = at(&book, &format!("B{}", row + 1));
+                assert_eq!(external.formula, None);
+                assert_eq!(local.formula.as_deref(), Some(source));
+                if opcode >= 0x3c {
+                    assert_eq!(external.value, CellValue::Error(CellError::Ref));
+                    assert_eq!(local.value, CellValue::Error(CellError::Ref));
+                } else {
+                    assert_eq!(external.value, CellValue::Number(41.));
+                    assert_eq!(local.value, CellValue::Number(42.));
+                }
+                let detail =
+                    format!("Unsupported BIFF formula tokens on sheet 0 at {external_address}");
+                assert!(warnings.iter().any(|warning| warning.detail == detail));
+            }
+        }
+    }
+
+    #[test]
     fn unset_sheet_offsets_use_stream_order_and_nested_substreams_are_skipped() {
         // An embedded chart substream sits between worksheet cells; its records
         // belong to the chart, and its EOF does not end the worksheet.
@@ -695,7 +789,7 @@ mod tests {
         for declared in [true, false] {
             let book = read(&workbook(&[], &cells, declared));
             let sheet = &book.sheets()[0];
-            assert_eq!(sheet.name(), "Data");
+            assert_eq!(crate::data::SheetSource::name(sheet), "Data");
             assert_eq!(at(&book, "A1").value, CellValue::Number(1.));
             assert_eq!(at(&book, "A2").value, CellValue::Number(2.));
             assert!(sheet.get("F6".parse().unwrap()).is_none());

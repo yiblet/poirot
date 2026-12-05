@@ -125,6 +125,7 @@ impl Discovery<'_, '_> {
                         sheet,
                         at,
                         source,
+                        effective.fixed_array_extent(sheet, at, source),
                     )
                 {
                     self.budget

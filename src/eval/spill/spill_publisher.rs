@@ -64,6 +64,14 @@ impl<'s, 'a> SpillPublisher<'s, 'a> {
         let Some(last) = last.filter(|last| last.validate().is_ok()) else {
             return Ok(ComputedCell::scalar(Error(CellError::Spill)));
         };
+        if last != at && self.fixed_array_blocks(sheet, at, last)? {
+            ReadRecorder::new(self.session).read_spill_membership(
+                sheet,
+                CellAddress { row: 0, col: 0 },
+                last,
+            );
+            return Ok(ComputedCell::scalar(Error(CellError::Spill)));
+        }
         if last != at
             && let Some(worksheet) = self.session.sources.workbook.sheet(sheet)
         {
@@ -157,6 +165,41 @@ impl<'s, 'a> SpillPublisher<'s, 'a> {
             value: first,
             rows: Some(rows),
         })
+    }
+
+    /// Treat another authored fixed rectangle as occupied before it is computed.
+    fn fixed_array_blocks(
+        &mut self,
+        sheet: usize,
+        at: CellAddress,
+        last: CellAddress,
+    ) -> EvalResult<bool> {
+        let Some(worksheet) = self.session.sources.workbook.sheet(sheet) else {
+            return Ok(false);
+        };
+        for (anchor, end) in worksheet.fixed_spill_extents() {
+            self.session
+                .state
+                .runtime
+                .budget
+                .charge(WorkKind::SparseScan, 1)?;
+            if anchor.row > last.row {
+                break;
+            }
+            if anchor != at
+                && anchor.col <= last.col
+                && at.row <= end.row
+                && at.col <= end.col
+                && self
+                    .session
+                    .sources
+                    .fixed_array_extent(sheet, anchor)
+                    .is_some()
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Admit a complete result through a port with no workbook or execution access.

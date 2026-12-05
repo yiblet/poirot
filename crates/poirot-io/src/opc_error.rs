@@ -69,9 +69,6 @@ pub enum OpcError {
         /// Source relationship ID.
         id: String,
     },
-    /// Sheet inventory differs from exported sheets.
-    #[error("export worksheet inventory mismatch")]
-    ExportSheetInventory,
     /// A requested worksheet is absent.
     #[error("missing worksheet {name:?}")]
     MissingSheet {
@@ -81,6 +78,12 @@ pub enum OpcError {
     /// Sheet metadata lacks a name.
     #[error("missing worksheet name")]
     MissingSheetName,
+    /// The worksheet name's SpreadsheetML escapes decode to invalid UTF-16.
+    #[error("invalid SpreadsheetML escape encoding for worksheet name {name:?}")]
+    InvalidSheetNameEncoding {
+        /// Original name attribute after XML normalization.
+        name: String,
+    },
     /// Sheet metadata has no positive numeric identity.
     #[error("invalid worksheet sheetId")]
     InvalidSheetId,

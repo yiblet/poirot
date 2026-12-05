@@ -569,12 +569,10 @@ impl<const METADATA: bool> Parser<'_, METADATA> {
                 });
             }
             return Ok(Expr::Function {
-                // ATP lookup strips only the exact lowercase `_xlfn.` prefix.
-                // Keep that source spelling available to the namespace adapter.
-                name: if text
-                    .get(..6)
-                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("_xlfn."))
-                {
+                // Keep stored namespace and lexical call spellings available to export.
+                name: if text.get(..6).is_some_and(|prefix| {
+                    prefix.eq_ignore_ascii_case("_xlfn.") || prefix.eq_ignore_ascii_case("_xlpm.")
+                }) {
                     text.to_owned()
                 } else {
                     text.to_uppercase()

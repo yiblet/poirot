@@ -306,3 +306,82 @@ fn file_and_buffer_routes_retain_the_same_workbook_and_warnings() {
     }
     std::fs::remove_dir_all(directory).unwrap();
 }
+
+#[test]
+fn lexical_xlsx_storage_preserves_scope_optional_parameters_and_evaluation() {
+    // Adapted from Poirot's XLSX tests at https://github.com/yiblet/poirot/commit/121f398.
+    // MS-XLSX 2.2.2 defines parameter and optional-parameter storage spellings.
+    let mut book = Workbook::new();
+    book.add_sheet("Data").unwrap();
+    book.define_name("globalRate", "10", None).unwrap();
+    book.define_name("outside", "7", Some(0)).unwrap();
+    book.define_name(
+        "AddAmount",
+        "LAMBDA(amount,[extra],IF(ISOMITTED(extra),amount,amount+extra))",
+        None,
+    )
+    .unwrap();
+
+    let cases = [
+        (
+            "A1",
+            "LET(amount,3,add,LAMBDA(amount,AddAmount(amount,amount)),add(amount+1)+AddAmount(amount))",
+            "_xlfn.LET(_xlpm.amount,3,_xlpm.add,_xlfn.LAMBDA(_xlpm.amount,ADDAMOUNT(_xlpm.amount,_xlpm.amount)),_xlpm.ADD(_xlpm.amount+1)+ADDAMOUNT(_xlpm.amount))",
+            11.,
+        ),
+        (
+            "A2",
+            "LET(globalRate,globalRate+1,step,LET(globalRate,globalRate+1,globalRate),globalRate+step)",
+            "_xlfn.LET(_xlpm.globalRate,globalRate+1,_xlpm.step,_xlfn.LET(_xlpm.globalRate,_xlpm.globalRate+1,_xlpm.globalRate),_xlpm.globalRate+_xlpm.step)",
+            23.,
+        ),
+        (
+            "A3",
+            "LET(outside,2,Data!outside+outside)",
+            "_xlfn.LET(_xlpm.outside,2,'Data'!outside+_xlpm.outside)",
+            9.,
+        ),
+        (
+            "A4",
+            "LAMBDA(x,[y],IF(ISOMITTED(y),x,y))(4)",
+            "_xlfn.LAMBDA(_xlpm.x,_xlop.y,IF(_xlfn.ISOMITTED(_xlpm.y),_xlpm.x,_xlpm.y))(4)",
+            4.,
+        ),
+        (
+            "A5",
+            "_xlfn.LET(_xlpm.aDd,_xlfn.LAMBDA(_xlpm.Mix,_xlpm.Mix+1),_xlpm.aDd(4)+DAYS(6,5))",
+            "_xlfn.LET(_xlpm.aDd,_xlfn.LAMBDA(_xlpm.Mix,_xlpm.Mix+1),_xlpm.aDd(4)+_xlfn.DAYS(6,5))",
+            6.,
+        ),
+    ];
+    let sheet = book.sheet_mut(0).unwrap();
+    for (address, source, _, _) in cases {
+        sheet.set_formula(address, source).unwrap();
+    }
+    let bytes = write_xlsx_to_buffer(&book).unwrap();
+    let worksheet_xml = xml(&bytes, "xl/worksheets/sheet1.xml").replace("&apos;", "'");
+    let workbook_xml = xml(&bytes, "xl/workbook.xml");
+    assert!(workbook_xml.contains("_xlfn.LAMBDA(_xlpm.amount,_xlop.extra,IF(_xlfn.ISOMITTED(_xlpm.extra),_xlpm.amount,_xlpm.amount+_xlpm.extra))"));
+    let mut reopened = read_workbook_bytes::<Workbook>(&bytes).unwrap();
+    reopened.recalculate().unwrap();
+    for (address, _, stored, expected) in cases {
+        assert!(
+            worksheet_xml.contains(&format!("<f>{stored}</f>")),
+            "{address}: {worksheet_xml}"
+        );
+        assert_eq!(
+            cell(&reopened, address).value,
+            CellValue::Number(expected),
+            "{address}"
+        );
+    }
+    let saved_again = write_xlsx_to_buffer(&reopened).unwrap();
+    let worksheet = xml(&saved_again, "xl/worksheets/sheet1.xml").replace("&apos;", "'");
+    for (address, _, stored, _) in cases {
+        assert!(
+            worksheet.contains(&format!("<f>{stored}</f>")),
+            "{address}: {worksheet}"
+        );
+    }
+    assert_eq!(xml(&saved_again, "xl/workbook.xml"), workbook_xml);
+}

@@ -9,6 +9,8 @@ pub enum CapabilityId {
     FormulaCompilation,
     /// Identifier comparison outside the supported contract.
     IdentifierComparison,
+    /// Worksheet array formula calculation and publication.
+    ArrayEvaluation,
     /// Unsupported builtin adapter behavior.
     FunctionAdapter,
     /// Unsupported numeric conversion behavior.

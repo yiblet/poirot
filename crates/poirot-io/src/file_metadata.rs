@@ -7,6 +7,10 @@ pub enum FileFormat {
     Xlsx,
     /// BIFF binary spreadsheet.
     Xls,
+    /// UTF-8 comma-separated text.
+    Csv,
+    /// UTF-8 tab-separated text.
+    Tsv,
 }
 
 /// The original file format and warnings from importing a workbook.

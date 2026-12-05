@@ -10,8 +10,12 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 use crate::IoError;
-use crate::{ImportDiagnostic, ImportDiagnosticKind};
-use quick_xml::{events::Event, name::ResolveResult, reader::NsReader};
+use crate::{ImportDiagnostic, ImportDiagnosticKind, WorkbookReadError, XmlCodecError};
+use quick_xml::{
+    events::{BytesStart, Event},
+    name::ResolveResult,
+    reader::NsReader,
+};
 use std::collections::{BTreeMap, BTreeSet};
 const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
 const PKG: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
@@ -63,6 +67,8 @@ pub struct OpcReadPlan {
     pub theme_part: Option<String>,
     /// Optional resolved shared-string part.
     pub shared_strings_part: Option<String>,
+    /// Optional resolved cell metadata part.
+    pub sheet_metadata_part: Option<String>,
     /// Checked source worksheet identities in workbook order.
     pub sheets: Vec<SheetIdentity>,
     /// External or unsupported relationships omitted under policy.
@@ -311,6 +317,59 @@ pub(crate) fn parse_relationships(
     Ok(result)
 }
 
+/// Visit workbook sheet declarations at workbook/sheets/sheet in source order.
+fn visit_workbook_sheets<'a>(
+    bytes: &'a [u8],
+    path: &str,
+    mut visit: impl FnMut(&NsReader<&'a [u8]>, &BytesStart<'a>) -> Result<(), IoError>,
+) -> Result<(), IoError> {
+    let mut reader = NsReader::from_reader(bytes);
+    reader.config_mut().expand_empty_elements = true;
+    let invalid_namespace = || fail(OpcError::InvalidNamespace { path: path.into() });
+    loop {
+        match reader.read_resolved_event().map_err(xml)? {
+            (namespace, Event::Start(element)) if element.local_name().as_ref() == "workbook" => {
+                if !matches!(namespace, ResolveResult::Bound(ns) if ns.as_ref() == MAIN) {
+                    return Err(invalid_namespace());
+                }
+                break;
+            }
+            (_, Event::Start(_) | Event::Eof) => {
+                return Err(IoError::Read(WorkbookReadError::InvalidSpreadsheetRoot));
+            }
+            _ => {}
+        }
+    }
+    let mut in_sheets = false;
+    loop {
+        match reader.read_resolved_event().map_err(xml)? {
+            (namespace, Event::Start(element)) => {
+                let name = element.local_name();
+                let opening_list = !in_sheets && name.as_ref() == "sheets";
+                let sheet = in_sheets && name.as_ref() == "sheet";
+                if (opening_list || sheet)
+                    && !matches!(namespace, ResolveResult::Bound(ns) if ns.as_ref() == MAIN)
+                {
+                    return Err(invalid_namespace());
+                }
+                if opening_list {
+                    in_sheets = true;
+                } else {
+                    if sheet {
+                        visit(&reader, &element)?;
+                    }
+                    reader.read_to_end(element.name()).map_err(xml)?;
+                }
+            }
+            (_, Event::End(_)) if in_sheets => in_sheets = false,
+            (_, Event::End(_)) => break,
+            (_, Event::Eof) => return Err(xml(XmlCodecError::TruncatedSpreadsheetElement)),
+            _ => {}
+        }
+    }
+    crate::xml_epilog::validate(&mut reader, XmlCodecError::UnexpectedWorkbookDocumentTail)
+}
+
 impl PackageInventory {
     fn part(&self, path: &str) -> Result<&[u8], IoError> {
         self.parts
@@ -360,116 +419,106 @@ impl PackageInventory {
         let rels = self.relationships(&workbook_part, &mut warnings, policy)?;
         let styles_part = select_relationship(&rels, "styles", false)?;
         let theme_part = select_relationship(&rels, "theme", false)?;
+        let sheet_metadata_part = select_relationship(&rels, "sheetMetadata", false)?;
         let shared_strings_part = select_relationship(&rels, "sharedStrings", false)?;
-        let mut reader = NsReader::from_reader(self.part(&workbook_part)?);
-        reader.config_mut().expand_empty_elements = true;
         let mut sheets = Vec::new();
         let mut names: Vec<String> = Vec::new();
         let mut ids = BTreeSet::new();
         let mut used = BTreeSet::new();
         let mut targets = BTreeSet::new();
-        loop {
-            match reader.read_event().map_err(xml)? {
-                Event::Start(e) if e.local_name().as_ref() == "sheet" => {
-                    let (ns, _) = reader.resolver().resolve_element(e.name());
-                    if !matches!(ns, ResolveResult::Bound(n) if n.as_ref() == MAIN) {
-                        return Err(fail(OpcError::InvalidNamespace {
-                            path: workbook_part.clone(),
-                        }));
-                    }
-                    let a = attrs(&e)?;
-                    let name = a
-                        .get("name")
-                        .filter(|s| !s.is_empty())
-                        .cloned()
-                        .ok_or_else(|| fail(OpcError::MissingSheetName))?;
-                    let sheet_id = a
-                        .get("sheetId")
-                        .filter(|s| s.parse::<u32>().is_ok_and(|id| id > 0))
-                        .cloned()
-                        .ok_or_else(|| fail(OpcError::InvalidSheetId))?;
-                    let mut relationship_id = None;
-                    for attribute in e.attributes() {
-                        let attribute = attribute.map_err(xml)?;
-                        let (ns, local) = reader.resolver().resolve_attribute(attribute.key);
-                        if local.as_ref() == "id"
-                            && matches!(ns, ResolveResult::Bound(n) if n.as_ref() == REL.trim_end_matches('/'))
-                        {
-                            relationship_id = Some(
-                                attribute
-                                    .normalized_value(quick_xml::XmlVersion::Implicit1_0)
-                                    .map_err(xml)?
-                                    .into_owned(),
-                            );
-                        }
-                    }
-                    let relationship_id = relationship_id.ok_or_else(|| {
-                        fail(OpcError::MissingSheetRelationship { name: name.clone() })
-                    })?;
-                    let r = rels.get(&relationship_id).ok_or_else(|| {
-                        fail(OpcError::MissingRelationship {
-                            id: relationship_id.clone(),
-                        })
-                    })?;
-                    let supported = r.kind == format!("{REL}worksheet");
-                    if !supported
-                        && r.kind != format!("{REL}chartsheet")
-                        && r.kind != format!("{REL}dialogsheet")
-                    {
-                        return Err(fail(OpcError::InvalidSheetRelationshipType {
-                            name: name.clone(),
-                            kind: r.kind.clone(),
-                        }));
-                    }
-                    let part = r.target.clone().ok_or_else(|| {
-                        fail(OpcError::ExternalRelationship {
-                            owner: Some(workbook_part.clone()),
-                            id: relationship_id.clone(),
-                        })
-                    })?;
-                    let mut duplicate_name = false;
-                    for previous in &names {
-                        match crate::identifiers::compare(previous, &name) {
-                            crate::identifiers::IdentifierComparison::Equal => duplicate_name = true,
-                            crate::identifiers::IdentifierComparison::UnsupportedMapping => warnings.push(ImportDiagnostic { kind: ImportDiagnosticKind::IdentifierIdentity, detail: format!(
-                                "identifier comparison unsupported: sheet {previous:?} versus {name:?}; preserving raw identities"
-                            ) }),
-                            crate::identifiers::IdentifierComparison::Different => {},
-                        }
-                    }
-                    names.push(name.clone());
-                    if duplicate_name
-                        // SAFETY: sheet_id is retained only after the local parse::<u32>() filter succeeds and is not modified before parsing it again.
-                        || !ids.insert(sheet_id.parse::<u32>().expect("validated sheetId"))
-                        || !used.insert(relationship_id.clone())
-                        || !targets.insert(part.clone())
-                    {
-                        return Err(fail(OpcError::DuplicateIdentity { identity: name }));
-                    }
-                    if !supported {
-                        warnings.push(ImportDiagnostic {
-                            kind: ImportDiagnosticKind::RepresentationLoss,
-                            detail: format!("sheet {name} ({}) is unsupported and omitted", r.kind),
-                        });
-                    }
-                    sheets.push(SheetIdentity {
-                        source_index: sheets.len(),
-                        name,
-                        sheet_id,
-                        relationship_id,
-                        part,
-                        supported,
-                    });
+        visit_workbook_sheets(self.part(&workbook_part)?, &workbook_part, |reader, e| {
+            let mut a = attrs(e)?;
+            let name = a
+                .remove("name")
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| fail(OpcError::MissingSheetName))?;
+            let name = crate::spreadsheet_string::decode_attribute(name, |name| {
+                fail(OpcError::InvalidSheetNameEncoding { name })
+            })?;
+            let sheet_id = a
+                .get("sheetId")
+                .filter(|s| s.parse::<u32>().is_ok_and(|id| id > 0))
+                .cloned()
+                .ok_or_else(|| fail(OpcError::InvalidSheetId))?;
+            let mut relationship_id = None;
+            for attribute in e.attributes() {
+                let attribute = attribute.map_err(xml)?;
+                let (ns, local) = reader.resolver().resolve_attribute(attribute.key);
+                if local.as_ref() == "id"
+                    && matches!(ns, ResolveResult::Bound(n) if n.as_ref() == REL.trim_end_matches('/'))
+                {
+                    relationship_id = Some(
+                        attribute
+                            .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                            .map_err(xml)?
+                            .into_owned(),
+                    );
                 }
-                Event::Eof => break,
-                _ => {}
             }
-        }
+            let relationship_id = relationship_id
+                .ok_or_else(|| fail(OpcError::MissingSheetRelationship { name: name.clone() }))?;
+            let r = rels.get(&relationship_id).ok_or_else(|| {
+                fail(OpcError::MissingRelationship {
+                    id: relationship_id.clone(),
+                })
+            })?;
+            let supported = r.kind == format!("{REL}worksheet");
+            if !supported
+                && r.kind != format!("{REL}chartsheet")
+                && r.kind != format!("{REL}dialogsheet")
+            {
+                return Err(fail(OpcError::InvalidSheetRelationshipType {
+                    name: name.clone(),
+                    kind: r.kind.clone(),
+                }));
+            }
+            let part = r.target.clone().ok_or_else(|| {
+                fail(OpcError::ExternalRelationship {
+                    owner: Some(workbook_part.clone()),
+                    id: relationship_id.clone(),
+                })
+            })?;
+            let mut duplicate_name = false;
+            for previous in &names {
+                match crate::identifiers::compare(previous, &name) {
+                    crate::identifiers::IdentifierComparison::Equal => duplicate_name = true,
+                    crate::identifiers::IdentifierComparison::UnsupportedMapping => warnings.push(ImportDiagnostic { kind: ImportDiagnosticKind::IdentifierIdentity, detail: format!(
+                        "identifier comparison unsupported: sheet {previous:?} versus {name:?}; preserving raw identities"
+                    ) }),
+                    crate::identifiers::IdentifierComparison::Different => {},
+                }
+            }
+            names.push(name.clone());
+            if duplicate_name
+                // SAFETY: sheet_id is retained only after the local parse::<u32>() filter succeeds and is not modified before parsing it again.
+                || !ids.insert(sheet_id.parse::<u32>().expect("validated sheetId"))
+                || !used.insert(relationship_id.clone())
+                || !targets.insert(part.clone())
+            {
+                return Err(fail(OpcError::DuplicateIdentity { identity: name }));
+            }
+            if !supported {
+                warnings.push(ImportDiagnostic {
+                    kind: ImportDiagnosticKind::RepresentationLoss,
+                    detail: format!("sheet {name} ({}) is unsupported and omitted", r.kind),
+                });
+            }
+            sheets.push(SheetIdentity {
+                source_index: sheets.len(),
+                name,
+                sheet_id,
+                relationship_id,
+                part,
+                supported,
+            });
+            Ok(())
+        })?;
         Ok(OpcReadPlan {
             workbook_part,
             styles_part,
             theme_part,
             shared_strings_part,
+            sheet_metadata_part,
             sheets,
             warnings,
         })

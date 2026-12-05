@@ -52,7 +52,14 @@ impl SourcePreparation<'_> {
         sheet: usize,
         at: CellAddress,
         source: &str,
+        fixed_extent: Option<CellAddress>,
     ) -> Option<crate::model::ShapeBounds> {
+        if let Some(last) = fixed_extent {
+            return Some(crate::model::ShapeBounds::new(
+                last.row.checked_sub(at.row)?.checked_add(1)?,
+                last.col.checked_sub(at.col)?.checked_add(1)?,
+            ));
+        }
         if let Some(prepared) = plan
             .and_then(|plan| plan.formula(EvaluationTarget { sheet, address: at }))
             .filter(|prepared| prepared.source() == source)

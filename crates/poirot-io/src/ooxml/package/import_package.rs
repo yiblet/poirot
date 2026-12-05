@@ -1,17 +1,14 @@
 //! Bounded ZIP entry expansion.
-use super::xml::xml;
+use crate::ooxml::xml::xml;
 use crate::{IoError, ReadOptions};
 use std::{
     collections::BTreeMap,
-    io::{Cursor, Read, Write},
+    io::{Cursor, Read},
 };
-use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
+use zip::ZipArchive;
 
-/// Expanded ZIP parts indexed by normalized package entry name.
-pub(super) type Package = BTreeMap<String, Vec<u8>>;
-
-/// Import ZIP catalog with bounded, on-demand expansion of original recovery XML.
-pub(crate) struct ImportPackage<'a> {
+/// Import ZIP catalog with bounded, on-demand expansion of input parts.
+pub(in crate::ooxml) struct ImportPackage<'a> {
     zip: ZipArchive<Cursor<&'a [u8]>>,
     entries: BTreeMap<String, usize>,
     max_entry_bytes: u64,
@@ -19,7 +16,7 @@ pub(crate) struct ImportPackage<'a> {
 
 impl<'a> ImportPackage<'a> {
     /// Admit all entry claims and identities without allocating expanded parts.
-    pub(crate) fn new(bytes: &'a [u8], options: ReadOptions) -> Result<Self, IoError> {
+    pub(in crate::ooxml) fn new(bytes: &'a [u8], options: ReadOptions) -> Result<Self, IoError> {
         if bytes.len() as u64 > options.max_input_bytes {
             return Err(IoError::quota(
                 crate::IoResource::InputBytes,
@@ -84,7 +81,7 @@ impl<'a> ImportPackage<'a> {
     }
 
     /// Expand one admitted original part under the configured per-entry limit.
-    pub(crate) fn read(&mut self, name: &str) -> Result<Vec<u8>, IoError> {
+    pub(in crate::ooxml) fn read(&mut self, name: &str) -> Result<Vec<u8>, IoError> {
         let index =
             self.entries.get(name).copied().ok_or_else(|| {
                 IoError::Opc(crate::opc::OpcError::MissingPart { path: name.into() })
@@ -107,7 +104,7 @@ impl<'a> ImportPackage<'a> {
     }
 
     /// Resolve relationships from one original part using the package catalog.
-    pub(crate) fn relationships(
+    pub(in crate::ooxml) fn relationships(
         &mut self,
         owner: &str,
         warnings: &mut Vec<crate::ImportDiagnostic>,
@@ -127,11 +124,11 @@ impl<'a> ImportPackage<'a> {
         })
     }
 
-    /// Resolve OPC identities using catalog names and only relationship/workbook XML.
-    pub(crate) fn plan(
+    /// Resolve OPC identities and return the expanded workbook XML for metadata decoding.
+    pub(in crate::ooxml) fn plan(
         &mut self,
         policy: crate::opc::OpcImportPolicy,
-    ) -> Result<crate::opc::OpcReadPlan, IoError> {
+    ) -> Result<(crate::opc::OpcReadPlan, Vec<u8>), IoError> {
         // Empty nonmetadata entries are catalog existence markers only. The
         // planner reads XML exclusively from the three expanded metadata parts.
         let mut inventory = crate::opc::PackageInventory {
@@ -151,171 +148,19 @@ impl<'a> ImportPackage<'a> {
         inventory
             .parts
             .insert(relationships.clone(), self.read(&relationships)?);
-        inventory.plan_with_policy(policy)
-    }
-}
-
-/// Expand XLSX entries under explicit compressed/uncompressed resource limits.
-pub(crate) fn read_package_with_options(
-    bytes: &[u8],
-    options: ReadOptions,
-) -> Result<Package, IoError> {
-    if bytes.len() as u64 > options.max_input_bytes {
-        return Err(IoError::quota(
-            crate::IoResource::InputBytes,
-            options.max_input_bytes,
-            0,
-            bytes.len() as u64,
-            crate::IoOperation::XlsxPackage,
-        ));
-    }
-    let mut zip = ZipArchive::new(Cursor::new(bytes)).map_err(xml)?;
-    if zip.len() > options.max_zip_entries {
-        return Err(IoError::quota(
-            crate::IoResource::ZipEntries,
-            options.max_zip_entries as u64,
-            0,
-            zip.len() as u64,
-            crate::IoOperation::XlsxCatalog,
-        ));
-    }
-    let mut total = 0u64;
-    let mut result = Package::new();
-    for i in 0..zip.len() {
-        let mut file = zip.by_index(i).map_err(xml)?;
-        total = total
-            .checked_add(file.size())
-            .ok_or(IoError::SizeOverflow)?;
-        if file.size() > options.max_zip_entry_bytes {
-            return Err(IoError::quota(
-                crate::IoResource::ZipEntryBytes,
-                options.max_zip_entry_bytes,
-                0,
-                file.size(),
-                crate::IoOperation::Entry {
-                    path: file.name().map_err(xml)?.into_owned(),
-                },
-            ));
-        }
-        if total > options.max_zip_total_bytes {
-            return Err(IoError::quota(
-                crate::IoResource::ZipTotalBytes,
-                options.max_zip_total_bytes,
-                total.saturating_sub(file.size()),
-                file.size(),
-                crate::IoOperation::XlsxCatalog,
-            ));
-        }
-        if file.is_dir() {
-            continue;
-        }
-        let name = file
-            .name()
-            .map_err(|e| IoError::Xml(e.into()))?
-            .into_owned();
-        let mut contents = Vec::new();
-        file.by_ref()
-            .take(options.max_zip_entry_bytes.saturating_add(1))
-            .read_to_end(&mut contents)?;
-        if contents.len() as u64 > options.max_zip_entry_bytes {
-            return Err(IoError::quota(
-                crate::IoResource::ZipEntryBytes,
-                options.max_zip_entry_bytes,
-                0,
-                contents.len() as u64,
-                crate::IoOperation::Entry { path: name.clone() },
-            ));
-        }
-        if result.insert(name.clone(), contents).is_some() {
-            return Err(IoError::Unsupported(
-                crate::WorkbookFeatureError::DuplicateZipEntry { name: name.clone() },
-            ));
-        }
-    }
-    Ok(result)
-}
-
-/// Reject generated claims before allocating expanded entries.
-pub(super) fn check_generated_claims(
-    bytes: &[u8],
-    options: crate::WriteOptions,
-) -> Result<(), IoError> {
-    // Inspect every generated entry claim before allocating expanded parts.
-    let mut generated_zip = ZipArchive::new(Cursor::new(bytes)).map_err(xml)?;
-    if generated_zip.len() > options.max_zip_entries {
-        return Err(IoError::Limit(crate::ExportLimitError::EntryCount {
-            requested: generated_zip.len(),
-            limit: options.max_zip_entries,
-        }));
-    }
-    let mut generated_total = 0u64;
-    for index in 0..generated_zip.len() {
-        let entry = generated_zip.by_index(index).map_err(xml)?;
-        generated_total = generated_total
-            .checked_add(entry.size())
-            .ok_or(IoError::Limit(
-                crate::ExportLimitError::ExportPackageSizeOverflow,
-            ))?;
-        if entry.size() > options.max_zip_entry_bytes
-            || generated_total > options.max_zip_total_bytes
-        {
-            return Err(IoError::Limit(crate::ExportLimitError::PackageBytes {
-                entry_bytes: entry.size(),
-                entry_limit: options.max_zip_entry_bytes,
-                total_bytes: generated_total,
-                total_limit: options.max_zip_total_bytes,
-            }));
-        }
-    }
-    Ok(())
-}
-
-/// Validate expanded parts and serialize the final package in lexical order.
-pub(super) fn write_export(
-    package: Package,
-    options: crate::WriteOptions,
-) -> Result<Vec<u8>, IoError> {
-    if package.len() > options.max_zip_entries {
-        return Err(IoError::Limit(crate::ExportLimitError::EntryCount {
-            requested: package.len(),
-            limit: options.max_zip_entries,
-        }));
-    }
-    let mut total = 0u64;
-    for part in package.values() {
-        let size = part.len() as u64;
-        total = total.checked_add(size).ok_or(IoError::Limit(
-            crate::ExportLimitError::ExportPackageSizeOverflow,
+        let plan = inventory.plan_with_policy(policy)?;
+        let workbook_xml = inventory.parts.remove(&workbook).ok_or(IoError::Opc(
+            crate::opc::OpcError::MissingPart { path: workbook },
         ))?;
-        if size > options.max_zip_entry_bytes || total > options.max_zip_total_bytes {
-            return Err(IoError::Limit(crate::ExportLimitError::PackageBytes {
-                entry_bytes: size,
-                entry_limit: options.max_zip_entry_bytes,
-                total_bytes: total,
-                total_limit: options.max_zip_total_bytes,
-            }));
-        }
+        Ok((plan, workbook_xml))
     }
-    let max_output_bytes = options.max_output_bytes;
-    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
-    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-    for (name, bytes) in package {
-        zip.start_file(name, options).map_err(xml)?;
-        zip.write_all(&bytes)?;
-    }
-    let output = zip.finish().map_err(xml)?.into_inner();
-    if output.len() as u64 > max_output_bytes {
-        return Err(IoError::Limit(crate::ExportLimitError::OutputBytes {
-            requested: output.len() as u64,
-            limit: max_output_bytes,
-        }));
-    }
-    Ok(output)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
+    use zip::{ZipWriter, write::SimpleFileOptions};
 
     /// Build an original test package with nonstandard worksheet part names.
     fn fixture() -> Vec<u8> {
@@ -359,10 +204,11 @@ mod tests {
             .unwrap();
         bytes[offset] ^= 1;
         let mut package = ImportPackage::new(&bytes, ReadOptions::default()).unwrap();
-        let plan = package
+        let (plan, workbook_xml) = package
             .plan(crate::opc::OpcImportPolicy::default())
             .unwrap();
         assert_eq!(plan.workbook_part, "meta/book.xml");
+        assert!(!workbook_xml.is_empty());
         assert_eq!(plan.sheets[0].part, "cells/data.xml");
         assert_eq!(
             package.read(&plan.sheets[0].part).unwrap(),

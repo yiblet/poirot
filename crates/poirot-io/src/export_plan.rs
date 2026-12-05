@@ -1,8 +1,9 @@
 //! Immutable source inspection and borrowed XLSX export plans.
-use crate::CellValue;
-use crate::data::{SheetSource, WorkbookSource};
-use crate::export_execution::serialize_xlsx;
-use crate::{IoError, WriteOptions};
+use crate::TextRef;
+use crate::data::{CellValueRef, SheetSource, WorkbookSource};
+use crate::ooxml::write_xlsx;
+use crate::xml_character::first_forbidden;
+use crate::{IoError, WorkbookFeatureError, WriteOptions};
 
 /// Container produced by the XLSX export adapter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,9 +34,10 @@ pub struct ExportFeatures {
     pub visual_styles: bool,
 }
 /// Pure inspection of an immutable source. Its borrow prevents stale snapshots.
-/// Source bytes count UTF-8 payloads for scalar text and two bytes per unit for raw UTF16 text, eight bytes per scalar and 24 bytes per
-/// present row (a bounded row-record charge), not XML size or
-/// peak memory. Exact ZIP expansion/output budgets are checked during execution.
+/// Source bytes count UTF-8 scalar text, two bytes per raw UTF-16 unit, eight
+/// bytes per other scalar and 24 bytes per written row. Layout adds eight bytes
+/// per row height, 16 per column-width span or merge, and 17 for frozen panes.
+/// Execution checks the exact ZIP expansion and output sizes separately.
 ///
 /// ```rust
 /// use poirot_io::{IoError, WriteOptions, plan_xlsx_export};
@@ -73,7 +75,7 @@ impl<'a, W: WorkbookSource> ExportPlan<'a, W> {
     pub fn cell_count(&self) -> usize {
         self.cell_count
     }
-    /// Return the number of explicit source rows to encode.
+    /// Return the number of rows to encode, including rows implied by cells or heights.
     pub fn row_count(&self) -> usize {
         self.row_count
     }
@@ -101,7 +103,7 @@ impl<'a, W: WorkbookSource> ExportPlan<'a, W> {
     }
     /// Serialize the validated source without mutating or recalculating it.
     pub fn execute(&self) -> Result<Vec<u8>, IoError> {
-        serialize_xlsx(self.workbook, self.options)
+        write_xlsx(self.workbook, self.options)
     }
 }
 /// Validate source features and resource claims before XLSX serialization.
@@ -109,7 +111,7 @@ pub fn plan_xlsx_export<W: WorkbookSource>(
     workbook: &W,
     options: WriteOptions,
 ) -> Result<ExportPlan<'_, W>, IoError> {
-    if workbook.sheets().is_empty() {
+    if workbook.sheets().len() == 0 {
         return Err(IoError::Unsupported(
             crate::WorkbookFeatureError::MissingWorksheets,
         ));
@@ -132,14 +134,11 @@ pub fn plan_xlsx_export<W: WorkbookSource>(
         }
         Ok(())
     };
-    charge(
-        workbook
-            .style_context()
-            .retained_bytes()
-            .ok_or(IoError::Limit(
-                crate::ExportLimitError::StyleContextSizeOverflow,
-            ))?,
-    )?;
+    if let Some(context) = workbook.style_context() {
+        charge(context.retained_bytes().ok_or(IoError::Limit(
+            crate::ExportLimitError::StyleContextSizeOverflow,
+        ))?)?;
+    }
     let mut previous_tables = Vec::new();
     for sheet in workbook.sheets() {
         let mut previous_in_sheet = Vec::new();
@@ -185,39 +184,50 @@ pub fn plan_xlsx_export<W: WorkbookSource>(
         }
         let mut sheet_text_bytes = 0u64;
         charge(sheet.name().len())?;
-        for row in sheet.row_indices() {
+        if let Some(layout) = sheet.layout() {
+            layout.validate()?;
+            if layout.frozen_panes.is_some() {
+                charge(17)?;
+            }
+            for _ in &layout.column_widths {
+                charge(16)?;
+            }
+            for _ in &layout.merged_ranges {
+                charge(16)?;
+            }
+        }
+        let mut rows = crate::data::explicit_rows(sheet).peekable();
+        let mut last_row = None;
+        let mut count_row = |row| {
             crate::CellAddress::new(row, 0)?;
             row_count = row_count.checked_add(1).ok_or(IoError::Limit(
                 crate::ExportLimitError::ExportRowCountOverflow,
             ))?;
-            charge(24)?;
-        }
+            Ok::<(), IoError>(())
+        };
         for (address, cell) in sheet.cells() {
+            while let Some((row, _, height)) = rows.next_if(|(row, _, _)| *row <= address.row) {
+                count_row(row)?;
+                charge(24 + 8 * usize::from(height.is_some()))?;
+                last_row = Some(row);
+            }
+            if last_row != Some(address.row) {
+                count_row(address.row)?;
+                charge(24)?;
+                last_row = Some(address.row);
+            }
             address.validate()?;
             cell_count = cell_count.checked_add(1).ok_or(IoError::Limit(
                 crate::ExportLimitError::ExportCellCountOverflow,
             ))?;
-            charge(match &cell.value {
-                CellValue::Text(s) => s.len(),
-                CellValue::TextUtf16(s) => {
-                    s.units().len().checked_mul(2).ok_or({
-                        IoError::Limit(crate::ExportLimitError::Utf16SourceSizeOverflow)
-                    })?
-                }
-                _ => 8,
-            })?;
-            if cell.value.text_ref().is_some() {
-                let storage_bytes = match &cell.value {
-                    CellValue::Text(s) => s.len(),
-                    CellValue::TextUtf16(s) => s.units().len().checked_mul(2).ok_or({
-                        IoError::Limit(crate::ExportLimitError::Utf16SourceSizeOverflow)
-                    })?,
-                    _ => {
-                        return Err(IoError::Unsupported(
-                            crate::WorkbookFeatureError::InvalidTextRepresentation,
-                        ));
-                    }
+            if let CellValueRef::Text(text) = cell.value {
+                let storage_bytes = match text {
+                    TextRef::Utf8(text) => text.len(),
+                    TextRef::Utf16(units) => units.len().checked_mul(2).ok_or(IoError::Limit(
+                        crate::ExportLimitError::Utf16SourceSizeOverflow,
+                    ))?,
                 };
+                charge(storage_bytes)?;
                 sheet_text_bytes = sheet_text_bytes.checked_add(storage_bytes as u64).ok_or({
                     IoError::Limit(crate::ExportLimitError::ExportWorksheetPayloadOverflow)
                 })?;
@@ -230,21 +240,66 @@ pub fn plan_xlsx_export<W: WorkbookSource>(
                         },
                     ));
                 }
+            } else {
+                charge(8)?;
             }
-            if let Some(formula) = &cell.formula {
+            if let Some(formula) = cell.formula {
                 charge(formula.len())?;
+                if let Some(character) = first_forbidden(formula) {
+                    return Err(IoError::Unsupported(
+                        WorkbookFeatureError::InvalidCellFormulaXmlCharacter {
+                            sheet: sheet.name().into(),
+                            address,
+                            character,
+                        },
+                    ));
+                }
             }
-            charge(
-                cell.style
-                    .text_bytes()
-                    .ok_or(IoError::Limit(crate::ExportLimitError::StyleSizeOverflow))?,
-            )?;
-            crate::numeric_representation::check(sheet.name(), *address, cell)?;
+            if let Some(style) = cell.style {
+                charge(
+                    style
+                        .text_bytes()
+                        .ok_or(IoError::Limit(crate::ExportLimitError::StyleSizeOverflow))?,
+                )?;
+            }
+            crate::numeric_representation::check(sheet.name(), address, cell)?;
+        }
+        for (row, _, height) in rows {
+            count_row(row)?;
+            charge(24 + 8 * usize::from(height.is_some()))?;
         }
     }
     for name in workbook.named_ranges() {
         charge(name.name.len())?;
         charge(name.formula.len())?;
+        if let Some(table) = previous_tables
+            .iter()
+            .find(|table| crate::identifiers::matches(&table.display_name, &name.name))
+        {
+            return Err(IoError::Unsupported(
+                WorkbookFeatureError::TableDisplayNameConflictsWithDefinedName {
+                    table: table.display_name.clone(),
+                    name: name.name.clone(),
+                    sheet_scope: name.sheet_scope,
+                },
+            ));
+        }
+        if let Some(character) = first_forbidden(&name.name) {
+            return Err(IoError::Unsupported(
+                WorkbookFeatureError::InvalidDefinedNameCaptionXmlCharacter {
+                    name: name.name.clone(),
+                    character,
+                },
+            ));
+        }
+        if let Some(character) = first_forbidden(&name.formula) {
+            return Err(IoError::Unsupported(
+                WorkbookFeatureError::InvalidDefinedNameFormulaXmlCharacter {
+                    name: name.name.clone(),
+                    character,
+                },
+            ));
+        }
     }
     Ok(ExportPlan {
         workbook,
@@ -258,7 +313,6 @@ pub fn plan_xlsx_export<W: WorkbookSource>(
 #[cfg(test)]
 mod custom_row_tests {
     use super::*;
-    use crate::data::WorkbookSink;
     use crate::test_support::Workbook;
     use std::io::Read;
 

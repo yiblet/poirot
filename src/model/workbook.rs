@@ -6,8 +6,7 @@ use crate::model::cell::normalize_formula;
 use crate::model::worksheet::validate_sheet_name;
 use crate::model::{
     Cell, CellAddress, EditOutcome, FileMetadata, FormulaSource, ModelError, RenameSheetPlan,
-    SheetPresentation, SheetVisibility, StyleContext, WorkbookChange, Worksheet, cell_pages,
-    identifiers, snapshot,
+    SheetVisibility, StyleContext, WorkbookChange, Worksheet, identifiers, snapshot,
 };
 use poirot_io as io;
 use poirot_io::NamedRange;
@@ -105,16 +104,7 @@ impl Workbook {
         if self.sheet_index_by_name(&name).is_some() {
             return Err(io::ModelError::DuplicateWorksheetName { name });
         }
-        self.sheets.push(Worksheet {
-            name,
-            presentation: SheetPresentation::default(),
-            tables: Vec::new(),
-            cells: cell_pages::CellStore::default(),
-            rows: std::collections::BTreeSet::new(),
-            visibility: BTreeMap::new(),
-            spill_cache: BTreeMap::new(),
-            spill_extents: BTreeMap::new(),
-        });
+        self.sheets.push(Worksheet::with_name(name));
         // SAFETY: This function just pushed a worksheet and has not removed any element before last_mut().
         Ok(self.sheets.last_mut().expect("inserted sheet"))
     }
@@ -425,7 +415,8 @@ impl Workbook {
     ///
     /// If calculation fails, none of the calculated values are written. Edits made
     /// before this call remain. Spreadsheet errors such as `#DIV/0!` are stored as
-    /// cell values and do not make this method return an error.
+    /// cell values and do not make this method return an error. Fixed legacy arrays
+    /// calculate within their declared rectangles.
     pub fn recalculate(&mut self) -> Result<(), CalculationError> {
         self.recalculate_with_context(crate::calculation::EvaluationContext::default())
     }
@@ -513,15 +504,15 @@ impl Workbook {
             }
             prepared.entry(sheet).or_default().insert(address, cell);
         }
-        // All fallible work precedes publication. Each changed sheet's saved
-        // spill index is scanned once, rather than once per replacement.
+        // All fallible work precedes publication. Inspect saved spill children
+        // once per changed sheet, rather than once per replacement.
         for (index, cells) in prepared {
             // SAFETY: Each index was checked against self.sheets.len() above. No sheets
             // are added or removed between validation and this lookup.
             let sheet = &mut self.sheets[index];
-            sheet
-                .spill_extents
-                .retain(|anchor, _| !cells.contains_key(anchor));
+            for &anchor in cells.keys() {
+                sheet.remove_spill_extent(anchor);
+            }
             let invalidated = sheet
                 .spill_cache
                 .iter()
@@ -529,7 +520,7 @@ impl Workbook {
                 .map(|(_, spill)| spill.owner)
                 .collect::<Vec<_>>();
             for anchor in invalidated {
-                sheet.spill_extents.remove(&anchor);
+                sheet.remove_dynamic_array_extent(anchor);
             }
             let children = sheet
                 .spill_cache
@@ -632,7 +623,15 @@ impl Workbook {
                 value,
             } => {
                 let worksheet = self.change_sheet(sheet)?;
-                worksheet.set_spill_extent(anchor, last, &expected_formula)?;
+                let kind = worksheet
+                    .saved_array_kind(anchor)
+                    .unwrap_or(super::SavedArrayKind::Dynamic);
+                if kind == super::SavedArrayKind::Fixed
+                    && worksheet.spill_extent(anchor) != Some(last)
+                {
+                    return Err(io::ModelError::InvalidSpillExtent { anchor, last }.into());
+                }
+                worksheet.set_saved_array_extent(anchor, last, &expected_formula, kind)?;
                 let cell = worksheet
                     .get_mut(anchor)?
                     .ok_or(ModelError::MissingSpillAnchor { sheet, anchor })?;

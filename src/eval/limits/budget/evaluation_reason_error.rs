@@ -105,6 +105,9 @@ pub enum EvaluationReasonError {
     /// Bounded integer entropy rejection exhausted.
     #[error("bounded integer entropy rejection exhausted")]
     BoundedIntegerEntropyRejectionExhausted,
+    /// The selected policies do not compute fixed legacy arrays.
+    #[error("fixed legacy array evaluation is unsupported under the selected policy")]
+    FixedArrayEvaluation,
     /// Caller-trusted saved spill has an edited child.
     #[error("caller-trusted saved spill has an edited child")]
     CallerTrustedSavedSpillHasAnEditedChild,
@@ -489,6 +492,7 @@ impl EvaluationReasonError {
             | Self::BoundExtensionImplementationIsAbsentOrChangedRebindAgainstTheCurrentRegistry
             | Self::BoundedEtsOptimizerDidNotConverge
             | Self::BoundedIntegerEntropyRejectionExhausted
+            | Self::FixedArrayEvaluation
             | Self::CallerTrustedSavedSpillHasAnEditedChild
             | Self::CallerTrustedSavedSpillIsIncompleteOrLacksDeclaredGeometry
             | Self::CellBudgetFrameAllocationFailed

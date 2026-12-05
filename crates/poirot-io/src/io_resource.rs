@@ -1,7 +1,7 @@
 /// Caller-controlled import resource, measured independently of heap usage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IoResource {
-    /// Compressed source bytes for one load.
+    /// Input bytes for one load.
     InputBytes,
     /// Expanded bytes in an individual XLSX entry.
     ZipEntryBytes,

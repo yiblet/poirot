@@ -1,21 +1,43 @@
 //! Read XLSX and BIFF8 XLS into caller-selected storage, and write fresh XLSX
-//! packages from borrowed records. Most applications should use
+//! packages from borrowed records. The [`delimited`] module reads and writes
+//! single-sheet UTF-8 CSV and TSV. Most applications should use
 //! [poirot](https://docs.rs/poirot), which provides these operations with an editable
 //! workbook, calculation and scenarios. This crate supplies file records and codecs;
 //! it does not calculate formulas.
 //!
-//! Implement `data::WorkbookSink` and its `data::SheetSink` for streaming import.
-//! `WorkbookSink` also supplies the `data::WorkbookSource` interface used for borrowed
-//! export. Poirot's sparse workbook implements these contracts.
+//! Implement `data::WorkbookSink` to receive owned records from a file into your
+//! storage or processing pipeline. The decoder resolves shared formulas and saved
+//! array ownership with worksheet-local scratch storage. Supply your sink to
+//! `read_workbook_into` or `read_workbook_bytes_into`.
+//!
+//! Implement `data::WorkbookSource` and its `data::SheetSource` for export. Iterate
+//! saved rows and cells in coordinate order, using `data::CellRef` to borrow text,
+//! formula source and presentation from your own layout. The encoder can visit
+//! the source more than once. Poirot's sparse workbook implements both contracts
+//! and accepts import records into an empty workbook.
 //!
 //! ```rust
-//! use poirot_io::{IoError, read_workbook_bytes, write_xlsx_to_buffer};
-//! use poirot_io::data::{SheetSink, WorkbookSink};
+//! use poirot_io::{ReadIntoError, ReadOptions, read_workbook_bytes_into};
+//! use poirot_io::data::{WorkbookRecord, WorkbookSink};
+//! use std::convert::Infallible;
 //!
-//! // The caller supplies storage; import writes directly into that storage type.
-//! fn roundtrip<W: WorkbookSink<Sheet: SheetSink>>(book: &W) -> Result<W, IoError> {
-//!     let bytes = write_xlsx_to_buffer(book)?;
-//!     read_workbook_bytes(&bytes)
+//! struct CountCells(usize);
+//!
+//! impl WorkbookSink for CountCells {
+//!     type Error = Infallible;
+//!
+//!     fn record(&mut self, record: WorkbookRecord) -> Result<(), Self::Error> {
+//!         if matches!(record, WorkbookRecord::Cell { .. } | WorkbookRecord::ArrayCell { .. }) {
+//!             self.0 += 1;
+//!         }
+//!         Ok(())
+//!     }
+//! }
+//!
+//! fn count(bytes: &[u8]) -> Result<usize, ReadIntoError<Infallible>> {
+//!     let mut count = CountCells(0);
+//!     read_workbook_bytes_into(bytes, ReadOptions::default(), &mut count)?;
+//!     Ok(count.0)
 //! }
 //! ```
 //!
@@ -23,30 +45,35 @@
 //! | --- | --- |
 //! | Detect and import a file or byte buffer | [`read_workbook`], [`read_workbook_bytes`] |
 //! | Configure admission, external relationships and quotas | [`ReadOptions`], [`opc::OpcImportPolicy`], [`ResourceBudget`]; [`read_workbook_with_options`], [`read_workbook_bytes_with_options`] |
-//! | Export to a file or byte buffer | [`write_xlsx`], [`write_xlsx_to_buffer`] |
+//! | Export XLSX to a file or byte buffer | [`write_xlsx`], [`write_xlsx_to_buffer`] |
+//! | Exchange single-sheet text | [`delimited`] |
 //! | Configure output quotas or inspect an export before execution | [`WriteOptions`], [`plan_xlsx_export`] |
 //! | Inspect fidelity and resource failures | [`IoError`], [`ImportDiagnostic`], [`IoQuotaError`] |
 //! | Supply file records and presentation | [`data`], [`cell`], [`styles`], [`file_metadata`] |
 //!
 //! ## Preservation and limits
 //!
-//! Imports retain saved formula values and report unsupported or altered content in
-//! workbook metadata. Imported shared formulas become independent complete strings;
-//! original group IDs and anchors are not retained. Import does not separately
-//! validate malformed shared ranges or duplicate masters. Optional manually supplied
-//! shared provenance is checked before export. Saving writes stored results without
-//! recalculation and always authors a fresh package; untouched results may be stale.
+//! Excel imports retain saved formula values. Workbook metadata reports detected
+//! losses. Imported shared formulas become independent complete strings. Import
+//! skips separate validation of malformed shared ranges and duplicate masters.
+//! Export validates any shared provenance supplied by the caller and writes stored
+//! results to a fresh XLSX package without recalculating.
 //!
 //! XLSX supports exact Excel UTF-16 text, names, date systems, saved cache kinds,
-//! array/spill ownership, sparse rows and ordinary cell presentation: number formats,
-//! fonts, pattern fills, four-sided borders and common alignment, including styled
-//! blank cells. Immutable `VisualStyle` payloads share presentation; `StyleContext`
+//! fixed array and dynamic spill ownership, sparse rows and ordinary cell presentation.
+//! Supported cell styles include number formats, fonts, pattern fills, four-sided
+//! borders and common alignment. Blank cells can carry styles. Immutable
+//! `VisualStyle` payloads share presentation; `StyleContext`
 //! retains default style, theme bytes and the indexed palette. Colors preserve source
 //! identity rather than promising resolved RGB values.
 //!
+//! XLSX retains frozen panes in the primary view, explicit row heights and
+//! column widths, and merged ranges. Sinks receive these as
+//! `WorkbookRecord::Layout`. Sources return them from `SheetSource::layout`.
+//!
 //! Charts, drawings, macros, conditional formatting, gradient fills, diagonal borders,
 //! row/column style inheritance and unknown formula attributes are not preserved.
-//! Layout and font rendering are outside this crate's scope. BIFF8 XLS import supports
+//! Layout rendering is outside this crate's scope. BIFF8 XLS import supports
 //! sparse records, names, formula tokens and exact strings, but does not recover number
 //! formats or visual styles; unsupported formula token families retain saved values
 //! and add warnings. BIFF5 and earlier and encrypted workbooks are refused. XLS is
@@ -54,17 +81,25 @@
 //! [compatibility guide](https://github.com/yiblet/poirot/blob/master/docs/compatibility.md)
 //! for the full preservation contract.
 //!
-//! Read size quotas default to unlimited; structural and format validation still
-//! apply. Writing defaults to 32 MiB output, 32 MiB per expanded entry, 128 MiB total
-//! expanded entries and 10,000 entries, with no source-payload quota. Options are
-//! configuration, not consumed counters. Serialization completes before opening an
-//! output file; a filesystem error can still leave a partial file.
+//! Input byte quotas default to unlimited. Format validation still applies. All
+//! writers default to 32 MiB of output. XLSX also defaults to 32 MiB per expanded
+//! ZIP entry, 128 MiB total expanded bytes and 10,000 entries. The XLSX source-payload
+//! quota defaults to unlimited. Serialization completes before opening an output
+//! file. A filesystem error can still leave a partial file.
 //!
-//! Calamine (MIT) streams XLSX cells, Poirot decodes BIFF8 XLS, and rust_xlsxwriter
-//! (used under MIT) supplies the fresh XLSX package skeleton. Focused XML recovery
-//! preserves calculation-visible text, cache and spill distinctions; export projects
-//! canonical records into the package. See the package's `LICENSES` directory for
-//! upstream notices and provenance.
+//! Poirot decodes XLSX worksheet records directly from their package parts and
+//! reads BIFF8 XLS. See the package's `LICENSES` directory for upstream notices
+//! and provenance.
+
+mod column_width;
+mod frozen_pane_state;
+mod frozen_panes;
+mod merged_range;
+mod rectangles;
+mod row_height;
+mod worksheet_layout;
+
+pub mod delimited;
 
 mod allocation_error;
 mod biff_representation_error;
@@ -79,11 +114,17 @@ mod io_resource;
 mod model_error;
 mod numeric_fidelity_error;
 mod opc_error;
+mod spreadsheet_string;
 mod style_decode_error;
 mod workbook_feature_error;
 mod workbook_read_error;
-mod xlsx_decode_error;
+mod xml_character;
 mod xml_codec_error;
+mod xml_epilog;
+
+mod saved_array_kind;
+/// Formula kind retained for saved array ranges.
+pub use saved_array_kind::SavedArrayKind;
 
 mod ooxml;
 /// XLSX package identity, relationship, and external-link policy validation.
@@ -91,10 +132,12 @@ pub mod opc;
 
 mod contract;
 mod decoded_cells;
+mod decoded_sheet;
 mod export_execution;
 mod export_plan;
 mod import_conversion;
 mod numeric_representation;
+mod read_into_error;
 mod xls;
 
 // XLS admission limits and structural/resource diagnostics.
@@ -111,8 +154,8 @@ pub use export_plan::{
 };
 // Signature-aware file and byte import with retained fidelity diagnostics.
 pub use import_conversion::{
-    read_workbook, read_workbook_bytes, read_workbook_bytes_with_options,
-    read_workbook_with_options,
+    read_workbook, read_workbook_bytes, read_workbook_bytes_into, read_workbook_bytes_with_options,
+    read_workbook_into, read_workbook_with_options,
 };
 
 /// Checked worksheet addresses and Excel dimensions.
@@ -172,6 +215,13 @@ pub use workbook_records::NamedRange;
 pub use worksheet_records::{SheetPresentation, SheetVisibility};
 pub use worksheet_table::WorksheetTable;
 
+pub use column_width::ColumnWidth;
+pub use frozen_pane_state::FrozenPaneState;
+pub use frozen_panes::FrozenPanes;
+pub use merged_range::MergedRange;
+pub use row_height::RowHeight;
+pub use worksheet_layout::WorksheetLayout;
+
 /// Borrowed export and direct streaming import contracts.
 pub mod data;
 
@@ -189,6 +239,7 @@ pub use io_quota_error::IoQuotaError;
 pub use io_resource::IoResource;
 pub use model_error::ModelError;
 pub use numeric_fidelity_error::NumericFidelityError;
+pub use read_into_error::ReadIntoError;
 pub use style_decode_error::StyleDecodeError;
 pub use workbook_feature_error::WorkbookFeatureError;
 pub use workbook_read_error::WorkbookReadError;
