@@ -137,7 +137,7 @@ impl<'s, 'a> ItemFolder<'s, 'a> {
                     };
                     let members = SparseReader::new(self.session).sparse_members(physical)?;
                     length = reserve!(members.len());
-                    for member in members {
+                    for member in members.iter().copied() {
                         let value = self.sparse_member_value(area.sheet, member)?;
                         consume(
                             &mut state,
@@ -148,13 +148,14 @@ impl<'s, 'a> ItemFolder<'s, 'a> {
                             },
                         )?;
                     }
+                    SparseReader::new(self.session).recycle_sparse_members(members);
                 }
             }
-            Value::Refs(areas) => {
+            Value::Refs(areas) | Value::SheetSpan(areas) => {
                 for area in areas {
                     let members = SparseReader::new(self.session).sparse_members(area)?;
                     length = reserve!(members.len());
-                    for member in members {
+                    for member in members.iter().copied() {
                         let value = self.sparse_member_value(area.sheet, member)?;
                         consume(
                             &mut state,
@@ -165,25 +166,7 @@ impl<'s, 'a> ItemFolder<'s, 'a> {
                             },
                         )?;
                     }
-                }
-            }
-            Value::SheetSpan(areas) => {
-                // Sheet spans retain source-sheet order. Their function-specific
-                // semantic error precedence is handled by the ordered consumer.
-                for area in areas {
-                    let members = SparseReader::new(self.session).sparse_members(area)?;
-                    length = reserve!(members.len());
-                    for member in members {
-                        let value = self.sparse_member_value(area.sheet, member)?;
-                        consume(
-                            &mut state,
-                            ScalarOperand {
-                                value,
-                                origin: OperandOrigin::ReferencedCell,
-                                missing: false,
-                            },
-                        )?;
-                    }
+                    SparseReader::new(self.session).recycle_sparse_members(members);
                 }
             }
         }
@@ -218,7 +201,7 @@ impl<'s, 'a> ItemFolder<'s, 'a> {
                 .runtime
                 .budget
                 .charge(WorkKind::Materialization, members.len() as u64)?;
-            for member in members {
+            for member in members.iter().copied() {
                 let value = self.sparse_member_value(area.sheet, member)?;
                 let decision = consume(
                     &mut state,
@@ -232,6 +215,7 @@ impl<'s, 'a> ItemFolder<'s, 'a> {
                     return Ok(state);
                 }
             }
+            SparseReader::new(self.session).recycle_sparse_members(members);
         }
         Ok(state)
     }
@@ -263,7 +247,7 @@ impl<'s, 'a> ItemFolder<'s, 'a> {
     }
 
     /// Read captured authored content while generated-only members resolve their current source.
-    fn sparse_member_value(
+    pub(in crate::eval) fn sparse_member_value(
         &mut self,
         sheet: usize,
         member: session::SparseMember<'a>,
