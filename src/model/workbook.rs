@@ -6,12 +6,11 @@ use crate::model::cell::normalize_formula;
 use crate::model::worksheet::validate_sheet_name;
 use crate::model::{
     Cell, CellAddress, EditOutcome, FileMetadata, FormulaSource, ModelError, RenameSheetPlan,
-    SheetPresentation, SheetVisibility, StyleContext, WorkbookChange, Worksheet, cell_pages,
-    identifiers, snapshot,
+    SheetVisibility, StyleContext, WorkbookChange, Worksheet, identifiers, snapshot,
 };
 use poirot_io as io;
 use poirot_io::NamedRange;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use poirot_functions::scalar::DateSystem;
@@ -105,18 +104,7 @@ impl Workbook {
         if self.sheet_index_by_name(&name).is_some() {
             return Err(io::ModelError::DuplicateWorksheetName { name });
         }
-        self.sheets.push(Worksheet {
-            name,
-            presentation: SheetPresentation::default(),
-            merged_ranges: Vec::new(),
-            auto_filter: None,
-            tables: Vec::new(),
-            cells: cell_pages::CellStore::default(),
-            rows: std::collections::BTreeSet::new(),
-            visibility: BTreeMap::new(),
-            spill_cache: BTreeMap::new(),
-            spill_extents: BTreeMap::new(),
-        });
+        self.sheets.push(Worksheet::with_name(name));
         // SAFETY: This function just pushed a worksheet and has not removed any element before last_mut().
         Ok(self.sheets.last_mut().expect("inserted sheet"))
     }
@@ -523,9 +511,20 @@ impl Workbook {
             // SAFETY: Each index was checked against self.sheets.len() above. No sheets
             // are added or removed between validation and this lookup.
             let sheet = &mut self.sheets[index];
-            sheet
-                .spill_extents
-                .retain(|anchor, _| !cells.contains_key(anchor));
+            let fixed_invalidated = sheet
+                .fixed_spill_extents()
+                .filter_map(|(anchor, last)| {
+                    // SAFETY: An unbounded upper end cannot precede this start.
+                    cells
+                        .range(anchor..)
+                        .take_while(|(address, _)| address.row <= last.row)
+                        .any(|(address, _)| anchor.col <= address.col && address.col <= last.col)
+                        .then_some(anchor)
+                })
+                .collect::<BTreeSet<_>>();
+            for &anchor in cells.keys().chain(&fixed_invalidated) {
+                sheet.remove_spill_extent(anchor);
+            }
             let invalidated = sheet
                 .spill_cache
                 .iter()
@@ -533,13 +532,15 @@ impl Workbook {
                 .map(|(_, spill)| spill.owner)
                 .collect::<Vec<_>>();
             for anchor in invalidated {
-                sheet.spill_extents.remove(&anchor);
+                sheet.remove_spill_extent(anchor);
             }
             let children = sheet
                 .spill_cache
                 .iter()
                 .filter(|(address, cached)| {
-                    cells.contains_key(address) || cells.contains_key(&cached.owner)
+                    cells.contains_key(address)
+                        || cells.contains_key(&cached.owner)
+                        || fixed_invalidated.contains(&cached.owner)
                 })
                 .map(|(address, _)| *address)
                 .collect::<Vec<_>>();

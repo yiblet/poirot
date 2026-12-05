@@ -54,7 +54,7 @@ impl CloneFootprint {
         let mut invalidated_extents = std::collections::BTreeSet::new();
         for &(sheet, address) in final_values.keys() {
             let worksheet = workbook.sheet(sheet)?;
-            if worksheet.spill_extents.contains_key(&address) {
+            if worksheet.saved_spill_extents().contains_key(&address) {
                 invalidated_extents.insert((sheet, address));
             }
             if let Some(child) = worksheet.spill_cache.get(&address) {
@@ -62,7 +62,7 @@ impl CloneFootprint {
             }
         }
         for (sheet, anchor) in invalidated_extents {
-            if let Some(extent) = workbook.sheet(sheet)?.spill_extents.get(&anchor) {
+            if let Some(extent) = workbook.sheet(sheet)?.saved_spill_extents().get(&anchor) {
                 result.text_bytes = result.text_bytes.checked_sub(extent.formula.len())?;
             }
         }
@@ -125,7 +125,7 @@ impl CloneFootprint {
                     }
                 }
             }
-            for extent in sheet.spill_extents.values() {
+            for extent in sheet.saved_spill_extents().values() {
                 result.text_bytes = result.text_bytes.checked_add(extent.formula.len())?;
             }
             for cell in sheet

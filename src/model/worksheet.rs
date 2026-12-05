@@ -4,7 +4,7 @@ use crate::model::{
     Cell, CellAddress, CellStyle, CellValue, RowVisibility, WorksheetCells, cell_pages,
 };
 use poirot_io::{ArrayFormulaKind, ModelError, SheetPresentation, WorksheetAutoFilter};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Validate sheet-name spelling before storing it in the workbook.
 pub(super) fn validate_sheet_name(name: &str) -> Result<(), ModelError> {
@@ -54,14 +54,21 @@ pub struct Worksheet {
     pub(super) rows: std::collections::BTreeSet<u32>,
     pub(super) visibility: BTreeMap<u32, RowVisibility>,
     pub(super) spill_cache: BTreeMap<CellAddress, SpillCell>,
-    pub(super) spill_extents: BTreeMap<CellAddress, SavedSpillExtent>,
+    spill_extents: BTreeMap<CellAddress, SavedSpillExtent>,
+    // Index only fixed anchors so uncached edits on dynamic sheets skip geometry lookup.
+    fixed_spill_anchors: BTreeSet<CellAddress>,
 }
 impl Worksheet {
     /// Create an empty sparse sheet after validating its name.
     pub fn new(name: impl Into<String>) -> Result<Self, ModelError> {
         let name = name.into();
         validate_sheet_name(&name)?;
-        Ok(Self {
+        Ok(Self::with_name(name))
+    }
+
+    /// Construct empty storage without applying authored sheet-name validation.
+    pub(super) fn with_name(name: String) -> Self {
+        Self {
             name,
             presentation: SheetPresentation::default(),
             merged_ranges: Vec::new(),
@@ -72,7 +79,8 @@ impl Worksheet {
             visibility: BTreeMap::new(),
             spill_cache: BTreeMap::new(),
             spill_extents: BTreeMap::new(),
-        })
+            fixed_spill_anchors: BTreeSet::new(),
+        }
     }
     /// Borrow the validated worksheet name.
     pub fn name(&self) -> &str {
@@ -332,6 +340,11 @@ pub(in crate::model) struct SpillCell {
     pub source: Option<Cell>,
 }
 impl Worksheet {
+    /// Borrow raw extent records for snapshot and payload accounting.
+    pub(super) fn saved_spill_extents(&self) -> &BTreeMap<CellAddress, SavedSpillExtent> {
+        &self.spill_extents
+    }
+
     /// Iterate valid saved anchor extents, including incomplete or one-cell footprints.
     pub fn spill_extents(&self) -> impl Iterator<Item = (CellAddress, CellAddress)> + '_ {
         self.spill_extents.iter().filter_map(|(anchor, extent)| {
@@ -389,6 +402,11 @@ impl Worksheet {
         {
             return Err(ModelError::InvalidSpillExtent { anchor, last });
         }
+        if kind == ArrayFormulaKind::Fixed {
+            self.fixed_spill_anchors.insert(anchor);
+        } else {
+            self.fixed_spill_anchors.remove(&anchor);
+        }
         self.spill_extents.insert(
             anchor,
             SavedSpillExtent {
@@ -445,30 +463,46 @@ impl Worksheet {
     pub fn spill_owner(&self, address: CellAddress) -> Option<CellAddress> {
         self.spill_cache.get(&address).map(|s| s.owner)
     }
+    /// Iterate declared fixed rectangles without visiting dynamic spill records.
+    pub(super) fn fixed_spill_extents(
+        &self,
+    ) -> impl Iterator<Item = (CellAddress, CellAddress)> + '_ {
+        self.fixed_spill_anchors.iter().filter_map(|&anchor| {
+            self.spill_extents
+                .get(&anchor)
+                .map(|extent| (anchor, extent.last))
+        })
+    }
+
+    /// Remove a saved extent and any fixed geometry indexed for the same anchor.
+    pub(super) fn remove_spill_extent(&mut self, anchor: CellAddress) -> Option<SavedSpillExtent> {
+        self.fixed_spill_anchors.remove(&anchor);
+        self.spill_extents.remove(&anchor)
+    }
+
     /// Remove array ownership invalidated by an authored cell replacement.
     fn invalidate_cell_array(&mut self, address: CellAddress) {
-        self.spill_extents.remove(&address);
+        self.remove_spill_extent(address);
         self.clear_spill_children(address);
         let cached_owner = self.spill_cache.get(&address).map(|child| child.owner);
         let owner = cached_owner.or_else(|| {
             // A declared fixed rectangle can own an address without a saved child.
-            self.spill_extents
+            self.fixed_spill_anchors
                 .range(..address)
-                .find_map(|(&anchor, extent)| {
-                    (extent.kind == ArrayFormulaKind::Fixed
-                        && anchor.row <= address.row
-                        && address.row <= extent.last.row
-                        && anchor.col <= address.col
-                        && address.col <= extent.last.col)
-                        .then_some(anchor)
+                .find(|&anchor| {
+                    self.spill_extents.get(anchor).is_some_and(|extent| {
+                        address.row <= extent.last.row
+                            && anchor.col <= address.col
+                            && address.col <= extent.last.col
+                    })
                 })
+                .copied()
         });
         if let Some(owner) = owner {
-            let fixed = self
-                .spill_extents
-                .remove(&owner)
-                .is_some_and(|extent| extent.kind == ArrayFormulaKind::Fixed);
-            if fixed {
+            if self
+                .remove_spill_extent(owner)
+                .is_some_and(|extent| extent.kind == ArrayFormulaKind::Fixed)
+            {
                 self.clear_spill_children(owner);
             } else {
                 self.spill_cache.remove(&address);
@@ -478,7 +512,7 @@ impl Worksheet {
     /// Remove one anchor's derived values and dynamic extent, restoring authored cells.
     pub fn clear_spill_cache(&mut self, owner: CellAddress) {
         if self.array_formula_kind(owner) != Some(ArrayFormulaKind::Fixed) {
-            self.spill_extents.remove(&owner);
+            self.remove_spill_extent(owner);
         }
         self.clear_spill_children(owner);
     }

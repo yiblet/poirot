@@ -356,9 +356,16 @@ fn editing_a_fixed_array_child_invalidates_the_extent_with_or_without_cached_val
                 .set_spill_cached_value(last, anchor, formula, 3.0.into())
                 .unwrap();
         }
-        sheet.set_value(child, 99.0).unwrap();
-        assert_eq!(sheet.spill_extent(anchor), None);
-        assert_eq!(sheet.get(child).unwrap().unwrap().value, 99.0.into());
-        assert!(sheet.get(last).unwrap().is_none());
+        let mut batch = book.clone();
+        batch
+            .replace_cells([(0, child, Some(poirot::model::Cell::new(99.0)))])
+            .unwrap();
+        book.sheet_mut(0).unwrap().set_value(child, 99.0).unwrap();
+        for workbook in [&book, &batch] {
+            let sheet = workbook.sheet(0).unwrap();
+            assert_eq!(sheet.spill_extent(anchor), None);
+            assert_eq!(sheet.get(child).unwrap().unwrap().value, 99.0.into());
+            assert!(sheet.get(last).unwrap().is_none());
+        }
     }
 }
