@@ -165,19 +165,19 @@ fn decimal_general(bits: u64, exponent: i32, mut power: i32) -> Result<(i32, u64
         exponent,
     };
     if power != 0 {
-        binary.mul_ten(-power);
+        binary.mul_ten(power.checked_neg().ok_or(CellError::Num)?);
     }
     match binary.normalized_exponent() {
         46 if binary.threshold(0xb5e6_20f4_7fff_e666).is_gt() => {}
         44..=46 => {
             binary.mul_ten(1);
-            power -= 1;
+            power = power.checked_sub(1).ok_or(CellError::Num)?;
         }
         47 | 48 => {}
         49 if binary.threshold(0xe35f_a931_9fff_e000).is_lt() => {}
         49 | 50 => {
             binary.mul_ten(-1);
-            power += 1;
+            power = power.checked_add(1).ok_or(CellError::Num)?;
         }
         _ => return Err(CellError::Num),
     }
