@@ -415,7 +415,7 @@ fn is_main(reader: &NsReader<&[u8]>, element: &BytesStart<'_>, name: &str) -> bo
 }
 
 /// Consume the AutoFilter part, retaining even an empty filter-control record.
-fn read_filter(
+pub(super) fn read_filter(
     reader: &mut NsReader<&[u8]>,
     root: &BytesStart<'_>,
     path: &str,

@@ -104,6 +104,23 @@ impl<'a, W: WorkbookSource> ExportPlan<'a, W> {
         serialize_xlsx(self.workbook, self.options)
     }
 }
+/// Charge each filter control and any owned value-list storage.
+fn charge_filter_columns(
+    columns: &[crate::TableFilterColumn],
+    charge: &mut impl FnMut(usize) -> Result<(), IoError>,
+) -> Result<(), IoError> {
+    for column in columns {
+        charge(std::mem::size_of::<crate::TableFilterColumn>())?;
+        if let Some(criteria) = &column.filters {
+            for value in &criteria.values {
+                charge(std::mem::size_of::<String>())?;
+                charge(value.len())?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Validate source features and resource claims before XLSX serialization.
 pub fn plan_xlsx_export<W: WorkbookSource>(
     workbook: &W,
@@ -142,6 +159,11 @@ pub fn plan_xlsx_export<W: WorkbookSource>(
     )?;
     let mut previous_tables = Vec::new();
     for sheet in workbook.sheets() {
+        if let Some(filter) = sheet.auto_filter() {
+            charge(std::mem::size_of::<crate::WorksheetAutoFilter>())?;
+            charge_filter_columns(&filter.columns, &mut charge)?;
+            filter.validate()?;
+        }
         let mut previous_in_sheet = Vec::new();
         for table in sheet.tables() {
             table.validate(
@@ -172,15 +194,7 @@ pub fn plan_xlsx_export<W: WorkbookSource>(
                 charge(name.len())?;
             }
             if let Some(filter) = &table.auto_filter {
-                for column in &filter.columns {
-                    charge(std::mem::size_of::<crate::TableFilterColumn>())?;
-                    if let Some(criteria) = &column.filters {
-                        for value in &criteria.values {
-                            charge(std::mem::size_of::<String>())?;
-                            charge(value.len())?;
-                        }
-                    }
-                }
+                charge_filter_columns(&filter.columns, &mut charge)?;
             }
         }
         let mut sheet_text_bytes = 0u64;
@@ -243,6 +257,11 @@ pub fn plan_xlsx_export<W: WorkbookSource>(
         }
     }
     for name in workbook.named_ranges() {
+        if name.name.eq_ignore_ascii_case("_xlnm._FilterDatabase") {
+            return Err(IoError::Unsupported(
+                crate::WorkbookFeatureError::ReservedWorksheetFilterName,
+            ));
+        }
         charge(name.name.len())?;
         charge(name.formula.len())?;
     }

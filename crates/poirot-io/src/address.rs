@@ -15,6 +15,7 @@ pub const MAX_COLUMNS: u32 = 16_384;
 /// The address is worksheet-local: the containing worksheet or an evaluator target
 /// supplies sheet identity. It carries no formula-copy anchoring such as `$B$3`.
 /// Public fields also allow unchecked construction; [`Self::validate`] checks bounds.
+/// Use alternate formatting (`format!("{address:#}")`) for absolute A1 notation.
 ///
 /// ```rust
 /// use poirot_io::CellAddress;
@@ -61,8 +62,14 @@ impl fmt::Display for CellAddress {
             letters.push((b'A' + ((col - 1) % 26) as u8) as char);
             col = (col - 1) / 26;
         }
+        if f.alternate() {
+            write!(f, "$")?;
+        }
         for c in letters.iter().rev() {
             write!(f, "{c}")?;
+        }
+        if f.alternate() {
+            write!(f, "$")?;
         }
         write!(f, "{}", u64::from(self.row) + 1)
     }
