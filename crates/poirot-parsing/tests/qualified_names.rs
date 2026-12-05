@@ -38,5 +38,9 @@ fn qualification_preserves_strings_cells_and_column_ranges() {
         range
     );
     assert!(parse_formula("'Sheet 2'!Rate!").is_err());
-    assert!(parse_formula("'Sheet 2'!Rate()").is_err());
+    let call = parse_formula("'Sheet 2'!Rate()").unwrap();
+    assert!(matches!(&call, Expr::Invoke { callee, args }
+            if args.is_empty() && matches!(callee.as_ref(), Expr::QualifiedName { sheet, name }
+                if sheet == "Sheet 2" && name == "Rate")));
+    assert_eq!(FormulaPrinter::print(&call).unwrap(), "'Sheet 2'!Rate()");
 }

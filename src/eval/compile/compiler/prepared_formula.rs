@@ -36,6 +36,11 @@ pub enum PreparedFormula {
 }
 
 impl PreparedFormula {
+    /// Whether executing this source can observe worksheet table context.
+    pub(in crate::eval) fn may_use_table_context(&self) -> bool {
+        matches!(self, Self::Ready(formula) if formula.bytecode().typing.may_use_table_context())
+    }
+
     /// Conservative producer geometry; syntax failures cannot produce array children.
     pub(in crate::eval) fn spill_shape(&self) -> Option<crate::model::ShapeBounds> {
         match self {

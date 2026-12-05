@@ -33,6 +33,7 @@ impl<'s, 'a> ResultProjection<'s, 'a> {
         sheet: usize,
         address: CellAddress,
         mut value: Value,
+        in_table: bool,
     ) -> EvalResult<spill::ComputedCell> {
         if self.session.policies.array_result_policy == ArrayResultPolicy::DynamicSpill
             && let Some(last) = self.session.sources.fixed_array_extent(sheet, address)
@@ -65,6 +66,7 @@ impl<'s, 'a> ResultProjection<'s, 'a> {
         };
         if self.session.policies.array_result_policy == ArrayResultPolicy::DynamicSpill
             && area_reference
+            && !in_table
         {
             let shape =
                 crate::eval::vm::Shape::inspect(&value).ok_or(EvaluationError::StalePlan)?;

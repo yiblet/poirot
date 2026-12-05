@@ -1785,3 +1785,109 @@ fn totals_definition_text_counts_toward_the_export_source_limit() {
         ));
     }
 }
+
+#[test]
+fn table_calculations_intersect_scalar_operators_and_reject_spills() {
+    use poirot::calculation::{Evaluation, EvaluationContext};
+    use poirot::model::{CellError, CellValue};
+
+    // The published calculated-column example multiplies values from the current row:
+    // https://support.microsoft.com/en-us/excel/using-structured-references-with-excel-tables
+    // Excel returns #SPILL! for an array formula anchored inside a table:
+    // https://support.microsoft.com/en-us/excel/how-to-correct-a-spill-error
+    let mut book = read_workbook_bytes::<Workbook>(FIXTURE).unwrap();
+    let sheet = book.sheet_mut(0).unwrap();
+    sheet.set_formula("B2", "[Amount]*2").unwrap();
+    sheet.set_formula("B3", "Sales[Amount]*2").unwrap();
+    sheet.set_formula("D5", "SEQUENCE(1,2)").unwrap();
+    // MS-OI29500 §3.2.3.1.1 makes empty brackets equivalent to [#Data].
+    sheet.set_formula("G1", "SUM(Sales[])").unwrap();
+    sheet
+        .set_formula("G2", r#"SUM(INDIRECT("Sales[]"))"#)
+        .unwrap();
+
+    let bytes = write_xlsx_to_buffer(&book).unwrap();
+    let mut direct = Evaluation::with_workbook(read_workbook_bytes::<Workbook>(&bytes).unwrap())
+        .build()
+        .unwrap();
+    let mut scenario = book.overlay().build().unwrap();
+    let context = EvaluationContext::default();
+    let cell = |address: &str| scenario.target(address).unwrap();
+    let (first, second, child, outside, outside_child, all_data, indirect_data, input) = (
+        cell("Data!B2"),
+        cell("Data!B3"),
+        cell("Data!C2"),
+        cell("Data!D5"),
+        cell("Data!E5"),
+        cell("Data!G1"),
+        cell("Data!G2"),
+        cell("Data!A2"),
+    );
+    let cases = [
+        (first, CellValue::Number(6.)),
+        (second, CellValue::Number(14.)),
+        (child, CellValue::Blank),
+        (outside, CellValue::Number(1.)),
+        (outside_child, CellValue::Number(2.)),
+        (all_data, CellValue::Number(30.)),
+        (indirect_data, CellValue::Number(30.)),
+    ];
+    let mut incremental = scenario.evaluation(&context).unwrap();
+    for (target, expected) in cases {
+        assert_eq!(direct.cell(target).unwrap(), expected);
+        assert_eq!(incremental.cell(target).unwrap(), expected);
+    }
+
+    scenario.set_formula(first, "SEQUENCE(1,2)").unwrap();
+    let mut eval = scenario.evaluation(&context).unwrap();
+    assert_eq!(eval.cell(child).unwrap(), CellValue::Blank);
+    assert_eq!(
+        eval.cell(first).unwrap(),
+        CellValue::Error(CellError::Spill)
+    );
+
+    scenario.set_formula(first, "SEQUENCE(1,1)").unwrap();
+    let mut eval = scenario.evaluation(&context).unwrap();
+    assert_eq!(eval.cell(first).unwrap(), CellValue::Number(1.));
+    assert_eq!(eval.cell(child).unwrap(), CellValue::Blank);
+
+    scenario.set_formula(first, "SUM([Amount])").unwrap();
+    scenario.set_value(input, 5.).unwrap();
+    let mut eval = scenario.evaluation(&context).unwrap();
+    assert_eq!(eval.cell(first).unwrap(), CellValue::Number(12.));
+    assert_eq!(eval.cell(second).unwrap(), CellValue::Number(14.));
+}
+
+#[test]
+fn unrelated_scalar_formulas_skip_table_context_lookups() {
+    use poirot::eval::{EvaluationOutcome, run_formula};
+    use poirot::model::{CellAddress, CellValue};
+    use poirot_io::data::SheetSink;
+
+    let mut book = read_workbook_bytes::<Workbook>(FIXTURE).unwrap();
+    let sheet = book.sheet_mut(0).unwrap();
+    for id in 2..=8 {
+        let mut table = sheet.tables()[0].clone();
+        table.id = id;
+        table.name = None;
+        table.display_name = format!("PeerTable{id}");
+        table.first = CellAddress::new(id * 4, 0).unwrap();
+        table.last = CellAddress::new(id * 4 + 3, 1).unwrap();
+        sheet.import_table(table).unwrap();
+    }
+    for (formula, expected) in [("1", 1.), ("A2+1", 4.), ("SUM(A2*2)", 6.)] {
+        let outcome = run_formula(
+            &book,
+            0,
+            "H2".parse().unwrap(),
+            formula,
+            Default::default(),
+            Default::default(),
+        );
+        let EvaluationOutcome::Complete { value, usage } = outcome else {
+            panic!("{formula}: {outcome:?}");
+        };
+        assert_eq!(value, CellValue::Number(expected), "{formula}");
+        assert_eq!(usage.namespace_entries, 0, "{formula}");
+    }
+}

@@ -10,7 +10,7 @@ use crate::eval::limits::{CapabilityId, EvalResult, EvaluationError, WorkKind};
 use crate::eval::ports::{CellCompletion, CellProvenance, same_result_identity};
 use crate::eval::reuse::SpillRole;
 use crate::eval::session::Session;
-use crate::eval::session::{CellEvaluator, FormulaExecution, ResultProjection};
+use crate::eval::session::{CellEvaluator, FormulaExecution};
 use crate::eval::values::{Area, AreaKind, ArrayView};
 use crate::model::CellValue::{Blank, Error};
 use crate::model::{CellAddress, CellError};
@@ -198,9 +198,7 @@ impl<'s, 'a> ProducerExecution<'s, 'a> {
                 .runtime
                 .budget
                 .text(prepared.source().len())?;
-            let value =
-                FormulaExecution::new(self.session).prepared_expression(sheet, at, &prepared)?;
-            ResultProjection::new(self.session).publish_worksheet_result(sheet, at, value)
+            FormulaExecution::new(self.session).worksheet_result(target, &prepared)
         })();
         self.session.state.expression_demand = previous_demand;
         self.session.state.runtime.stack.consumer = previous;

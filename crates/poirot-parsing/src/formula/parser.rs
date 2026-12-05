@@ -271,7 +271,8 @@ impl<const METADATA: bool> Parser<'_, METADATA> {
         } else {
             self.atom(range_rhs)?
         };
-        let mut postfix = grouped_callee || matches!(left, Expr::Function { .. });
+        let mut postfix =
+            grouped_callee || matches!(left, Expr::Function { .. } | Expr::Invoke { .. });
         loop {
             if postfix && min <= 11 && self.peek() == Some('(') {
                 self.bump();
@@ -553,10 +554,19 @@ impl<const METADATA: bool> Parser<'_, METADATA> {
             return Ok(Expr::Cell(cell));
         }
         if self.take('(') {
-            if sheet.is_some() || text.contains('$') {
+            if text.contains('$') {
                 return self.fail(ParseReasonError::InvalidFunctionName);
             }
             let args = self.arguments()?;
+            if let Some(sheet) = sheet {
+                return Ok(Expr::Invoke {
+                    callee: Box::new(Expr::QualifiedName {
+                        sheet,
+                        name: text.to_owned(),
+                    }),
+                    args,
+                });
+            }
             if METADATA {
                 // Failed outer expressions discard these entries at their checkpoint.
                 self.function_invocations.push(FunctionInvocation {

@@ -64,13 +64,7 @@ pub(super) fn compile_inner(
     let mut sizes = Sizes::default();
     let mut nodes = 0;
     validate(expression, 0, &mut nodes, strict)?;
-    stream(
-        expression,
-        0,
-        true,
-        &mut LexicalScope::new(registry),
-        &mut sizes,
-    )?;
+    stream(expression, 0, &mut LexicalScope::new(registry), &mut sizes)?;
     if [
         sizes.code,
         sizes.labels,
@@ -117,7 +111,6 @@ pub(super) fn compile_inner(
     stream(
         expression,
         0,
-        true,
         &mut LexicalScope::new(registry),
         &mut preparation,
     )?;
@@ -210,25 +203,10 @@ pub(super) fn validate(
     Ok(())
 }
 
-/// Select the formula row for an unqualified table column used as a scalar operand.
-fn intersect_local_column<'ast>(expression: &'ast Expr, sink: &mut impl Sink<'ast>) {
-    use poirot_parsing::formula::{TableColumns, TableSection};
-    if let Expr::Table(reference) = expression
-        && reference.table.is_none()
-        && reference.section == TableSection::Data
-        && matches!(reference.columns, TableColumns::One(_))
-    {
-        sink.emit(High::Unary(UnaryOp::ImplicitIntersection));
-    }
-}
-
 /// Lower one expression with its active lexical environment.
-/// Local table operands intersect only along the root value-operator tree.
-/// A call, array or reference operator starts a separate expression context.
 fn stream<'ast>(
     e: &'ast Expr,
     depth: usize,
-    root_value_expression: bool,
     scope: &mut LexicalScope<'ast, '_>,
     sink: &mut impl Sink<'ast>,
 ) -> Result<(), CompileError> {
@@ -240,28 +218,12 @@ fn stream<'ast>(
     }
     match e {
         Expr::Unary { op, operand } => {
-            let intersect = root_value_expression
-                && !matches!(op, UnaryOp::ImplicitIntersection | UnaryOp::SpillRange);
-            stream(operand, depth + 1, intersect, scope, sink)?;
-            if intersect {
-                intersect_local_column(operand, sink);
-            }
+            stream(operand, depth + 1, scope, sink)?;
             sink.emit(High::Unary(*op));
         }
         Expr::Binary { op, left, right } => {
-            let intersect = root_value_expression
-                && !matches!(
-                    op,
-                    BinaryOp::Range | BinaryOp::Union | BinaryOp::Intersection
-                );
-            stream(left, depth + 1, intersect, scope, sink)?;
-            if intersect {
-                intersect_local_column(left, sink);
-            }
-            stream(right, depth + 1, intersect, scope, sink)?;
-            if intersect {
-                intersect_local_column(right, sink);
-            }
+            stream(left, depth + 1, scope, sink)?;
+            stream(right, depth + 1, scope, sink)?;
             sink.emit(High::Binary(*op));
         }
         Expr::Array(rows) => {
@@ -270,7 +232,7 @@ fn stream<'ast>(
                 rows.first().map_or(0, Vec::len),
             ));
             for a in rows.iter().flatten() {
-                stream(a, depth + 1, false, scope, sink)?;
+                stream(a, depth + 1, scope, sink)?;
                 sink.emit(High::Scalarize);
             }
             sink.emit(High::Array(rows.len(), rows.first().map_or(0, Vec::len)));
@@ -283,11 +245,11 @@ fn stream<'ast>(
             if let Some(form) = LetForm::parse(args) {
                 let base = scope.next_slot();
                 for (name, initializer) in form.bindings() {
-                    stream(initializer, depth + 1, false, scope, sink)?;
+                    stream(initializer, depth + 1, scope, sink)?;
                     sink.emit(High::BindLocal(scope.next_slot()));
                     scope.bind(name)?;
                 }
-                stream(form.result, depth + 1, false, scope, sink)?;
+                stream(form.result, depth + 1, scope, sink)?;
                 sink.emit(High::ClearLocals(base));
                 scope.finish_scope(base);
             } else {
@@ -304,7 +266,7 @@ fn stream<'ast>(
                     captures: nested.captures,
                     end,
                 });
-                stream(form.body, depth + 1, false, &mut nested.body, sink)?;
+                stream(form.body, depth + 1, &mut nested.body, sink)?;
                 sink.emit(High::EndLambda);
                 sink.emit(High::Label(end));
             } else {
@@ -312,7 +274,7 @@ fn stream<'ast>(
             }
         }
         Expr::Invoke { callee, args } => {
-            stream(callee, depth + 1, false, scope, sink)?;
+            stream(callee, depth + 1, scope, sink)?;
             sink.emit(High::InvokeValue(args.len(), depth * 2));
             arguments(args, depth, scope, sink)?;
         }
@@ -349,7 +311,7 @@ fn arguments<'ast>(
             arg,
             scope.uses_local(arg, DEPTH.saturating_sub(depth)),
         ));
-        stream(arg, depth + 1, false, scope, sink)?;
+        stream(arg, depth + 1, scope, sink)?;
         sink.emit(High::YieldArgument);
         sink.emit(High::Label(next));
     }

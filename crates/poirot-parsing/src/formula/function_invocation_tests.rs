@@ -70,6 +70,12 @@ fn failed_outer_parse_discards_successful_inner_invocations() {
     };
     assert!(parser.expression(0, true).is_err());
     assert!(parser.function_invocations.is_empty());
-    assert!(parse_formula_with_policy("Data!edate(1,2)", FormulaParsePolicy::default()).is_err());
     assert_eq!(names(&parsed("edate(1,2)")), ["edate"]);
+}
+
+#[test]
+fn sheet_qualified_calls_do_not_report_unqualified_function_nodes() {
+    let syntax = parsed("Data!LocalFn(EDATE(1,2))");
+    assert!(matches!(syntax.expression(), Expr::Invoke { .. }));
+    assert_eq!(names(&syntax), ["EDATE"]);
 }
