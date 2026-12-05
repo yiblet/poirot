@@ -37,44 +37,49 @@ pub struct AdapterRegistry {
 impl AdapterRegistry {
     /// Collect registrations and retain the adapter's executor behind shared ownership.
     pub(in crate::eval) fn from_adapter<A: FunctionAdapter + 'static>(adapter: A) -> Self {
-        let registrations = adapter
-            .functions()
-            .map(|descriptor| Registration {
-                descriptor,
-                executor: 0,
-            })
-            .collect();
-        let adapter = Arc::new(adapter);
-        let executor: Arc<Executor> = Arc::new(move |context, function, parameters| {
-            adapter.execute(context, function, parameters)
-        });
         let mut registry = Self {
-            executors: vec![executor],
-            registrations,
+            executors: Vec::new(),
+            registrations: Vec::new(),
             names: FunctionNames::new(),
             handlers: vec![None; FunctionId::SLOT_COUNT],
         };
-        registry.index();
+        registry.register(adapter);
         registry
+    }
+
+    /// Append an adapter directly and index only its new registrations.
+    pub(super) fn register<A: FunctionAdapter + 'static>(&mut self, adapter: A) {
+        let owner = self.executors.len();
+        let start = self.registrations.len();
+        self.registrations
+            .extend(adapter.functions().map(|descriptor| Registration {
+                descriptor,
+                executor: owner,
+            }));
+        self.executors
+            .push(Arc::new(move |context, function, parameters| {
+                adapter.execute(context, function, parameters)
+            }));
+        self.index_from(start);
     }
 
     /// Flatten another registry while preserving earlier duplicate precedence.
     pub(in crate::eval) fn append(mut self, next: Self) -> Self {
         let offset = self.executors.len();
+        let start = self.registrations.len();
         self.executors.extend(next.executors);
         self.registrations
             .extend(next.registrations.into_iter().map(|mut entry| {
                 entry.executor += offset;
                 entry
             }));
-        self.index();
+        self.index_from(start);
         self
     }
 
-    fn index(&mut self) {
-        self.names = FunctionNames::new();
-        self.handlers.fill(None);
-        for (index, entry) in self.registrations.iter().enumerate() {
+    /// Index new registrations in their insertion order.
+    fn index_from(&mut self, start: usize) {
+        for (index, entry) in self.registrations.iter().enumerate().skip(start) {
             if let Some(slot) = self.handlers.get_mut(entry.descriptor.handler.index()) {
                 slot.get_or_insert(entry.executor);
             }
@@ -265,6 +270,54 @@ mod tests {
         );
         assert_eq!(calls.load(Ordering::Relaxed), 1);
         assert_eq!(ignored.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn incremental_registration_keeps_first_owner_by_name_and_handler() {
+        static LOWER: FunctionDescriptor = FunctionDescriptor {
+            name: "team.custom",
+            ..EXTRA
+        };
+        static ALIAS: FunctionDescriptor = FunctionDescriptor {
+            name: "TEAM.ALIAS",
+            ..EXTRA
+        };
+
+        let probe = |descriptor, result| Probe {
+            descriptor,
+            reports: Default::default(),
+            calls: Default::default(),
+            result,
+        };
+        let mut registry = AdapterRegistry::from_adapter(probe(&EXTRA, 1.));
+        registry.register(probe(&LOWER, 2.));
+        let registry = registry.append(probe(&ALIAS, 3.).into_registry());
+
+        assert_eq!(
+            invoke(&registry, "team.custom".into()),
+            CellValue::Number(1.)
+        );
+        assert_eq!(
+            invoke(&registry, "team.alias".into()),
+            CellValue::Number(3.)
+        );
+
+        let mut workbook = Workbook::new();
+        workbook.add_sheet("Sheet1").unwrap();
+        let mut session = Session::with_context(&workbook, EvaluationInputs::default());
+        let mut context = CallContext {
+            session: &mut session,
+            target: EvaluationTarget {
+                sheet: 0,
+                address: CellAddress { row: 0, col: 0 },
+            },
+        };
+        let args: &[Compiled] = &[];
+        let value = registry
+            .execute(&mut context, EXTRA.handler, args.into())
+            .unwrap()
+            .unwrap();
+        assert_eq!(context.scalar(value).unwrap(), CellValue::Number(1.));
     }
 
     #[test]
