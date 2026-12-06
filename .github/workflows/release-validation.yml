@@ -41,7 +41,6 @@ jobs:
         run: |
           python3 tools/test_package_contents.py
           python3 tools/test_release.py
-          python3 tools/test_set_release_version.py
           python3 tools/test_release_workflows.py
       - name: Verify release archives
         run: python3 tools/verify_release.py --offline

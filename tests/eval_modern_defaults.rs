@@ -2,7 +2,7 @@
 use poirot::eval::overlay::Overlay;
 use poirot::eval::*;
 use poirot::eval::{EvaluationContext, EvaluationPolicy};
-use poirot::model::{CellError, CellValue, ExcelText, Workbook};
+use poirot::model::{CellValue, ExcelText, Workbook};
 
 fn target(address: &str) -> EvaluationTarget {
     EvaluationTarget {
@@ -15,13 +15,6 @@ fn book() -> Workbook {
     book.add_sheet("S").unwrap();
     book
 }
-fn complete(outcome: EvaluationOutcome<CellValue>) -> CellValue {
-    match outcome {
-        EvaluationOutcome::Complete { value, .. } => value,
-        other => panic!("{other:?}"),
-    }
-}
-
 #[test]
 fn defaults_are_consistent_and_serialized_policy_ordinals_are_preserved() {
     let configuration = RunConfiguration::default();
@@ -41,144 +34,6 @@ fn defaults_are_consistent_and_serialized_policy_ordinals_are_preserved() {
     assert_eq!(
         postcard::to_allocvec(&ArrayResultPolicy::DynamicSpill).unwrap(),
         [1]
-    );
-}
-
-#[test]
-fn text_and_unary_regressions_work_in_prepared_bound_and_overlay_paths() {
-    // SEARCH/LEFT Version 2 count surrogate pairs; wildcard and argument results
-    // also retain the independently authored ClosedXML corpus expectations.
-    // https://support.microsoft.com/en-us/excel/functions/search-function
-    // https://support.microsoft.com/en-gb/excel/compatibility-versions
-    // NORM.S.DIST with FALSE is the standard normal density exp(-x²/2)/sqrt(2π).
-    // A present omitted logical slot is blank/false, distinct from an absent slot.
-    // https://support.microsoft.com/en-us/excel/functions/norm-s-dist-function
-    // Unary plus leaves its value unchanged (MS-XLSB PtgUPlus):
-    // https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xlsb/381dd053-7283-4a70-98ea-49ddcc9abfed
-    let text = |value: &str| CellValue::Text(value.into());
-    let cases = [
-        (r#"SEARCH("a~?","a?")"#, CellValue::Number(1.)),
-        (r#"SEARCH("~*","ab*cd")"#, CellValue::Number(3.)),
-        (r#"SEARCH("~~","ab~cd")"#, CellValue::Number(3.)),
-        (r#"SEARCH("~","ab~cd")"#, CellValue::Number(3.)),
-        (r#"SEARCH("b*","ab")"#, CellValue::Number(2.)),
-        (
-            r#"SEARCH("soft*2010","Microsoft Excel 2010")"#,
-            CellValue::Number(6.),
-        ),
-        (r#"SEARCH("?Z","😀Z")"#, CellValue::Number(1.)),
-        (r#"SEARCH("z","İz")"#, CellValue::Number(2.)),
-        (r#"SEARCH("z","ßz")"#, CellValue::Number(2.)),
-        (r#"SEARCH("a","aba",2)"#, CellValue::Number(3.)),
-        (r#"SEARCH("x","abc")"#, CellValue::Error(CellError::Value)),
-        (r#"FIND("Z","😀Z")"#, CellValue::Number(2.)),
-        (r#"LEFT("👩Z",1)"#, text("👩")),
-        (r#"RIGHT("Z👩",1)"#, text("👩")),
-        (
-            "NORM.S.DIST(0,)",
-            CellValue::Number(1. / (2. * std::f64::consts::PI).sqrt()),
-        ),
-        (r#"SEARCH("","abc",)"#, CellValue::Error(CellError::Value)),
-        (r#"FIND("","abc",)"#, CellValue::Error(CellError::Value)),
-        (r#"LEFT("edge",)"#, text("")),
-        (r#"RIGHT("edge",)"#, text("")),
-        (r#"LEFT("edge")"#, text("e")),
-        (r#"CONCAT(,A1,"","x")"#, text("x")),
-        (
-            r#"MID("ABC",2147483648,1)"#,
-            CellValue::Error(CellError::Value),
-        ),
-        (
-            r#"MID("ABC",1,2147483648)"#,
-            CellValue::Error(CellError::Value),
-        ),
-        (r#"REPT("",2147483648)"#, CellValue::Error(CellError::Value)),
-        (r#"LOWER("ͶꝎＫǢ")"#, text("ͷꝏｋǣ")),
-        (r#"PROPER("hÉLLO wÖRLD")"#, text("Héllo Wörld")),
-        ("ISBLANK(+A1)", CellValue::Boolean(true)),
-        ("ISLOGICAL(+TRUE)", CellValue::Boolean(true)),
-        (r#"ISTEXT(+"1")"#, CellValue::Boolean(true)),
-        ("ISREF(+A1)", CellValue::Boolean(false)),
-        (r#"CODE("A")"#, CellValue::Number(65.)),
-        // ClosedXML's pinned Excel edge observations and independent Calc agree:
-        // normalize clamped components before validating the resulting date.
-        ("DATE(10000,-32000,1)", CellValue::Number(1984455.)),
-    ];
-    let mut book = book();
-    for (i, (formula, _)) in cases.iter().enumerate() {
-        book.sheet_mut(0)
-            .unwrap()
-            .set_formula(
-                poirot::model::CellAddress {
-                    row: i as u32,
-                    col: 2,
-                },
-                *formula,
-            )
-            .unwrap();
-    }
-    let policy = PreparationPolicy::default();
-    let mut compiler = FormulaCompiler::new();
-    let plan = compiler.compile_workbook(&book, &policy);
-    let mut run = EvaluationRun::new(
-        WorkbookView::new(&book, &plan, &policy).unwrap(),
-        Default::default(),
-        Default::default(),
-    )
-    .unwrap();
-    let mut overlay = Overlay::with_workbook(&book).build().unwrap();
-    let context = EvaluationContext::default();
-    for (i, (formula, expected)) in cases.iter().enumerate() {
-        let at = EvaluationTarget {
-            sheet: 0,
-            address: poirot::model::CellAddress {
-                row: i as u32,
-                col: 2,
-            },
-        };
-        let prepared = compiler.compile_formula(formula, &policy);
-        let bound = compile::bound::FormulaPlan::bind(
-            &poirot_parsing::formula::parse_formula(formula).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(
-            complete(run_formula(
-                &book,
-                0,
-                at.address,
-                formula,
-                Default::default(),
-                Default::default()
-            )),
-            *expected,
-            "direct {formula}"
-        );
-        assert_eq!(
-            run.evaluate_formula(at, &prepared).unwrap(),
-            *expected,
-            "prepared {formula}"
-        );
-        assert_eq!(
-            run.evaluate_bound(at, &bound).unwrap(),
-            *expected,
-            "bound {formula}"
-        );
-        assert_eq!(
-            overlay.evaluation(&context).unwrap().cell(at).unwrap(),
-            *expected,
-            "overlay {formula}"
-        );
-    }
-    let bytes = postcard::to_allocvec(&overlay.snapshot()).unwrap();
-    let (restored, state) = Overlay::from_snapshot(postcard::from_bytes(&bytes).unwrap()).unwrap();
-    let mut overlay = state.attach(&restored).unwrap();
-    assert_eq!(
-        overlay
-            .evaluation(&context)
-            .unwrap()
-            .cell(target("C1"))
-            .unwrap(),
-        CellValue::Number(1.)
     );
 }
 

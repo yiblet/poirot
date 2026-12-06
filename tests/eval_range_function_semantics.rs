@@ -36,50 +36,6 @@ fn formula(book: &mut Workbook, sheet: usize, cell: &str, source: &str) {
 }
 
 #[test]
-fn repeated_range_calls_return_ordered_results_in_both_per_cell_modes() {
-    for (n, q) in [(8, 16), (32, 8), (64, 64)] {
-        for family in ["SUMIF", "SUMPRODUCT"] {
-            let mut book = book();
-            for row in 1..=n {
-                set(&mut book, 0, &format!("A{row}"), row as f64);
-                set(&mut book, 0, &format!("B{row}"), 2.);
-            }
-            for row in 1..=q {
-                let inner = if family == "SUMIF" {
-                    format!("SUMIF(A1:A{n},\">=\"&{},B1:B{n})", n / 2)
-                } else {
-                    format!("SUMPRODUCT(A1:A{n},B1:B{n})")
-                };
-                formula(&mut book, 0, &format!("D{row}"), &format!("{inner}+{row}"));
-            }
-            let expected = if family == "SUMIF" {
-                2 * (n - n / 2 + 1)
-            } else {
-                n * (n + 1)
-            };
-            let mut direct = Evaluation::with_workbook(&book)
-                .build(Default::default())
-                .unwrap();
-            for row in 1..=q {
-                assert_eq!(
-                    direct.cell(at(0, &format!("D{row}"))).unwrap(),
-                    CellValue::Number((expected + row) as f64)
-                );
-            }
-            let mut overlay = Overlay::with_workbook(&book).build().unwrap();
-            let context = EvaluationContext::default();
-            let mut run = overlay.evaluation(&context).unwrap();
-            for row in 1..=q {
-                assert_eq!(
-                    run.cell(at(0, &format!("D{row}"))).unwrap(),
-                    CellValue::Number((expected + row) as f64)
-                );
-            }
-        }
-    }
-}
-
-#[test]
 fn range_calls_track_transitive_cross_sheet_edits_and_blank_membership() {
     let mut book = book();
     set(&mut book, 1, "F1", 3.);

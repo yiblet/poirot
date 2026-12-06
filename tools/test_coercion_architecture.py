@@ -133,24 +133,18 @@ def searchable_conversion_source(source):
     return source
 
 
-class CoercionArchitectureTests(unittest.TestCase):
-    def test_type_changes_live_in_named_coercion_helpers(self):
-        failures = []
-        crates = [ROOT / 'src/eval', ROOT / 'crates/poirot-functions/src']
-        for crate in crates:
-            for path in sorted(crate.rglob('*.rs')):
-                if any('test' in part for part in path.relative_to(crate).parts):
-                    continue
-                for line, name, reason in violations(path.read_text()):
-                    failures.append(f'{path.relative_to(ROOT)}:{line}: {name}: {reason}')
-        self.assertEqual(failures, [], '\n' + '\n'.join(failures))
-
-    def test_remaining_legacy_conversion_declarations_are_audited(self):
-        failures = []
-        for path in [*(ROOT / 'crates/poirot-functions/src').rglob('*.rs'), *(ROOT / 'src/eval').rglob('*.rs')]:
+def check_repository_coercions():
+    """Enforce conversion ownership and audit markers in production Rust sources."""
+    failures = []
+    for crate in [ROOT / 'src/eval', ROOT / 'crates/poirot-functions/src']:
+        for path in sorted(crate.rglob('*.rs')):
+            relative = path.relative_to(crate)
             if 'test' in path.name:
                 continue
             source = path.read_text()
+            if not any('test' in part for part in relative.parts):
+                for line, name, reason in violations(source):
+                    failures.append(f'{path.relative_to(ROOT)}:{line}: {name}: {reason}')
             code = production_code(source)
             for match in re.finditer(r'\bfn\s+(convert_\w+)\b', code):
                 line_start = source.rfind('\n', 0, match.start())
@@ -158,25 +152,21 @@ class CoercionArchitectureTests(unittest.TestCase):
                 adjacent = prefix[-1] if prefix else ''
                 if '// TODO(coercion-non-argument):' not in adjacent:
                     failures.append(f'{path.relative_to(ROOT)}: {match[1]} lacks adjacent audit marker')
-        self.assertEqual(failures, [], '\n' + '\n'.join(failures))
+            if 'coercion' in relative.parts or not INLINE_CHANGE.search(code):
+                continue
+            spans = list(function_spans(code))
+            for match in INLINE_CHANGE.finditer(code):
+                containing = [(name, start) for name, start, end in spans
+                              if start <= match.start() < end]
+                if containing:
+                    name = max(containing, key=lambda item: item[1])[0]
+                    if name.startswith('coerce_'):
+                        failures.append(f'{path.relative_to(ROOT)}: {name} retains an inline argument conversion')
+    if failures:
+        raise SystemExit('\n'.join(failures))
 
-    def test_migrated_argument_helpers_do_not_keep_inline_conversions(self):
-        failures = []
-        for crate in [ROOT / 'src/eval', ROOT / 'crates/poirot-functions/src']:
-            for path in crate.rglob('*.rs'):
-                if 'test' in path.name or 'coercion' in path.relative_to(crate).parts:
-                    continue
-                code = production_code(path.read_text())
-                spans = list(function_spans(code))
-                for match in INLINE_CHANGE.finditer(code):
-                    containing = [(name, start) for name, start, end in spans
-                                  if start <= match.start() < end]
-                    if containing:
-                        name = max(containing, key=lambda item: item[1])[0]
-                        if name.startswith('coerce_'):
-                            failures.append(f'{path.relative_to(ROOT)}: {name} retains an inline argument conversion')
-        self.assertEqual(failures, [], '\n' + '\n'.join(failures))
 
+class CoercionArchitectureTests(unittest.TestCase):
     def test_non_argument_todos_have_risk_ratings(self):
         todos = []
         for path in [*(ROOT / 'crates/poirot-functions/src').rglob('*.rs'), *(ROOT / 'src/eval').rglob('*.rs')]:
@@ -222,4 +212,5 @@ class CoercionArchitectureTests(unittest.TestCase):
 
 
 if __name__ == '__main__':
+    check_repository_coercions()
     unittest.main()

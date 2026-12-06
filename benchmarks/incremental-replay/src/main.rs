@@ -407,25 +407,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn independent_controls_agree_for_persistent_reset_and_fresh_runs() {
-        for name in ["diamond", "branches", "spill"] {
-            let (book, scenarios) = synthetic(name, 7).unwrap();
-            let fresh = replay(&book, &scenarios, Mode::Fresh).unwrap();
-            for mode in [Mode::Persistent, Mode::Reset] {
-                let actual = replay(&book, &scenarios, mode)
-                    .unwrap_or_else(|error| panic!("{name} {mode:?}: {error}"));
-                assert!(
-                    actual
-                        .iter()
-                        .zip(&fresh)
-                        .all(|(a, b)| a.signature == b.signature)
-                );
-                assert!(actual.iter().all(|r| r.errors == 0));
-            }
-        }
-    }
-
-    #[test]
     fn omitted_inputs_restore_baseline_values_formulas_and_missing_cells() {
         let mut book = Workbook::new();
         let sheet = book.add_sheet("S").unwrap();

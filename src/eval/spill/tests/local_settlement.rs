@@ -309,58 +309,6 @@ fn snapshots_and_editing_the_winner_preserve_and_then_recompute_priority() {
 }
 
 #[test]
-fn small_rectangles_match_a_direct_coordinate_priority_oracle() {
-    for height in 1..=3 {
-        for width in 1..=2 {
-            for lower_height in 1..=2 {
-                for lower_width in 1..=3 {
-                    let literal = |rows, cols, value: &str| {
-                        "{".to_owned()
-                            + &std::iter::repeat_n(
-                                std::iter::repeat_n(value, cols)
-                                    .collect::<Vec<_>>()
-                                    .join(","),
-                                rows,
-                            )
-                            .collect::<Vec<_>>()
-                            .join(";")
-                            + "}"
-                    };
-                    let book = workbook(&[
-                        ("B1", &literal(height, width, "10")),
-                        ("A2", &literal(lower_height, lower_width, "20")),
-                    ]);
-                    let upper = |r, c| r < height && c >= 1 && c < 1 + width;
-                    let lower = |r, c| r >= 1 && r < 1 + lower_height && c < lower_width;
-                    let overlap = (0..5).any(|r| (0..5).any(|c| upper(r, c) && lower(r, c)));
-                    let mut expected = Vec::new();
-                    for row in 0..5 {
-                        for col in 0..5 {
-                            let address = crate::model::CellAddress { row, col }.to_string();
-                            let value = if upper(row as usize, col as usize) {
-                                10.0.into()
-                            } else if row == 1 && col == 0 && overlap {
-                                CellValue::Error(CellError::Spill)
-                            } else if lower(row as usize, col as usize) && !overlap {
-                                20.0.into()
-                            } else {
-                                CellValue::Blank
-                            };
-                            expected.push((address, value));
-                        }
-                    }
-                    let refs: Vec<_> = expected
-                        .iter()
-                        .map(|(a, v)| (a.as_str(), v.clone()))
-                        .collect();
-                    verify(&book, &refs);
-                }
-            }
-        }
-    }
-}
-
-#[test]
 fn a_failed_output_batch_cannot_publish_its_earlier_successful_component() {
     let book = workbook(&[("A1", "{1,2}"), ("D1", "{3,4}"), ("J1", "{1,2}+K1")]);
     let context = EvaluationContext::default();

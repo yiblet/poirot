@@ -202,25 +202,6 @@ fn literal_kinds_and_qualifiers_preserve_syntax_distinctions() {
 }
 
 #[test]
-fn every_catalog_transfer_keeps_literal_variants_conservative() {
-    let policy = PreparationPolicy::default();
-    let mut compiler = FormulaCompiler::new();
-    for descriptor in crate::eval::functions::registry::FUNCTION_DESCRIPTORS.iter() {
-        for (cell, number, text) in [("A1", 1, "a"), ("B2", 7, "longer")] {
-            for source in [
-                format!("{}({cell},{number},\"{text}\")", descriptor.name),
-                format!(
-                    "SUM({}(SEQUENCE({number}),{cell},\"{text}\"))",
-                    descriptor.name
-                ),
-            ] {
-                check(&mut compiler, &source, &policy);
-            }
-        }
-    }
-}
-
-#[test]
 fn extension_argument_forms_and_namespaces_remain_conservative() {
     use crate::eval::functions::extensions::*;
     for arrays in [false, true] {

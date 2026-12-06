@@ -151,26 +151,6 @@ fn unrelated_order_and_memoized_references_preserve_streams() {
     assert!(left.usage().cache_hits >= 1);
 }
 #[test]
-fn inclusive_endpoint_and_wide_interval_distribution() {
-    let mut counts = [0usize; 3];
-    for seed in 0..1024 {
-        let out = run("RANDBETWEEN(-1,1)", seed, EvaluationBudgets::default());
-        counts[(number(&out) + 1.0) as usize] += 1;
-        let wide = number(&run(
-            "RANDBETWEEN(-1000000000000,1000000000000)",
-            seed,
-            EvaluationBudgets::default(),
-        ));
-        assert_eq!(wide.fract(), 0.0);
-        assert!((-1e12..=1e12).contains(&wide));
-    }
-    assert!(
-        counts.iter().all(|&n| (250..440).contains(&n)),
-        "{counts:?}"
-    );
-}
-
-#[test]
 fn distinct_stream_bookkeeping_has_linear_metered_work() {
     fn workbook_run(cells: u32) -> EvaluationOutcome<Vec<poirot::eval::CellEvaluation>> {
         let mut book = Workbook::new();

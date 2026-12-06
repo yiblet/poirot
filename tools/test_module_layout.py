@@ -673,13 +673,16 @@ def counts(entries):
     return ", ".join(f"{rule}={tally[rule]}" for rule in RULES)
 
 
-class ModuleLayoutTests(unittest.TestCase):
-    """Check the repository and the scanner rules."""
+def check_evaluator_layout():
+    """Enforce module layout on the actual evaluator."""
+    found = scan()
+    print(f"module layout violations: {counts(found)}", file=sys.stderr)
+    if found:
+        raise SystemExit("\n".join(found))
 
-    def test_eval_layout_has_no_violations(self):
-        found = scan()
-        print(f"\nmodule layout violations: {counts(found)}", file=sys.stderr)
-        self.assertEqual(found, [], "\nviolations (fix them):\n" + "\n".join(found))
+
+class ModuleLayoutTests(unittest.TestCase):
+    """Check the scanner against small source fixtures."""
 
     def rules(self, sources):
         return [entry.split(" ", 1)[0] for entry in collect(sources, "r")]
@@ -857,4 +860,5 @@ class ModuleLayoutTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    check_evaluator_layout()
     unittest.main()

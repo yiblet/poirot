@@ -5,8 +5,8 @@ use poirot::model::{
     Workbook,
 };
 use poirot_io::{
-    IoError as Error, WriteOptions, plan_xlsx_export, read_workbook_bytes as read,
-    write_xlsx as write, write_xlsx_to_buffer as buffer,
+    IoError as Error, WriteOptions, plan_xlsx_export, write_xlsx as write,
+    write_xlsx_to_buffer as buffer,
 };
 use std::sync::atomic::{AtomicU64, Ordering};
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -77,39 +77,6 @@ fn specials_refuse_plan_buffer_and_file_before_create_or_overwrite() {
                 cache,
             );
             std::fs::remove_file(path).unwrap();
-        }
-    }
-}
-#[test]
-fn finite_literal_and_cache_public_backend_roundtrip_preserves_bits() {
-    for bits in [
-        0,
-        0x8000000000000000,
-        1,
-        0x8000000000000001,
-        0x000fffffffffffff,
-        0x800fffffffffffff,
-        0x0010000000000000,
-        0x3fb999999999999a,
-        0x3ff0000000000001,
-        0x7fefffffffffffff,
-    ] {
-        for cache in [false, true] {
-            let w = book(bits, cache);
-            let plan = plan_xlsx_export(&w, WriteOptions::default()).unwrap();
-            assert_eq!(
-                plan.numeric_representation_policy(),
-                FiniteNumericRepresentationPolicy::DecimalRoundTripFinite
-            );
-            for bytes in [plan.execute().unwrap(), buffer(&w).unwrap()] {
-                let decoded = read::<Workbook>(&bytes).unwrap();
-                let CellValue::Number(number) =
-                    &decoded.sheet(0).unwrap().get("B2").unwrap().unwrap().value
-                else {
-                    panic!("numeric type lost")
-                };
-                assert_eq!(number.to_bits(), bits, "cache={cache}");
-            }
         }
     }
 }

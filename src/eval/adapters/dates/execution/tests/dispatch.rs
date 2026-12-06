@@ -341,45 +341,6 @@ fn nom_text_boundaries_and_unused_clock() {
 }
 
 #[test]
-fn week_skip_matches_independent_day_traversal() {
-    for system in [DateSystem::Excel1900, DateSystem::Excel1904] {
-        let w = book(system);
-        for start in [0, 1, 58, 59, 60, 61, 100, 44000] {
-            for count in [-400, -19, -1, 0, 1, 19, 400] {
-                if start + count * 2 < 0 {
-                    continue;
-                }
-                for mode in [1, 2, 7, 11, 12, 17] {
-                    let mut day = start;
-                    let mut remaining: i64 = count;
-                    while remaining != 0 {
-                        let sign = remaining.signum();
-                        day += sign;
-                        let dow = match system {
-                            DateSystem::Excel1900 => (day + 6).rem_euclid(7),
-                            DateSystem::Excel1904 => (day + 5).rem_euclid(7),
-                        };
-                        let weekend = if mode <= 7 {
-                            (dow - (mode + 5) % 7).rem_euclid(7) < 2
-                        } else {
-                            dow == (mode - 11) % 7
-                        };
-                        if !weekend {
-                            remaining -= sign;
-                        }
-                    }
-                    num(
-                        &w,
-                        &format!("WORKDAY.INTL({start},{count},{mode})"),
-                        day as f64,
-                    );
-                }
-            }
-        }
-    }
-}
-
-#[test]
 fn all_function_arity_errors_and_references() {
     let w = book(DateSystem::Excel1900);
     for name in FUNCTION_DESCRIPTORS

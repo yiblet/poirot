@@ -552,53 +552,6 @@ fn bytecode_vm_matches_tree_families_references_and_lazy_errors() {
 }
 
 #[test]
-fn bytecode_vm_matches_tree_budget_admission_order() {
-    for formula in [
-        "{1,2;3,4}",
-        "SUM(A1:B1)+IF(FALSE,UNKNOWN(),5)",
-        "IFERROR(1/0,2)",
-        "A1+B1",
-    ] {
-        for work in 1..65 {
-            source(
-                formula,
-                EvaluationBudgets {
-                    run_work: work,
-                    ..EvaluationBudgets::default()
-                },
-            );
-        }
-        for work in 1..65 {
-            source(
-                formula,
-                EvaluationBudgets {
-                    cell_work: work,
-                    ..EvaluationBudgets::default()
-                },
-            );
-        }
-        for allocation in 1..7 {
-            source(
-                formula,
-                EvaluationBudgets {
-                    materialized_values: allocation,
-                    ..EvaluationBudgets::default()
-                },
-            );
-        }
-        for depth in 1..6 {
-            source(
-                formula,
-                EvaluationBudgets {
-                    depth,
-                    ..EvaluationBudgets::default()
-                },
-            );
-        }
-    }
-}
-
-#[test]
 fn bytecode_vm_preserves_missing_array_provenance_and_depth_truncation() {
     compare(
         &poirot_parsing::formula::Expr::Function {

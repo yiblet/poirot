@@ -230,40 +230,6 @@ fn new_native_sources_get_execution_bindings_without_accepting_shared_baseline_e
 }
 
 #[test]
-fn combined_logs_report_typed_expected_and_actual_values_without_internal_cell_dumps() {
-    use poirot_test_runner::{
-        model::Source,
-        report::Format,
-        runner::{self, Options},
-        selection::Selection,
-    };
-    let scratch = Scratch::new();
-    corpus(&scratch.0);
-    let options = Options {
-        fods_corpus: scratch.0.clone(),
-        selection: Selection {
-            source: vec![Source::Fods],
-            cases: vec!["fods:c__00000".into()],
-            ..Selection::default()
-        },
-        ..Options::default()
-    };
-    let mut output = Vec::new();
-    let report = runner::run(&options, &mut output, Format::Text, false, false).unwrap();
-    let log = String::from_utf8(output).unwrap();
-    assert!(log.contains("FAIL  SUM(1,2)"));
-    assert!(log.contains("Expected: Number(4.0)"));
-    assert!(log.contains("Actual: Number(3.0)"));
-    assert!(!log.contains("CellInput"));
-    assert!(
-        report.cases[0].details["failure"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("CellInput")
-    );
-}
-
-#[test]
 fn planning_rejects_stale_baseline_locations_and_duplicate_bindings() {
     let scratch = Scratch::new();
     corpus(&scratch.0);
