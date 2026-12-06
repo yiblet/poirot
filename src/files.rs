@@ -1,4 +1,5 @@
 //! Excel loading, export, source metadata, and import diagnostics.
+//! The [`crate::files::delimited`] module exchanges single-sheet UTF-8 text.
 //!
 //! ```
 //! use poirot::{Workbook, files::ReadOptions};
@@ -9,12 +10,25 @@
 //! assert!(loaded.stored_cell("Data", "A1")?.is_some());
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
+//!
+//! ```
+//! use poirot::Workbook;
+//! use poirot::files::delimited::{DelimitedFormat, read_bytes_into, write_to_buffer};
+//! use poirot::files::{ReadOptions, WriteOptions};
+//!
+//! let mut book = Workbook::new();
+//! read_bytes_into(b"id,name\r\n001,Ada", DelimitedFormat::Csv, ReadOptions::default(), &mut book)?;
+//! let tsv = write_to_buffer(&book, 0, DelimitedFormat::Tsv, WriteOptions::default())?;
+//! assert_eq!(tsv, b"id\tname\r\n001\tAda\r\n");
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 use crate::model::{self, Workbook};
 use poirot_io as io;
 use std::{borrow::Cow, path::Path};
 
 pub use crate::model::{FileFormat, FileMetadata, ImportDiagnostic, ImportDiagnosticKind};
 pub use crate::xlsx_save_error::XlsxSaveError;
+pub use poirot_io::delimited;
 pub use poirot_io::opc::{ExternalRelationshipPolicy, OpcError, OpcImportPolicy};
 pub use poirot_io::{
     FiniteNumericRepresentationPolicy, IoError, IoQuotaError, IoResource, NumericFidelityError,

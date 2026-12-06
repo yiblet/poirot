@@ -102,7 +102,10 @@ pub use poirot_io::{
     WorksheetAutoFilter, WorksheetTable,
 };
 pub use poirot_io::{Cell, CellStyle, SharedFormula, SharedFormulaId};
-pub use poirot_io::{MergedRange, NamedRange};
+pub use poirot_io::{
+    ColumnWidth, FrozenPaneState, FrozenPanes, MergedRange, NamedRange, RowHeight, SavedArrayKind,
+    WorksheetLayout,
+};
 pub use workbook::Workbook;
 pub use worksheet::Worksheet;
 pub(in crate::model) use worksheet::{SavedSpillExtent, SpillCell};

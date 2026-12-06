@@ -1,5 +1,6 @@
 //! Encode Excel's stored lexical declarations and references.
 
+use super::formula::modern_stored_name;
 use crate::{AllocationError, IoError};
 use poirot_parsing::formula::{CommonFunction, Expr, LambdaForm, LetForm, TableColumns};
 
@@ -95,6 +96,7 @@ impl<'expr> StoredLocals<'expr> {
                 } else {
                     let spelling = name.as_str();
                     if CommonFunction::parse(spelling).is_none()
+                        && modern_stored_name(spelling).is_none()
                         && !spelling.starts_with("_xlfn.")
                         && self.needs_parameter_prefix(spelling)
                     {
@@ -163,5 +165,5 @@ impl<'expr> StoredLocals<'expr> {
 }
 
 fn allocation(error: std::collections::TryReserveError) -> IoError {
-    IoError::Allocation(AllocationError::SpillFormula(error))
+    IoError::Allocation(AllocationError::FormulaBindings(error))
 }

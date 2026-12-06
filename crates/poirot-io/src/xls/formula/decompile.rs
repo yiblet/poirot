@@ -43,13 +43,18 @@ fn relative(base: CellAddress, row: u16, col: u16) -> (u16, u16) {
     (row, column | (col & 0xc000))
 }
 
-/// Render a single-sheet XTI reference prefix, or `None` for external/multi-sheet XTIs.
-fn sheet_prefix(xti: u16, sheets: &[String], xtis: &[(u16, u16, u16)]) -> Option<String> {
-    let (sup, first, last) = xtis.get(xti as usize)?;
-    if *sup != 0 || first != last {
+/// Render a local single-sheet XTI reference prefix using its SupBook (MS-XLS 2.5.344).
+fn sheet_prefix(
+    xti: u16,
+    sheets: &[String],
+    xtis: &[(u16, u16, u16)],
+    addins: &AddIns,
+) -> Option<String> {
+    let &(sup, first, last) = xtis.get(usize::from(xti))?;
+    if !addins.is_internal(sup) || first != last {
         return None;
     }
-    let sheet = sheets.get(*first as usize)?;
+    let sheet = sheets.get(usize::from(first))?;
     Some(format!("'{}'!", sheet.replace('\'', "''")))
 }
 
@@ -262,7 +267,7 @@ pub(in crate::xls) fn formula_with_addins(
             }
             0x24 | 0x25 | 0x2c | 0x2d | 0x3a | 0x3b => {
                 let prefix = if id >= 0x3a {
-                    let Some(prefix) = sheet_prefix(word(&mut b)?, sheets, xtis) else {
+                    let Some(prefix) = sheet_prefix(word(&mut b)?, sheets, xtis, addins) else {
                         return Ok(None);
                     };
                     prefix
@@ -299,7 +304,7 @@ pub(in crate::xls) fn formula_with_addins(
             // PtgRefErr/PtgAreaErr and their 3-D forms keep unused location bytes.
             0x2a | 0x2b | 0x3c | 0x3d => {
                 let prefix = if id >= 0x3c {
-                    let Some(prefix) = sheet_prefix(word(&mut b)?, sheets, xtis) else {
+                    let Some(prefix) = sheet_prefix(word(&mut b)?, sheets, xtis, addins) else {
                         return Ok(None);
                     };
                     prefix

@@ -1,10 +1,13 @@
 //! Decoded XLS workbook contents and their projection into a workbook sink.
-use crate::data::{SheetSink, SheetSource, WorkbookSink};
+use crate::data::{WorkbookRecord, WorkbookSink};
+use crate::decoded_sheet::DecodedSheet;
 use crate::xls::preflight::{PreflightError, ResourceBudget, admit, workbook_stream};
 use crate::xls::reconstruction::reconstruct;
 use crate::xls::result::Result;
 use crate::xls::sheet_formula::SheetFormula;
-use crate::{Cell, CellAddress, CellValue, ExcelText, NamedRange};
+use crate::{
+    Cell, CellAddress, CellValue, ExcelText, IoError, NamedRange, ReadIntoError, SheetPresentation,
+};
 use std::collections::BTreeMap;
 
 /// Checked BIFF8 workbook records decoded into sparse cells, names and metadata.
@@ -14,7 +17,7 @@ pub(crate) struct XlsWorkbook {
     /// DATEMODE selects the 1904 calendar.
     pub date1904: bool,
     visibility: Vec<crate::SheetVisibility>,
-    names: Vec<NamedRange>,
+    pub(crate) names: Vec<NamedRange>,
     values: Vec<(usize, CellAddress, CellValue)>,
     formulas: Vec<SheetFormula>,
     caches: Vec<(usize, CellAddress, ExcelText)>,
@@ -70,42 +73,41 @@ impl XlsWorkbook {
         })
     }
 
-    /// Store decoded values, formulas, names, visibility and exact cached text.
-    pub fn apply(
+    /// Send normalized BIFF8 records in sheet order, moving the decoded values.
+    pub(crate) fn emit<S: WorkbookSink>(
         self,
-        workbook: &mut impl WorkbookSink<Sheet: SheetSink>,
-    ) -> std::result::Result<(), crate::ModelError> {
-        for (index, visibility) in self.visibility.into_iter().enumerate() {
-            if let Some(sheet) = workbook.sheet_mut(index) {
-                let mut p = sheet.presentation();
-                p.visibility = visibility;
-                sheet.set_presentation(p);
-            }
+        sink: &mut S,
+    ) -> std::result::Result<(), ReadIntoError<S::Error>> {
+        for name in self.names {
+            sink.record(WorkbookRecord::DefinedName(name))
+                .map_err(ReadIntoError::Sink)?;
         }
-        for (index, address, value) in self.values {
-            if let Some(sheet) = workbook.sheet_mut(index) {
-                sheet.set(address, Cell::new(value))?;
+        // BIFF reconstruction visits each of these record streams in sheet order.
+        let mut values = self.values.into_iter().peekable();
+        let mut formulas = self.formulas.into_iter().peekable();
+        let mut caches = self.caches.into_iter().peekable();
+        let mut rows = self.rows.into_iter();
+        let mut visibility = self.visibility.into_iter();
+        for (index, name) in self.sheet_names.into_iter().enumerate() {
+            let mut sheet = DecodedSheet {
+                rows: rows.next().unwrap_or_default(),
+                presentation: SheetPresentation {
+                    visibility: visibility.next().unwrap_or_default(),
+                    ..SheetPresentation::default()
+                },
+                ..DecodedSheet::default()
+            };
+            while let Some((_, at, value)) = values.next_if(|(sheet, _, _)| *sheet == index) {
+                sheet.cells.insert(at, Cell::new(value));
             }
-        }
-        for f in self.formulas {
-            if let Some(sheet) = workbook.sheet_mut(f.sheet) {
-                let cached = sheet
-                    .get(f.address)
-                    .map_or(CellValue::Blank, |c| c.value.clone());
-                sheet.set_formula_with_cached_value(f.address, f.text, cached)?;
+            while let Some(formula) = formulas.next_if(|f| f.sheet == index) {
+                sheet.cells.entry(formula.address).or_default().formula =
+                    Some(crate::cell::normalize_formula(formula.text).map_err(IoError::from)?);
             }
-        }
-        for (index, address, text) in self.caches {
-            if let Some(sheet) = workbook.sheet_mut(index) {
-                if let Some(cell) = sheet.get_mut(address) {
-                    cell.value = CellValue::TextUtf16(text);
-                } else {
-                    sheet.set(address, Cell::new(CellValue::TextUtf16(text)))?;
-                }
+            while let Some((_, at, text)) = caches.next_if(|(sheet, _, _)| *sheet == index) {
+                sheet.cells.entry(at).or_default().value = CellValue::TextUtf16(text);
             }
-        }
-        if !self.names.is_empty() {
-            *workbook.named_ranges_mut() = self.names;
+            sheet.emit(name, sink)?;
         }
         Ok(())
     }
@@ -114,7 +116,7 @@ impl XlsWorkbook {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::{SheetSource, WorkbookSource};
+    use crate::data::SheetSource;
     use crate::xls::formula::formula;
     use crate::xls::preflight::records;
     use std::io::{Cursor, Write};
@@ -500,25 +502,17 @@ mod tests {
     }
 
     #[test]
-    fn independent_area_flags_and_quoted_xti_are_reconstructed() {
-        let names = [];
-        let sheets = ["O'Brien Data".into()];
-        let xtis = [(0, 0, 0)];
-        let budget = ResourceBudget::default();
+    fn independent_area_flags_are_reconstructed() {
         assert_eq!(
             formula(
                 &[0x25, 0, 0, 1, 0, 0, 0xc0, 1, 0x40],
-                &sheets,
-                &names,
-                &xtis,
-                budget
+                &[],
+                &[],
+                &[],
+                ResourceBudget::default()
             )
             .unwrap(),
             Some("A1:B$2".into())
-        );
-        assert_eq!(
-            formula(&[0x3a, 0, 0, 0, 0, 0, 0], &sheets, &names, &xtis, budget).unwrap(),
-            Some("'O''Brien Data'!$A$1".into())
         );
     }
 

@@ -48,11 +48,11 @@ impl<'s, 'a> ResultProjection<'s, 'a> {
                 .checked_sub(address.col)
                 .and_then(|n| n.checked_add(1))
                 .ok_or(EvaluationError::StalePlan)? as usize;
-            let shape = Shape {
+            let destination = Shape {
                 rows: height,
                 columns: width,
             };
-            let rows = self.fixed_array_values(sheet, address, value, shape)?;
+            let rows = self.fixed_array_values(sheet, address, value, destination)?;
             return SpillPublisher::new(self.session).stage(sheet, address, rows);
         }
         let area_reference = match &value {
@@ -99,7 +99,7 @@ impl<'s, 'a> ResultProjection<'s, 'a> {
         Ok(result)
     }
 
-    /// Materialize only the authored rectangle and fill unused array members with #N/A.
+    /// Clip the result to the authored rectangle and fill unused members with #N/A.
     fn fixed_array_values(
         &mut self,
         sheet: usize,
@@ -108,8 +108,8 @@ impl<'s, 'a> ResultProjection<'s, 'a> {
         destination: Shape,
     ) -> EvalResult<crate::eval::values::ArrayView> {
         let (value, shape) = match Shape::inspect(&value) {
-            Some(shape) => (value, shape),
-            None => (
+            Some(shape) if !matches!(value, Value::Missing) => (value, shape),
+            _ => (
                 Value::Scalar(self.finish_expression(sheet, address, value)?),
                 Shape {
                     rows: 1,

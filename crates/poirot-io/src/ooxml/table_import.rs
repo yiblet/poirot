@@ -1,98 +1,80 @@
 //! Resolve worksheet-owned table parts and restore their modeled metadata.
 
 use super::package::ImportPackage;
-use super::text;
-use super::xml::{attr, xml};
+use super::xml::{attr, children, ns_text, xml};
 use crate::opc::{OpcError, OpcImportPolicy};
+use crate::spreadsheet_string::decode_attribute;
 use crate::{
     CalculatedColumnFormula, CellAddress, ImportDiagnostic, ImportDiagnosticKind, IoError,
     ModelError, TableAutoFilter, TableColumn, TableFilterColumn, TableFilterValues, TableStyleInfo,
-    TotalsRowFormula, TotalsRowFunction, WorksheetTable,
+    TotalsRowFormula, TotalsRowFunction, WorksheetTable, XmlCodecError,
 };
 use quick_xml::{
     NsReader,
     events::{BytesStart, Event},
-    name::ResolveResult,
+    name::{QName, ResolveResult},
 };
 use std::collections::HashSet;
 
 const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const RELATIONSHIPS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 
-/// Read modeled tables from the worksheet's declared relationships.
+/// Read the relationship IDs in the worksheet's tableParts element.
+pub(super) fn read_table_ids(
+    reader: &mut NsReader<&[u8]>,
+    element: &BytesStart<'_>,
+) -> Result<Vec<String>, IoError> {
+    let count = attr(element, "count")?
+        .map(|value| value.parse::<usize>().map_err(|_| invalid("tableParts")))
+        .transpose()?;
+    let mut ids = Vec::new();
+    let mut unique = HashSet::new();
+    children(reader, |reader, part| {
+        if part.local_name().as_ref() == "tablePart" {
+            let mut id = None;
+            for entry in part.attributes() {
+                let entry = entry.map_err(xml)?;
+                let (namespace, local) = reader.resolver().resolve_attribute(entry.key);
+                if local.as_ref() == "id"
+                    && matches!(namespace, ResolveResult::Bound(n) if n.as_ref() == RELATIONSHIPS)
+                {
+                    id = Some(
+                        entry
+                            .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                            .map_err(xml)?
+                            .into_owned(),
+                    );
+                }
+            }
+            let id = id
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| invalid("tablePart"))?;
+            if !unique.insert(id.clone()) {
+                return Err(IoError::Opc(OpcError::DuplicateIdentity { identity: id }));
+            }
+            ids.push(id);
+        }
+        reader.read_to_end(part.name()).map_err(xml)?;
+        Ok(())
+    })?;
+    if count.is_some_and(|count| count != ids.len()) {
+        return Err(invalid("tableParts").into());
+    }
+    Ok(ids)
+}
+
+/// Resolve modeled tables from their worksheet-local relationship IDs.
 pub(crate) fn read_sheet_tables(
     package: &mut ImportPackage<'_>,
     owner: &str,
-    worksheet: &[u8],
+    ids: Vec<String>,
     policy: OpcImportPolicy,
     warnings: &mut Vec<ImportDiagnostic>,
 ) -> Result<Vec<WorksheetTable>, IoError> {
-    let mut reader = NsReader::from_reader(worksheet);
-    reader.config_mut().expand_empty_elements = true;
-    let mut ids = Vec::new();
-    let mut unique = HashSet::new();
-    let mut depth = 0usize;
-    let mut seen_parts = false;
-    let mut in_parts = false;
-    let mut count = None;
-    loop {
-        match reader.read_event().map_err(xml)? {
-            Event::Start(element) => {
-                let (namespace, _) = reader.resolver().resolve_element(element.name());
-                let in_main = matches!(namespace, ResolveResult::Bound(n) if n.as_ref() == MAIN);
-                if in_main && depth == 1 && element.local_name().as_ref() == "tableParts" {
-                    if seen_parts {
-                        return Err(invalid(owner).into());
-                    }
-                    seen_parts = true;
-                    in_parts = true;
-                    count = attr(&element, "count")?
-                        .map(|value| value.parse::<usize>().map_err(|_| invalid(owner)))
-                        .transpose()?;
-                }
-                if in_main && in_parts && depth == 2 && element.local_name().as_ref() == "tablePart"
-                {
-                    let mut id = None;
-                    for entry in element.attributes() {
-                        let entry = entry.map_err(xml)?;
-                        let (namespace, local) = reader.resolver().resolve_attribute(entry.key);
-                        if local.as_ref() == "id"
-                            && matches!(namespace, ResolveResult::Bound(n) if n.as_ref() == RELATIONSHIPS)
-                        {
-                            id = Some(
-                                entry
-                                    .normalized_value(quick_xml::XmlVersion::Implicit1_0)
-                                    .map_err(xml)?
-                                    .into_owned(),
-                            );
-                        }
-                    }
-                    let id = id
-                        .filter(|id| !id.is_empty())
-                        .ok_or_else(|| invalid(owner))?;
-                    if !unique.insert(id.clone()) {
-                        return Err(IoError::Opc(OpcError::DuplicateIdentity { identity: id }));
-                    }
-                    ids.push(id);
-                }
-                depth = depth.saturating_add(1);
-            }
-            Event::End(_) => {
-                depth = depth.saturating_sub(1);
-                if depth == 1 {
-                    in_parts = false;
-                }
-            }
-            Event::Eof => break,
-            _ => {}
-        }
-    }
-    if seen_parts && (depth != 0 || count.is_some_and(|count| count != ids.len())) {
-        return Err(invalid(owner).into());
-    }
     if ids.is_empty() {
         return Ok(Vec::new());
     }
+    let unique: HashSet<_> = ids.iter().map(String::as_str).collect();
     let relationships = package.relationships(owner, warnings, policy, |id| unique.contains(id))?;
     ids.into_iter()
         .map(|id| {
@@ -137,7 +119,10 @@ fn decode_table(
                     (0, "table", true) if table.is_none() => {
                         let display_name = escaped_attr(&element, "displayName", path)?
                             .ok_or_else(|| invalid(path))?;
-                        let name = escaped_attr(&element, "name", path)?;
+                        // MS-OE376 uses displayName for an absent or empty alias.
+                        // https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oe376/fc710e57-479a-46df-adbf-e2331cbd75d4
+                        let name =
+                            escaped_attr(&element, "name", path)?.filter(|name| !name.is_empty());
                         let range = required(&element, "ref", path)?;
                         let (first, last) = range.split_once(':').unwrap_or((&range, &range));
                         table = Some(WorksheetTable {
@@ -238,7 +223,7 @@ fn decode_table(
                         }
                         column.calculated_formula = Some(CalculatedColumnFormula {
                             array: flag(&element, "array", path)?,
-                            text: formula_text(&mut reader, path)?,
+                            text: formula_text(&mut reader, element.name(), path)?,
                         });
                         omitted |= unmodeled_attributes(&element, &["array", "xml:space"])?;
                         continue;
@@ -253,7 +238,7 @@ fn decode_table(
                         }
                         column.totals_formula = Some(TotalsRowFormula {
                             array: flag(&element, "array", path)?,
-                            text: formula_text(&mut reader, path)?,
+                            text: formula_text(&mut reader, element.name(), path)?,
                         });
                         omitted |= unmodeled_attributes(&element, &["array", "xml:space"])?;
                         continue;
@@ -309,13 +294,9 @@ fn escaped_attr(
     key: &str,
     path: &str,
 ) -> Result<Option<String>, IoError> {
-    let mut value = attr(element, key)?;
-    if let Some(value) = &mut value
-        && value.contains("_x")
-    {
-        *value = text::decode(value).to_utf8().map_err(|_| invalid(path))?;
-    }
-    Ok(value)
+    attr(element, key)?
+        .map(|value| decode_attribute(value, |_| invalid(path).into()))
+        .transpose()
 }
 
 /// Read a mandatory nonempty attribute.
@@ -385,26 +366,19 @@ fn flag(element: &BytesStart<'_>, key: &str, path: &str) -> Result<Option<bool>,
 }
 
 /// Read text-only formula definitions while decoding predefined XML entities.
-fn formula_text(reader: &mut NsReader<&[u8]>, path: &str) -> Result<String, IoError> {
-    let mut text = String::new();
-    loop {
-        match reader.read_event().map_err(xml)? {
-            Event::Text(value) => text.push_str(&value.xml10_content()),
-            Event::CData(value) => text.push_str(&value.xml10_content()),
-            Event::GeneralRef(reference) => {
-                if let Some(value) = reference.resolve_char_ref().map_err(xml)? {
-                    text.push(value);
-                } else {
-                    let value = quick_xml::escape::resolve_predefined_entity(reference.as_ref())
-                        .ok_or_else(|| invalid(path))?;
-                    text.push_str(value);
-                }
-            }
-            Event::End(_) => return Ok(text),
-            Event::Comment(_) | Event::PI(_) => {}
-            _ => return Err(invalid(path).into()),
-        }
-    }
+fn formula_text(
+    reader: &mut NsReader<&[u8]>,
+    name: QName<'_>,
+    path: &str,
+) -> Result<String, IoError> {
+    ns_text(reader, name).map_err(|error| match error {
+        IoError::Xml(
+            XmlCodecError::UnexpectedSpreadsheetTextContent { .. }
+            | XmlCodecError::UnknownSpreadsheetTextEntity { .. }
+            | XmlCodecError::TruncatedSpreadsheetElement,
+        ) => invalid(path).into(),
+        error => error,
+    })
 }
 
 /// Return whether a direct filter child has the SpreadsheetML namespace and name.
@@ -512,7 +486,7 @@ fn read_filter_values(
                     .values
                     .push(escaped_attr(&element, "val", path)?.ok_or_else(|| invalid(path))?);
                 lost |= unmodeled_attributes(&element, &["val"])?;
-                lost |= !reader.read_to_end(element.name()).map_err(xml)?.is_empty();
+                lost |= filter_has_content(reader, element.name(), path)?;
             }
             Event::Start(element) => {
                 lost = true;
@@ -522,5 +496,37 @@ fn read_filter_values(
             Event::Eof => return Err(invalid(path).into()),
             _ => {}
         }
+    }
+}
+
+/// Consume one value criterion, detecting content beyond XML formatting.
+fn filter_has_content(
+    reader: &mut NsReader<&[u8]>,
+    name: QName<'_>,
+    path: &str,
+) -> Result<bool, IoError> {
+    let whitespace = |character| matches!(character, ' ' | '\t' | '\r' | '\n');
+    let mut content = false;
+    loop {
+        content |= match reader.read_event().map_err(xml)? {
+            Event::Text(value) => !value.as_ref().chars().all(whitespace),
+            Event::CData(value) => !value.as_ref().chars().all(whitespace),
+            Event::GeneralRef(reference) => match reference.resolve_char_ref().map_err(xml)? {
+                Some(character) => !whitespace(character),
+                None if quick_xml::escape::resolve_predefined_entity(reference.as_ref())
+                    .is_some() =>
+                {
+                    true
+                }
+                None => return Err(invalid(path).into()),
+            },
+            Event::Comment(_) | Event::PI(_) => false,
+            Event::Start(element) => {
+                reader.read_to_end(element.name()).map_err(xml)?;
+                true
+            }
+            Event::End(end) if end.name() == name => return Ok(content),
+            _ => return Err(invalid(path).into()),
+        };
     }
 }

@@ -417,7 +417,8 @@ impl Workbook {
     ///
     /// If calculation fails, none of the calculated values are written. Edits made
     /// before this call remain. Spreadsheet errors such as `#DIV/0!` are stored as
-    /// cell values and do not make this method return an error.
+    /// cell values and do not make this method return an error. Fixed legacy arrays
+    /// calculate within their declared rectangles.
     pub fn recalculate(&mut self) -> Result<(), CalculationError> {
         self.recalculate_with_context(crate::calculation::EvaluationContext::default())
     }
@@ -505,8 +506,8 @@ impl Workbook {
             }
             prepared.entry(sheet).or_default().insert(address, cell);
         }
-        // All fallible work precedes publication. Each changed sheet's saved
-        // spill index is scanned once, rather than once per replacement.
+        // All fallible work precedes publication. Inspect saved spill children
+        // once per changed sheet, rather than once per replacement.
         for (index, cells) in prepared {
             // SAFETY: Each index was checked against self.sheets.len() above. No sheets
             // are added or removed between validation and this lookup.
@@ -628,9 +629,9 @@ impl Workbook {
             } => {
                 let worksheet = self.change_sheet(sheet)?;
                 let kind = worksheet
-                    .array_formula_kind(anchor)
-                    .unwrap_or(super::ArrayFormulaKind::Dynamic);
-                if kind == super::ArrayFormulaKind::Fixed
+                    .saved_array_kind(anchor)
+                    .unwrap_or(super::SavedArrayKind::Dynamic);
+                if kind == super::SavedArrayKind::Fixed
                     && worksheet.spill_extent(anchor) != Some(last)
                 {
                     return Err(io::ModelError::InvalidSpillExtent { anchor, last }.into());

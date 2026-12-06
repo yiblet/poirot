@@ -105,7 +105,9 @@ authored source remains portable.
 | Worksheet spills and `#` references | Tracks spill ranges across edits and removes obsolete spill cells. Formulas and nonblank cells block spills. Multi-cell spills also fail if the output range intersects a worksheet table or merged cells. Competing spills favor the top-left anchor (row, then column); agreement with Excel for that priority is unverified. | [Spill tests](https://github.com/yiblet/poirot/blob/master/tests/dynamic_spills.rs), [spill-reference tests](https://github.com/yiblet/poirot/blob/master/tests/eval_spill_references.rs) |
 | Explicit `@` and scalar array results | `@A1:A3` selects the cell in the formula's row. `ArrayResultPolicy::ScalarIntersection` returns a scalar final result while preserving intermediate arrays. | [Array policy](../src/eval/config/array_result_policy.rs) |
 | Shared formulas | Imported shared formulas become independent, complete formula strings. Replacing the original anchor does not change its former followers. | [Shared-formula tests](https://github.com/yiblet/poirot/blob/master/tests/shared_formula_lifecycle.rs) |
-| Legacy Ctrl+Shift+Enter arrays | XLSX retains the authored range, truncates excess output, and fills remaining cells with `#N/A` under the default evaluation policy. BIFF8 XLS retains saved values when formula tokens cannot be decoded. | [Fixed-array tests](https://github.com/yiblet/poirot/blob/master/tests/io_fresh_package.rs) |
+| Legacy Ctrl+Shift+Enter arrays | XLSX preserves the source, declared rectangle, and saved results. Default calculation clips results to that rectangle and fills unused cells with `#N/A`. `ScalarIntersection` and `TrustSaved` do not support fixed arrays. | [File-loss table](#known-incompatibilities) |
+| External workbooks | Linked workbooks are not loaded or calculated. | [Reference failure tests](https://github.com/yiblet/poirot/blob/master/tests/eval_reference_host_contracts.rs) |
+| Iterative circular calculation | Unsupported. Recursive cell reads can produce `#REF!`; circular spill dependencies can stop evaluation. | [Cell execution](../src/eval/session/cells/cell_attempt.rs) |
 | Custom functions | Applications can register functions without replacing builtins. | [Custom functions](../README.md#calculate-the-way-your-application-needs) |
 | Excel application features | Excel add-ins, VBA, application automation, PivotTable calculation and what-if data tables are unsupported. | — |
 
@@ -186,8 +188,9 @@ remains unverified.
 
 ## File support and preservation
 
-Poirot detects XLSX and XLS from file contents. Saving creates a new XLSX package
-with the supported content below; original XML and unmodeled features are omitted.
+Poirot detects XLSX and XLS from file contents. XLSX export creates a fresh
+package from supported content. Use `poirot::files::delimited` to select CSV or
+TSV explicitly.
 
 | Format | Read | Write | Limits |
 | --- | --- | --- | --- |
@@ -195,11 +198,18 @@ with the supported content below; original XML and unmodeled features are omitte
 | XLS (BIFF8, Excel 97–2003) | Yes | No | Reads scalar values, supported formula tokens and saved results; styles and number formats are not decoded. |
 | XLS (BIFF5/7 or earlier) | No | No | Import refuses the file. |
 | Encrypted XLS/XLSX | No | No | No decryption support. |
+| CSV and TSV (UTF-8) | Yes | Yes | One sheet of text on import and stored scalar values on export. |
 | Native snapshot | Yes | Yes | Poirot-only state; not an Excel interchange format. |
 
-Reading and saving use stored formula results without recalculating them. Call
-`Workbook::recalculate()` before saving when you need current results throughout
-the workbook; calculating selected outputs leaves other saved results unchanged.
+Reading and saving use stored formula results. `Workbook::recalculate()` updates
+results throughout a workbook with supported formulas. Calculating selected
+outputs leaves other saved results intact.
+
+CSV and TSV import literal fields as text, including numbers, leading zeroes and
+formula-like strings. Quoted empty fields become empty text. Unquoted empty
+fields leave cells absent, while blank lines retain row presence. The writer
+exports one selected sheet and uses the saved result of each formula. Styles,
+formulas and workbook metadata are outside the delimited file contract.
 
 XLSX imports and exports preserve cell fonts, pattern fills, four-sided borders,
 common alignment and number-format strings, including styled blanks. Theme and
@@ -216,33 +226,51 @@ Custom table-style
 definitions, other filter criteria, sort state, and table extensions are outside
 this preservation scope. A worksheet containing tables cannot be duplicated.
 
-XLSX saves preserve imported merged ranges.
-
+An empty or absent internal table name uses its display name. An XLSX save
+rejects table display names that match a workbook or sheet-local defined name
+under Poirot's identifier comparison policy.
 Worksheet-level AutoFilter ranges, controls, and value-list and blank criteria
 round-trip separately from table filters. Poirot saves the source rows’ visibility
 and does not apply worksheet-level criteria to recalculate which rows are hidden.
 
 Use `Worksheet::grow_table_rows` to append data rows to an imported table. The
-edit preserves styled blanks, fills ordinary calculated columns using the
-first data row as the formula origin, and extends any filter that reaches the
-current table bottom. Growth requires space free of cell content, other tables
-and saved spills. The edit rejects tables with totals rows, array-style
-calculated columns, or a filter that ends above the table bottom. Ordinary cell
-edits leave table bounds as authored. After growth, start a new evaluation or
-overlay to read the expanded layout.
+edit preserves styled blanks, fills ordinary calculated columns using the first
+data row as the formula origin, and extends any filter that reaches the table
+bottom or ends immediately before its insert placeholder. Growth requires space
+free of cell content, other tables, and saved spills. It rejects tables with
+totals rows or array-style calculated columns. Ordinary cell edits leave table
+bounds as authored. After growth, start a new evaluation or overlay to read the
+expanded layout.
+
+XLSX preserves frozen panes in the primary view, explicit row heights and
+column widths, and merged ranges. Use `Worksheet::layout` and
+`Worksheet::set_layout` to inspect or edit these sparse records. Merges
+preserve file layout and block dynamic arrays from spilling across merged cells.
+
+XLSX import omits unreferenced fonts with unsupported indexed colors and reports
+the loss. A cell or named-style format that references such a font produces an
+`InvalidIndexedColor` error.
 
 Inspect `Workbook::file_metadata.import_warnings` for content that import changed
 or omitted. Some losses have no warning; check the table below before relying on
 an exported copy.
+
+XLSX saves use Excel's stored spelling for recognized future functions in cell
+formulas, defined names and table formulas.
+Worksheet and defined-name attributes use SpreadsheetML escaping to preserve
+literal escape sequences and whitespace.
 
 Input size quotas default to unlimited. Set import limits with `Workbook::load()`
 and `files::ReadOptions` or `files::ResourceBudget`; configure export limits with
 `files::WriteOptions`. See [resource configuration](resources.md) for defaults and
 failure types.
 
-Native snapshots retain source and calculation state. Older source schemas are
-refused; preparation from an older engine revision is discarded, or refused under
-`RequireCompatible`. See [restoring native state](evaluation.md#restore-native-state).
+Native snapshots retain source and calculation state. Source schemas 8, 9 and
+12–14 restore with empty worksheet layout. Schema 8 retains its dynamic-array
+behavior. Schema 14 retains the table totals settings from earlier exports.
+Schema 17 restores worksheet filters, merged ranges, and fixed-array geometry.
+Prepared data from a different source schema or engine revision is discarded, or refused under `RequireCompatible`. See
+[restoring native state](evaluation.md#restore-native-state).
 
 ### Known incompatibilities
 
@@ -255,11 +283,17 @@ encryption failures have a `BiffRepresentationError` source. Encrypted XLSX uses
 | XLS from Excel 5.0/95 (BIFF5/7) or earlier | Refuses the file. | `BiffRepresentationError::UnsupportedBiffVersion` |
 | Encrypted XLS (XOR, RC4 or CryptoAPI), including files encrypted with Excel's default password | Refuses the file; Poirot does not decrypt. | `BiffRepresentationError::EncryptedXls` |
 | Password-protected (encrypted) XLSX | Refuses the file; Poirot does not decrypt. | `PreflightError::EncryptedXlsx` |
-| Saving as XLS | Not available; every save writes XLSX. | No XLS save API |
+| Saving as XLS | Legacy XLS is input-only. | No XLS save API |
+| XLS worksheet layout | Omits freeze panes, dimensions and merged ranges. | Warning: `XLS charts, macros, drawings, rich styles, ...` |
 | XLS styles and number formats | Not decoded; cells import with the default style. | Warning: `XLS raw number formats are not retained; ...` |
 | XLS formula tokens Poirot cannot decode, including legacy array formulas entered with Ctrl+Shift+Enter | Keeps the saved value without a formula. | Warning: `Unsupported BIFF formula tokens on sheet N at <cell>` (`N` counts from 0) |
-| Shared formulas | Every cell gets an independent formula. Saves write independent formulas unless you supply shared provenance. | No warning |
-| Charts, drawings, macros, conditional formats, data validation, external links, merged cells and other unmodeled parts | Omitted. Original XML and unknown attributes are not kept. | Warning: `XLSX charts, macros, drawings, ...` or `XLS charts, macros, drawings, rich styles, ...` |
+| XLSX legacy array formulas (Ctrl+Shift+Enter) | Preserves the anchor formula, fixed extent and saved results on read and save. | The `ScalarIntersection` and `TrustSaved` policies return `FixedArrayEvaluation` when they need the fixed array. |
+| XLSX worksheet dimensions | Reads cell coordinates from the required `sheetData` element. The optional `dimension` hint is ignored. | `WorkbookReadError::MissingWorksheetData` when `sheetData` is absent |
+| Shared formulas | Resolves each worksheet-local group from its master cell's actual position and imports independent formulas. A present `ref` identifies the master even if its range is empty, stale or malformed. Saves write independent formulas unless you supply shared provenance. | A missing or duplicate master is a read error. Relative references that leave the grid become `#REF!`. |
+| XML characters in XLSX exports | Validates cell formulas and defined-name captions and formulas before writing. Cell values retain Excel's UTF-16 escape support. | An invalid XML character in a cell formula or defined name returns `IoError::Unsupported`. |
+| Charts, drawings, macros, conditional formats, data validation, external links and other unmodeled parts | Omitted. Original XML and unknown attributes are not kept. | Warning: `XLSX charts, macros, drawings, ...` or `XLS charts, macros, drawings, rich styles, ...` |
+| Movable split panes and additional worksheet views (XLSX) | Keeps frozen panes from the primary view. | Warning when omitting a pane |
+| Column hiding, grouping and best fit (XLSX) | Keeps explicit widths. | Warning when omitting a column setting |
 | Gradient fills, diagonal borders, named styles and row/column style inheritance (XLSX) | Omitted or flattened into cell styles. | Warning: `Unsupported XLSX style records omitted ...` or `XLSX row/column style inheritance is omitted` |
 | Rich text runs | Imported as plain text. | No separate warning |
 | Print areas and print titles (XLSX) | Omitted. | No warning |

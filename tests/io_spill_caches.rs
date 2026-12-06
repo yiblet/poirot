@@ -63,7 +63,7 @@ fn dynamic_metadata_typed_children_and_blank_source_style_roundtrip() {
     assert_eq!(source.style.number_format.as_deref(), Some("0.00"));
 }
 #[test]
-fn modern_error_values_and_formula_caches_survive_backend_adaptation() {
+fn modern_error_values_and_formula_caches_survive_import() {
     let mut book = Workbook::new();
     let sheet = book.add_sheet("S").unwrap();
     sheet

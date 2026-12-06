@@ -1,14 +1,14 @@
 //! Recover the reason for saved row hiding when a table selection establishes it.
 
-use crate::data::SheetSink;
-use crate::{CellAddress, CellValue, ModelError, RowVisibility};
+use crate::decoded_sheet::DecodedSheet;
+use crate::{CellAddress, CellValue, RowVisibility};
 use std::collections::{BTreeSet, HashSet};
 
 /// Mark saved hidden rows known to fail a supported table value-list selection.
-pub(crate) fn recover_table_filtered_rows(sheet: &mut impl SheetSink) -> Result<(), ModelError> {
+pub(crate) fn recover_table_filtered_rows(sheet: &mut DecodedSheet) {
     let mut excluded = BTreeSet::new();
     let mut hidden = None;
-    for table in sheet.tables() {
+    for table in &sheet.tables {
         let Some(filter) = &table.auto_filter else {
             continue;
         };
@@ -42,15 +42,16 @@ pub(crate) fn recover_table_filtered_rows(sheet: &mut impl SheetSink) -> Result<
             };
             let hidden = hidden.get_or_insert_with(|| {
                 sheet
-                    .row_indices()
-                    .filter(|&row| sheet.row_visibility(row).manually_hidden)
+                    .rows
+                    .iter()
+                    .filter_map(|(&row, visibility)| visibility.manually_hidden.then_some(row))
                     .collect::<Vec<_>>()
             });
             let start = hidden.partition_point(|&row| row < first_row);
             let end = hidden.partition_point(|&row| row <= last_row);
             for &row in hidden.get(start..end).unwrap_or_default() {
                 let address = CellAddress { row, col };
-                let cell = sheet.get(address);
+                let cell = sheet.cells.get(&address);
                 // An empty formula cache can mean that the filter value was never saved.
                 if cell.is_some_and(|cell| cell.formula.is_some() && cell.value == CellValue::Blank)
                 {
@@ -64,15 +65,14 @@ pub(crate) fn recover_table_filtered_rows(sheet: &mut impl SheetSink) -> Result<
         }
     }
     for row in excluded {
-        sheet.set_row_visibility(
+        sheet.rows.insert(
             row,
             RowVisibility {
                 manually_hidden: false,
                 filtered_out: true,
             },
-        )?;
+        );
     }
-    Ok(())
 }
 
 /// Compare unformatted ASCII text and blanks with an ASCII selection.

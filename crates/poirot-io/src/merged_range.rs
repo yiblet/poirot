@@ -1,35 +1,45 @@
 use crate::{CellAddress, ModelError};
+use serde::{Deserialize, Serialize};
 
-/// An inclusive rectangular region whose cells Excel displays as one.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+/// The inclusive rectangular footprint of a worksheet merge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MergedRange {
-    /// Upper-left coordinate of the merge.
-    pub first: CellAddress,
-    /// Lower-right coordinate of the merge.
-    pub last: CellAddress,
+    first: CellAddress,
+    last: CellAddress,
 }
 
 impl MergedRange {
-    /// Check that ranges cover at least two cells and never overlap one another.
-    pub fn validate_all(ranges: &[Self]) -> Result<(), ModelError> {
-        let mut rectangles = Vec::new();
-        for range in ranges {
-            range.first.validate()?;
-            range.last.validate()?;
-            if range.first.row > range.last.row
-                || range.first.col > range.last.col
-                || range.first == range.last
-            {
-                return Err(ModelError::InvalidMergedRanges);
-            }
-            rectangles.push((range.first, range.last));
-        }
-        if !crate::range_geometry::sort_disjoint(&mut rectangles) {
-            return Err(ModelError::InvalidMergedRanges);
+    /// Validate an ordered rectangle spanning at least two cells.
+    pub fn new(first: CellAddress, last: CellAddress) -> Result<Self, ModelError> {
+        let range = Self { first, last };
+        range.validate()?;
+        Ok(range)
+    }
+
+    /// Top-left cell of the merge.
+    pub fn first(self) -> CellAddress {
+        self.first
+    }
+
+    /// Bottom-right cell of the merge.
+    pub fn last(self) -> CellAddress {
+        self.last
+    }
+
+    pub(crate) fn validate(self) -> Result<(), ModelError> {
+        self.first.validate()?;
+        self.last.validate()?;
+        if self.first == self.last
+            || self.first.row > self.last.row
+            || self.first.col > self.last.col
+        {
+            return Err(ModelError::InvalidMergedRange {
+                first: self.first,
+                last: self.last,
+            });
         }
         Ok(())
     }
-
     /// Return whether an ordered rectangle shares any cell with this merge.
     pub fn intersects(self, first: CellAddress, last: CellAddress) -> bool {
         first.row <= self.last.row

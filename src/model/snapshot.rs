@@ -19,11 +19,45 @@
 //! assert_eq!(cell.value, CellValue::Number(5.));
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
+#[path = "legacy_sheet.rs"]
+mod legacy_sheet;
+#[path = "legacy_snapshot.rs"]
+mod legacy_snapshot;
+#[path = "legacy_table.rs"]
+mod legacy_table;
+#[path = "legacy_table_column.rs"]
+mod legacy_table_column;
+#[path = "legacy_table_column_v13.rs"]
+mod legacy_table_column_v13;
+#[path = "legacy_table_v13.rs"]
+mod legacy_table_v13;
+#[path = "snapshot_v10.rs"]
+mod snapshot_v10;
+#[path = "snapshot_v12.rs"]
+mod snapshot_v12;
+#[path = "snapshot_v13.rs"]
+mod snapshot_v13;
+#[path = "snapshot_v14.rs"]
+mod snapshot_v14;
+#[path = "snapshot_v17.rs"]
+mod snapshot_v17;
+#[path = "snapshot_v8.rs"]
+mod snapshot_v8;
+#[path = "snapshot_v9.rs"]
+mod snapshot_v9;
+pub(crate) use snapshot_v8::SnapshotV8;
+pub(crate) use snapshot_v9::SnapshotV9;
+pub(crate) use snapshot_v10::SnapshotV10;
+pub(crate) use snapshot_v12::SnapshotV12;
+pub(crate) use snapshot_v13::SnapshotV13;
+pub(crate) use snapshot_v14::SnapshotV14;
+pub(crate) use snapshot_v17::SnapshotV17;
+
 use crate::model::snapshot_collection::SnapshotCollection;
 use crate::model::{
     Cell, CellAddress, CellStyle, CellValue, DateSystem, ExcelText, FileMetadata, MAX_ROWS,
     ModelError, NamedRange, RowVisibility, SavedSpillExtent, SharedFormula, SheetPresentation,
-    SpillCell, StyleContext, VisualStyle, Workbook,
+    SpillCell, StyleContext, VisualStyle, Workbook, WorksheetLayout,
 };
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -33,7 +67,7 @@ use std::sync::Arc;
 /// Source snapshot wire revision, checked by the public artifact envelope before decoding.
 /// Bump whenever the serialized source layout changes; provide an explicit migration or
 /// reject older revisions. Prepared engine compatibility is versioned separately.
-pub const SCHEMA_VERSION: u16 = 17;
+pub const SCHEMA_VERSION: u16 = 18;
 
 /// Borrowed-or-owned Serde transport for source state, separate from runtime workbook types.
 /// See the [module example](crate::model::snapshot) for capturing an owned copy before editing the source.
@@ -60,9 +94,9 @@ type SnapshotCell<'a> = (
 struct Sheet<'a> {
     name: Cow<'a, str>,
     presentation: SheetPresentation,
-    merged_ranges: Cow<'a, [super::MergedRange]>,
     auto_filter: Option<Cow<'a, super::WorksheetAutoFilter>>,
     tables: Cow<'a, [super::WorksheetTable]>,
+    layout: Option<Cow<'a, WorksheetLayout>>,
     rows: Vec<u32>,
     visibility: Vec<(u32, RowVisibility)>,
     cells: Vec<SnapshotCell<'a>>,
@@ -119,9 +153,9 @@ impl<'a> Snapshot<'a> {
             && self.sheets.iter().zip(&other.sheets).all(|(a, b)| {
                 a.name == b.name
                     && a.presentation == b.presentation
-                    && a.merged_ranges == b.merged_ranges
                     && a.auto_filter == b.auto_filter
                     && a.tables == b.tables
+                    && a.layout == b.layout
                     && a.rows == b.rows
                     && a.visibility == b.visibility
                     && a.cells == b.cells
@@ -156,9 +190,9 @@ impl<'a> Snapshot<'a> {
                 .map(|s| Sheet {
                     name: Cow::Borrowed(s.name()),
                     presentation: s.presentation(),
-                    merged_ranges: Cow::Borrowed(s.merged_ranges()),
                     auto_filter: s.auto_filter().map(Cow::Borrowed),
                     tables: Cow::Borrowed(s.tables()),
+                    layout: s.layout().map(Cow::Borrowed),
                     rows: s.row_indices().collect(),
                     visibility: s.row_visibility_entries().collect(),
                     spill_extents: s
@@ -220,9 +254,9 @@ impl<'a> Snapshot<'a> {
                 .map(|s| Sheet {
                     name: Cow::Owned(s.name.into_owned()),
                     presentation: s.presentation,
-                    merged_ranges: Cow::Owned(s.merged_ranges.into_owned()),
                     auto_filter: s.auto_filter.map(|filter| Cow::Owned(filter.into_owned())),
                     tables: Cow::Owned(s.tables.into_owned()),
+                    layout: s.layout.map(|layout| Cow::Owned(layout.into_owned())),
                     rows: s.rows,
                     visibility: s.visibility,
                     spill_extents: s.spill_extents,
@@ -289,7 +323,9 @@ impl<'a> Snapshot<'a> {
                 (SnapshotCollection::Cells, s.cells.len(), 10_000_000),
                 (
                     SnapshotCollection::MergedRanges,
-                    s.merged_ranges.len(),
+                    s.layout
+                        .as_ref()
+                        .map_or(0, |layout| layout.merged_ranges.len()),
                     10_000_000,
                 ),
                 (
@@ -334,11 +370,12 @@ impl<'a> Snapshot<'a> {
                 )?;
             }
             let sheet = workbook.import_sheet(s.name.into_owned())?;
-            super::MergedRange::validate_all(&s.merged_ranges)?;
-            sheet.merged_ranges = s.merged_ranges.into_owned();
             sheet.set_auto_filter(s.auto_filter.map(Cow::into_owned))?;
             sheet.tables = s.tables.into_owned();
             sheet.set_presentation(s.presentation);
+            if let Some(layout) = s.layout {
+                sheet.set_layout(layout.into_owned())?;
+            }
             for row in s.rows {
                 sheet.create_row(row)?;
             }
@@ -490,9 +527,9 @@ mod tests {
             .map(|index| Sheet {
                 name: Cow::Owned(format!("S{index}")),
                 presentation: SheetPresentation::default(),
-                merged_ranges: Cow::Borrowed(&[]),
                 auto_filter: None,
                 tables: Cow::Borrowed(&[]),
+                layout: None,
                 rows: vec![],
                 visibility: vec![],
                 cells: vec![],
@@ -731,12 +768,12 @@ mod spill_extent_validation_tests {
         snapshot.sheets[0].spill_extents.push((
             at("A1"),
             SavedSpillExtent {
-                kind: poirot_io::ArrayFormulaKind::Dynamic,
                 last: CellAddress {
                     row: MAX_ROWS,
                     col: 0,
                 },
                 formula: "stale".into(),
+                kind: crate::model::SavedArrayKind::Dynamic,
             },
         ));
         assert!(snapshot.restore().is_err());
@@ -744,9 +781,9 @@ mod spill_extent_validation_tests {
         snapshot.sheets[0].spill_extents.push((
             at("A1"),
             SavedSpillExtent {
-                kind: poirot_io::ArrayFormulaKind::Dynamic,
                 last: at("A1"),
                 formula: "stale".into(),
+                kind: crate::model::SavedArrayKind::Dynamic,
             },
         ));
         let restored = snapshot.restore().unwrap();

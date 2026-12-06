@@ -1,10 +1,8 @@
-//! Sparse overlap checks for ordered, inclusive worksheet rectangles.
-
 use crate::CellAddress;
 use std::collections::BTreeMap;
 
-/// Sort ordered rectangles by origin and report whether any pair shares a cell.
-pub(crate) fn sort_disjoint(rectangles: &mut [(CellAddress, CellAddress)]) -> bool {
+/// Check valid rectangles for overlap using a row sweep without expanding cells.
+pub(crate) fn overlap(rectangles: &mut [(CellAddress, CellAddress)]) -> bool {
     // SAFETY: The comparator keys constructed here contain only primitive u32
     // fields, whose tuple order is total for every possible input coordinate.
     rectangles.sort_unstable_by_key(|(anchor, last)| (anchor.row, anchor.col, last.row, last.col));
@@ -32,7 +30,7 @@ pub(crate) fn sort_disjoint(rectangles: &mut [(CellAddress, CellAddress)]) -> bo
                 .next()
                 .is_some_and(|(start, _)| *start <= last.col)
         {
-            return false;
+            return true;
         }
         active.insert(anchor.col, last.col);
         endings
@@ -40,5 +38,5 @@ pub(crate) fn sort_disjoint(rectangles: &mut [(CellAddress, CellAddress)]) -> bo
             .or_default()
             .push(anchor.col);
     }
-    true
+    false
 }

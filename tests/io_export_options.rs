@@ -3,7 +3,7 @@ use poirot_io::{IoError, WriteOptions, plan_xlsx_export, write_xlsx_to_buffer_wi
 use std::io::Cursor;
 
 #[test]
-fn plan_is_pure_borrowed_and_wrapper_content_matches_except_creation_clock() {
+fn plan_is_pure_borrowed_and_wrapper_content_matches() {
     let mut workbook = Workbook::new();
     workbook
         .add_sheet("Data")
@@ -34,7 +34,6 @@ fn plan_is_pure_borrowed_and_wrapper_content_matches_except_creation_clock() {
             .read_to_end(&mut expected)
             .unwrap();
         part.read_to_end(&mut actual).unwrap();
-        // Backend creation clocks are removed: every part is deterministic.
         assert_eq!(actual, expected, "{}", name);
     }
     assert_eq!(format!("{workbook:?}"), before);
@@ -51,7 +50,7 @@ fn plan_is_pure_borrowed_and_wrapper_content_matches_except_creation_clock() {
 }
 
 #[test]
-fn typed_cache_patch_is_counted_before_allocation_and_output() {
+fn typed_cache_xml_is_counted_before_allocation_and_output() {
     let mut workbook = Workbook::new();
     workbook
         .add_sheet("Data")
@@ -236,8 +235,6 @@ fn styled_workbook_exports_and_round_trips() {
 
 #[test]
 fn write_options_still_refuse_oversize_output_before_returning_bytes() {
-    // Keep the final package larger than the transient writer package so the
-    // exact output-byte limit below also admits the intermediate package.
     let workbook = styled_grid(20, 30);
     let unrestricted = write_xlsx_to_buffer_with_options(&workbook, WriteOptions::default())
         .unwrap()
@@ -281,7 +278,7 @@ fn write_options_still_refuse_oversize_output_before_returning_bytes() {
 }
 
 #[test]
-fn exports_omit_backend_theme_and_creation_clock() {
+fn exports_omit_default_theme_and_creation_clock() {
     use std::io::Read;
     let workbook = styled_grid(2, 3);
     let bytes = write_xlsx_to_buffer_with_options(&workbook, WriteOptions::default()).unwrap();
