@@ -55,10 +55,7 @@ impl<'a> StyleExport<'a> {
     /// Intern one source style, retaining the first ID for equivalent styles.
     fn register(&mut self, style: &'a CellStyle) -> Result<(), IoError> {
         let identity = identity(style);
-        if self.identities.contains_key(&identity)
-            || self.ids.contains_key(style)
-            || (style == &CellStyle::default() && !self.styles.is_empty())
-        {
+        if self.identities.contains_key(&identity) || self.ids.contains_key(style) {
             return Ok(());
         }
         self.styles
@@ -80,11 +77,19 @@ impl<'a> StyleExport<'a> {
         &self,
         style: Option<&CellStyle>,
     ) -> Result<Option<NonZeroUsize>, IoError> {
-        let Some(style) = style.filter(|style| *style != &CellStyle::default()) else {
+        let Some(style) = style else {
             return Ok(None);
         };
+        let key = identity(style);
+        if self
+            .styles
+            .first()
+            .is_some_and(|default| identity(default) == key)
+        {
+            return Ok(None);
+        }
         self.identities
-            .get(&identity(style))
+            .get(&key)
             .or_else(|| self.ids.get(style))
             .map(|&id| NonZeroUsize::new(id))
             .ok_or(IoError::Read(

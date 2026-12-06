@@ -207,6 +207,67 @@ fn importing_into_a_populated_poirot_workbook_preserves_its_records() {
 }
 
 #[test]
+fn external_array_extents_require_valid_geometry_and_a_formula_anchor() {
+    struct Source {
+        cell: Option<CellRef<'static>>,
+        extents: Vec<(CellAddress, CellAddress)>,
+    }
+
+    impl SheetSource for Source {
+        fn name(&self) -> &str {
+            "Data"
+        }
+
+        fn cells(&self) -> impl Iterator<Item = (CellAddress, CellRef<'_>)> {
+            self.cell
+                .into_iter()
+                .map(|cell| ("B2".parse().unwrap(), cell))
+        }
+
+        fn spill_extents(&self) -> impl Iterator<Item = (CellAddress, CellAddress)> {
+            self.extents.iter().copied()
+        }
+    }
+
+    impl WorkbookSource for Source {
+        type Sheet = Self;
+
+        fn sheets(&self) -> impl ExactSizeIterator<Item = &Self> {
+            std::iter::once(self)
+        }
+    }
+
+    let anchor = "B2".parse().unwrap();
+    let last = "C3".parse().unwrap();
+    let literal = CellRef::new(CellValueRef::Number(2.0));
+    let formula = CellRef {
+        formula: Some("SEQUENCE(2,2)"),
+        ..literal
+    };
+    for (cell, extents) in [
+        (None, vec![(anchor, last)]),
+        (Some(literal), vec![(anchor, last)]),
+        (Some(formula), vec![(anchor, "A3".parse().unwrap())]),
+        (Some(formula), vec![(anchor, "C1".parse().unwrap())]),
+        (Some(formula), vec![(anchor, last), (anchor, last)]),
+    ] {
+        assert!(matches!(
+            write_xlsx_to_buffer(&Source { cell, extents }),
+            Err(IoError::Model(ModelError::InvalidSpillExtent { anchor: rejected, .. }))
+                if rejected == anchor
+        ));
+    }
+
+    let valid = Source {
+        cell: Some(formula),
+        extents: vec![(anchor, last)],
+    };
+    let bytes = write_xlsx_to_buffer(&valid).unwrap();
+    let book = Workbook::from_bytes(&bytes).unwrap();
+    assert_eq!(book.sheet(0).unwrap().spill_extent(anchor), Some(last));
+}
+
+#[test]
 fn delimited_interchange_accepts_foreign_source_and_sink() {
     use poirot_io::WriteOptions;
     use poirot_io::delimited::{DelimitedFormat, read_bytes_into, write_to_buffer};

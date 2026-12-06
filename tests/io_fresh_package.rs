@@ -138,6 +138,23 @@ fn invalid_formula_and_name_characters_fail_before_opening_the_destination() {
 }
 
 #[test]
+fn export_rejects_defined_names_scoped_to_an_absent_worksheet() {
+    let mut book = Workbook::new();
+    book.add_sheet("Data").unwrap();
+    book.named_ranges.push(NamedRange {
+        name: "LocalRate".into(),
+        formula: "0.2".into(),
+        sheet_scope: Some(1),
+    });
+    assert!(matches!(
+        write_xlsx_to_buffer(&book),
+        Err(IoError::Model(
+            poirot_io::ModelError::InvalidWorksheetIndex { index: 1 }
+        ))
+    ));
+}
+
+#[test]
 fn formula_and_name_markup_carriage_returns_and_excel_text_survive_save() {
     let mut book = Workbook::new();
     let sheet = book.add_sheet("Data").unwrap();

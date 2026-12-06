@@ -111,7 +111,8 @@ pub fn plan_xlsx_export<W: WorkbookSource>(
     workbook: &W,
     options: WriteOptions,
 ) -> Result<ExportPlan<'_, W>, IoError> {
-    if workbook.sheets().len() == 0 {
+    let sheet_count = workbook.sheets().len();
+    if sheet_count == 0 {
         return Err(IoError::Unsupported(
             crate::WorkbookFeatureError::MissingWorksheets,
         ));
@@ -239,6 +240,11 @@ pub fn plan_xlsx_export<W: WorkbookSource>(
         }
     }
     for name in workbook.named_ranges() {
+        if let Some(index) = name.sheet_scope
+            && index >= sheet_count
+        {
+            return Err(crate::ModelError::InvalidWorksheetIndex { index }.into());
+        }
         if name.name.eq_ignore_ascii_case("_xlnm._FilterDatabase") {
             return Err(IoError::Unsupported(
                 crate::WorkbookFeatureError::ReservedWorksheetFilterName,

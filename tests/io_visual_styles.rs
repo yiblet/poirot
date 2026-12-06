@@ -53,6 +53,29 @@ fn part(bytes: &[u8], name: &str) -> String {
 fn cell<'a>(book: &'a Workbook, address: &str) -> &'a Cell {
     book.sheet(0).unwrap().get(address).unwrap().unwrap()
 }
+
+#[test]
+fn explicit_general_cells_keep_their_style_with_a_formatted_workbook_default() {
+    let mut book = Workbook::new();
+    let formatted = CellStyle {
+        number_format: Some("0.000".into()),
+        ..CellStyle::default()
+    };
+    book.style_context = StyleContext::default().with_default_style(formatted.clone());
+    let sheet = book.add_sheet("Data").unwrap();
+    sheet.set_value("A1", 2.).unwrap();
+    sheet.set("B1", Cell::default()).unwrap();
+    sheet.set_value("C1", 2.).unwrap();
+    sheet.set_style("C1", formatted.clone()).unwrap();
+
+    let bytes = write_xlsx_to_buffer(&book).unwrap();
+    let reopened = read_workbook_bytes::<Workbook>(&bytes).unwrap();
+    assert_eq!(reopened.style_context.default_style(), &formatted);
+    for address in ["A1", "B1", "C1"] {
+        assert_eq!(cell(&reopened, address), cell(&book, address), "{address}");
+    }
+}
+
 #[test]
 fn handwritten_components_context_default_blank_and_formula_are_preserved() {
     let mut book =

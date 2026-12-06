@@ -10,7 +10,21 @@ use std::collections::BTreeMap;
 pub(crate) fn bounds(
     sheet: &impl SheetSource,
 ) -> Result<BTreeMap<CellAddress, CellAddress>, IoError> {
-    let mut ranges: BTreeMap<_, _> = sheet.spill_extents().collect();
+    let mut ranges = BTreeMap::new();
+    for (anchor, last) in sheet.spill_extents() {
+        anchor.validate()?;
+        last.validate()?;
+        if last.row < anchor.row
+            || last.col < anchor.col
+            || sheet
+                .get(anchor)
+                .and_then(|cell| cell.formula)
+                .is_none_or(|formula| formula.trim().trim_start_matches('=').trim().is_empty())
+            || ranges.insert(anchor, last).is_some()
+        {
+            return Err(crate::ModelError::InvalidSpillExtent { anchor, last }.into());
+        }
+    }
     for (address, _) in sheet.cells() {
         if let Some(owner) = sheet.spill_owner(address) {
             if owner.row > address.row
