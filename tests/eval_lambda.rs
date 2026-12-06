@@ -347,39 +347,18 @@ fn restores_source_without_reusing_results_from_before_xlsx_extension_precedence
     // The checkpoint retained 100 from the local lambda. The extension returns 41.
     let old = include_bytes!("assets/xlsx-lexical-extension-v109.snapshot");
 
-    // Preserve the historical preparation while writing the same authored workbook
-    // with the current source schema. Old source schemas can be rejected before
-    // the loader checks the separately versioned prepared section.
-    let mut authored = worksheet();
-    authored
-        .sheet_mut(0)
-        .unwrap()
-        .set_formula("B2", "LET(Bump,LAMBDA(x,100),LAMBDA(x,Bump(x)))(7)")
-        .unwrap();
-    let xlsx = poirot_io::write_xlsx_to_buffer(&authored).unwrap();
-    let workbook = Workbook::load().from_bytes(&xlsx).unwrap();
-    let mut checkpoint = workbook.save_snapshot().to_buffer().unwrap();
-    let prepared_len = u64::from_le_bytes(old[32..40].try_into().unwrap()) as usize;
-    let prepared = &old[old.len() - prepared_len..];
-    let checksum = crc32fast::hash(&checkpoint[40..]);
-    checkpoint[12] = old[12];
-    checkpoint[16..24].copy_from_slice(&old[16..24]);
-    checkpoint[32..40].copy_from_slice(&old[32..40]);
-    checkpoint.extend_from_slice(&prepared[..prepared.len() - 4]);
-    checkpoint.extend_from_slice(&checksum.to_le_bytes());
-
     let extensions = Arc::new(bump_extension("round-two-v1"));
     let loader = Workbook::restore_snapshot().shared_extensions(extensions);
     assert!(matches!(
         loader
             .clone()
             .prepared_policy(PreparedPolicy::RequireCompatible)
-            .from_bytes(&checkpoint),
+            .from_bytes(old),
         Err(SnapshotError::Envelope(
             SnapshotEnvelopeError::IncompatiblePreparedEngineRevision
         ))
     ));
-    let source = loader.from_bytes(&checkpoint).unwrap();
+    let source = loader.from_bytes(old).unwrap();
     assert_eq!(
         source.prepared_status(),
         PreparedStatus::DiscardedIncompatible

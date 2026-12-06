@@ -10,15 +10,9 @@ pub enum ModelError {
     /// Worksheet filter rectangle or column offsets are invalid.
     #[error("invalid worksheet AutoFilter")]
     InvalidWorksheetAutoFilter,
-    /// Worksheet storage does not implement the worksheet AutoFilter import hook.
-    #[error("worksheet AutoFilter storage is unsupported")]
-    UnsupportedWorksheetAutoFilter,
-    /// At least one merged range is inverted, degenerate or overlapping.
-    #[error("invalid or overlapping merged ranges")]
+    /// A worksheet's merge records have an invalid structure or count.
+    #[error("invalid worksheet merge records")]
     InvalidMergedRanges,
-    /// Worksheet storage does not implement the worksheet merged ranges import hook.
-    #[error("worksheet merged ranges storage is unsupported")]
-    UnsupportedMergedRanges,
     /// Invalid scalar input.
     #[error("invalid scalar value")]
     Value(#[from] poirot_functions::scalar::ValueError),
@@ -90,6 +84,46 @@ pub enum ModelError {
         /// Requested cell coordinate.
         address: crate::CellAddress,
     },
+    /// Frozen pane counts or the scrollable pane location are invalid.
+    #[error("invalid freeze of {rows} rows and {columns} columns with viewport {top_left}")]
+    InvalidFrozenPanes {
+        /// Number of requested frozen leading rows.
+        rows: u32,
+        /// Number of requested frozen leading columns.
+        columns: u32,
+        /// Requested top-left visible cell.
+        top_left: crate::CellAddress,
+    },
+    /// Row height cannot be represented in points.
+    #[error("invalid row height {points} points")]
+    InvalidRowHeight {
+        /// Requested row height.
+        points: f64,
+    },
+    /// Column span or width falls outside the worksheet format.
+    #[error("invalid column width {width} for columns {first} through {last}")]
+    InvalidColumnWidth {
+        /// Requested zero-based first column.
+        first: u32,
+        /// Requested zero-based last column.
+        last: u32,
+        /// Requested width in character-width units.
+        width: f64,
+    },
+    /// Column-width ranges overlap or are out of order.
+    #[error("column widths must be ordered without overlap")]
+    UnorderedColumnWidths,
+    /// A merged range is inverted or covers only one cell.
+    #[error("invalid merged range {first}:{last}")]
+    InvalidMergedRange {
+        /// Requested top-left cell.
+        first: crate::CellAddress,
+        /// Requested bottom-right cell.
+        last: crate::CellAddress,
+    },
+    /// More than one merge covers a cell.
+    #[error("merged ranges overlap")]
+    OverlappingMergedRanges,
     /// Saved spill rectangle is inverted or lacks its anchor.
     #[error("invalid spill extent {anchor}:{last}")]
     InvalidSpillExtent {
@@ -124,6 +158,12 @@ pub enum ModelError {
         /// Rejected source name.
         name: String,
     },
+    /// A Poirot workbook sink already contains workbook records.
+    #[error("import into an empty workbook")]
+    ImportTargetNotEmpty,
+    /// A worksheet record arrived before its sheet.
+    #[error("worksheet record needs a sheet")]
+    ImportSheetMissing,
     /// Worksheet name already exists under the identifier policy.
     #[error("duplicate worksheet name {name:?}")]
     DuplicateWorksheetName {

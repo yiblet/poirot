@@ -1,11 +1,12 @@
 //! Indexed source style records; component IDs describe the direct cell XF.
-use super::codec::{Token, argb, boolean, choice, color, number, valid};
+use super::codec::{Token, argb, boolean, builtin_number_format, choice, color, number, valid};
+use super::imported_styles::ImportedStyles;
 use crate::IoError;
 use crate::ooxml::xml::{attr, xml};
 use crate::{
     Alignment, BorderLine, BorderSide, Borders, CellStyle, FontSize, FontStyle, ImportDiagnostic,
-    ImportDiagnosticKind, PatternFill, PatternType, RotationDegrees, StyleContext, TextRotation,
-    Underline, VisualStyle,
+    ImportDiagnosticKind, ModelError, PatternFill, PatternType, RotationDegrees, StyleContext,
+    TextRotation, Underline, VisualStyle,
 };
 use quick_xml::{
     NsReader,
@@ -16,13 +17,6 @@ use std::{
     sync::Arc,
 };
 
-/// Styles resolved from OOXML component tables, paired with their workbook color context.
-/// The cell-style vector preserves XF order so worksheet style indices select the
-/// correct shared presentation.
-pub(crate) struct ImportedStyles {
-    pub(crate) cells: Vec<CellStyle>,
-    pub(crate) context: StyleContext,
-}
 /// Unresolved OOXML cell-format record holding indices into the style component tables.
 /// References are checked before constructing shared visual styles, allowing invalid
 /// style metadata to fail without inventing presentation values.
@@ -189,9 +183,13 @@ pub(crate) fn validate_theme(bytes: &[u8]) -> Result<(), IoError> {
     )
     .map(|_| ())
 }
-/// Decode one ordinary font record without resolving theme or indexed colors.
-fn font(reader: &mut NsReader<&[u8]>, losses: &mut BTreeSet<String>) -> Result<FontStyle, IoError> {
+/// Decode one font, deferring unsupported indexed colors until XF references are known.
+fn font(
+    reader: &mut NsReader<&[u8]>,
+    losses: &mut BTreeSet<String>,
+) -> Result<Result<FontStyle, ModelError>, IoError> {
     let mut f = FontStyle::default();
+    let mut unsupported_color = None;
     children(reader, |r, e| {
         match e.local_name().as_ref() {
             "name" => {
@@ -218,7 +216,13 @@ fn font(reader: &mut NsReader<&[u8]>, losses: &mut BTreeSet<String>) -> Result<F
                     Some(v) => Some(Underline::parse(v)?),
                 }
             }
-            "color" => f.color = Some(color(e)?),
+            "color" => match color(e) {
+                Ok(color) => f.color = Some(color),
+                Err(IoError::Model(error @ ModelError::InvalidIndexedColor { .. })) => {
+                    unsupported_color.get_or_insert(error);
+                }
+                Err(error) => return Err(error),
+            },
             "scheme" => {
                 f.scheme = Some(
                     choice(e, "val")?
@@ -242,7 +246,7 @@ fn font(reader: &mut NsReader<&[u8]>, losses: &mut BTreeSet<String>) -> Result<F
         r.read_to_end(e.name()).map_err(xml)?;
         Ok(())
     })?;
-    Ok(f)
+    Ok(unsupported_color.map_or(Ok(f), Err))
 }
 /// Decode a pattern fill, reporting gradients rather than claiming preservation.
 fn fill(
@@ -403,20 +407,31 @@ fn component<T>(values: &[T], index: usize) -> Result<Option<&T>, IoError> {
         crate::StyleDecodeError::DanglingStyleComponentIndex,
     ))
 }
+
+/// Resolve a font at its original table index and report errors on referenced fonts.
+fn referenced_font(
+    fonts: &[Result<FontStyle, ModelError>],
+    index: usize,
+) -> Result<Option<&FontStyle>, IoError> {
+    component(fonts, index)?
+        .map(|font| font.as_ref().map_err(|error| IoError::from(error.clone())))
+        .transpose()
+}
+
 /// Decode actual style elements; source count attributes never drive allocation.
 pub(crate) fn read_styles(
     bytes: Option<&[u8]>,
     theme: Option<Vec<u8>>,
     warnings: &mut Vec<ImportDiagnostic>,
-) -> Result<ImportedStyles, IoError> {
+) -> Result<(ImportedStyles, StyleContext), IoError> {
     if let Some(bytes) = &theme {
         validate_theme(bytes)?;
     }
     let Some(bytes) = bytes else {
-        return Ok(ImportedStyles {
-            cells: vec![CellStyle::default()],
-            context: StyleContext::new(theme, vec![])?,
-        });
+        return Ok((
+            ImportedStyles::new(vec![CellStyle::default()]),
+            StyleContext::new(theme, vec![])?,
+        ));
     };
     let foreign = validate_root(
         bytes,
@@ -519,7 +534,7 @@ pub(crate) fn read_styles(
     // Microsoft MS-OE376 2.1.747 defines cellXF apply* as future named-style
     // propagation flags. The current direct component IDs are not parent merges.
     for xf in parents.iter().chain(&xfs) {
-        component(&fonts, xf.font)?;
+        referenced_font(&fonts, xf.font)?;
         component(&fills, xf.fill)?;
         component(&edges, xf.border)?;
         if let Some(parent) = xf.parent {
@@ -538,7 +553,7 @@ pub(crate) fn read_styles(
     let mut visuals: HashSet<Arc<VisualStyle>> = HashSet::new();
     for xf in xfs {
         let visual = VisualStyle {
-            font: component(&fonts, xf.font)?
+            font: referenced_font(&fonts, xf.font)?
                 .filter(|f| **f != FontStyle::default())
                 .cloned(),
             fill: component(&fills, xf.fill)?.cloned().flatten().filter(|f| {
@@ -555,7 +570,7 @@ pub(crate) fn read_styles(
             formats
                 .get(&xf.number)
                 .cloned()
-                .or_else(|| super::super::metadata::builtin(xf.number).map(str::to_owned))
+                .or_else(|| builtin_number_format(xf.number).map(str::to_owned))
         };
         if xf.number != 0 && number_format.is_none() {
             losses.insert("locale-dependent built-in number formats".into());
@@ -582,6 +597,9 @@ pub(crate) fn read_styles(
     }
     let context = StyleContext::new(theme, palette)?
         .with_default_style(cells.first().cloned().unwrap_or_default());
+    if fonts.iter().any(Result::is_err) {
+        losses.insert("unsupported indexed colors in unreferenced fonts".into());
+    }
     if !losses.is_empty() {
         warnings.push(ImportDiagnostic {
             kind: ImportDiagnosticKind::RepresentationLoss,
@@ -591,5 +609,5 @@ pub(crate) fn read_styles(
             ),
         });
     }
-    Ok(ImportedStyles { cells, context })
+    Ok((ImportedStyles::new(cells), context))
 }

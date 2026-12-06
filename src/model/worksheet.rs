@@ -3,8 +3,13 @@ use crate::model::cell::normalize_formula;
 use crate::model::{
     Cell, CellAddress, CellStyle, CellValue, RowVisibility, WorksheetCells, cell_pages,
 };
-use poirot_io::{ArrayFormulaKind, ModelError, SheetPresentation, WorksheetAutoFilter};
-use std::collections::{BTreeMap, BTreeSet};
+use poirot_io::{
+    ArrayFormulaKind, ModelError, SheetPresentation, WorksheetAutoFilter, WorksheetLayout,
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 /// Validate sheet-name spelling before storing it in the workbook.
 pub(super) fn validate_sheet_name(name: &str) -> Result<(), ModelError> {
@@ -47,9 +52,9 @@ pub(super) fn validate_sheet_name(name: &str) -> Result<(), ModelError> {
 pub struct Worksheet {
     pub(super) name: String,
     pub(super) presentation: SheetPresentation,
-    pub(crate) merged_ranges: Vec<super::MergedRange>,
     pub(super) auto_filter: Option<WorksheetAutoFilter>,
     pub(crate) tables: Vec<super::WorksheetTable>,
+    pub(super) layout: Option<Arc<WorksheetLayout>>,
     pub(super) cells: cell_pages::CellStore,
     pub(super) rows: std::collections::BTreeSet<u32>,
     pub(super) visibility: BTreeMap<u32, RowVisibility>,
@@ -71,9 +76,9 @@ impl Worksheet {
         Self {
             name,
             presentation: SheetPresentation::default(),
-            merged_ranges: Vec::new(),
             auto_filter: None,
             tables: Vec::new(),
+            layout: None,
             cells: cell_pages::CellStore::default(),
             rows: std::collections::BTreeSet::new(),
             visibility: BTreeMap::new(),
@@ -88,7 +93,7 @@ impl Worksheet {
     }
     /// Borrow the merged rectangles stored in the worksheet.
     pub fn merged_ranges(&self) -> &[super::MergedRange] {
-        &self.merged_ranges
+        self.layout().map_or(&[], |layout| &layout.merged_ranges)
     }
 
     /// Borrow the worksheet-level AutoFilter and its saved selections.
@@ -150,6 +155,19 @@ impl Worksheet {
     pub fn set_presentation(&mut self, presentation: SheetPresentation) {
         self.presentation = presentation;
     }
+    /// Borrow frozen panes, explicit dimensions and merged ranges when present.
+    pub fn layout(&self) -> Option<&WorksheetLayout> {
+        self.layout.as_deref()
+    }
+
+    /// Replace sparse layout. Rows with explicit heights acquire row presence.
+    pub fn set_layout(&mut self, layout: WorksheetLayout) -> Result<(), ModelError> {
+        layout.validate()?;
+        self.rows.extend(layout.row_heights.keys().copied());
+        self.layout = (!layout.is_empty()).then(|| Arc::new(layout));
+        Ok(())
+    }
+
     /// Borrow the coordinate-ordered view of stored cells.
     pub fn cells(&self) -> WorksheetCells<'_> {
         self.cells.cells()
@@ -327,7 +345,7 @@ impl Worksheet {
 pub(in crate::model) struct SavedSpillExtent {
     pub(super) last: CellAddress,
     pub(super) formula: String,
-    pub(super) kind: ArrayFormulaKind,
+    pub(super) kind: crate::model::SavedArrayKind,
 }
 
 /// Derived child data retains the prior source cell so clearing a footprint never
@@ -360,21 +378,39 @@ impl Worksheet {
         let extent = self.spill_extents.get(&anchor)?;
         (self.get_validated(anchor)?.formula.as_deref()? == extent.formula).then_some(extent.last)
     }
-    /// Read the saved array kind while its exact anchor formula still matches.
-    pub fn array_formula_kind(&self, anchor: CellAddress) -> Option<ArrayFormulaKind> {
+    /// Read the kind of the saved array while its exact anchor formula still matches.
+    pub fn saved_array_kind(&self, anchor: CellAddress) -> Option<crate::model::SavedArrayKind> {
         let extent = self.spill_extents.get(&anchor)?;
         (self.get_validated(anchor)?.formula.as_deref()? == extent.formula).then_some(extent.kind)
     }
-    /// Return the fixed range for the current effective formula at this anchor.
+
+    /// Read the kind of the saved array while its exact anchor formula still matches.
+    pub fn array_formula_kind(&self, anchor: CellAddress) -> Option<ArrayFormulaKind> {
+        self.saved_array_kind(anchor)
+    }
+
+    /// Read the authored fixed extent for this exact anchor formula.
     pub(crate) fn fixed_array_extent(
         &self,
         anchor: CellAddress,
         formula: &str,
     ) -> Option<CellAddress> {
         let extent = self.spill_extents.get(&anchor)?;
-        (extent.kind == ArrayFormulaKind::Fixed && extent.formula == formula).then_some(extent.last)
+        (extent.kind == crate::model::SavedArrayKind::Fixed && extent.formula == formula)
+            .then_some(extent.last)
     }
-    /// Save a dynamic spill extent without asserting that every cached child is present.
+
+    /// Iterate stored fixed rectangles in anchor order without visiting dynamic extents.
+    /// Check effective formula identity before using a rectangle.
+    pub(crate) fn fixed_spill_extents(
+        &self,
+    ) -> impl Iterator<Item = (CellAddress, CellAddress)> + '_ {
+        self.fixed_spill_anchors
+            .iter()
+            .filter_map(|&anchor| Some((anchor, self.spill_extents.get(&anchor)?.last)))
+    }
+
+    /// Save dynamic array geometry without asserting that every cached child is present.
     pub fn set_spill_extent(
         &mut self,
         anchor: CellAddress,
@@ -403,6 +439,7 @@ impl Worksheet {
             return Err(ModelError::InvalidSpillExtent { anchor, last });
         }
         if kind == ArrayFormulaKind::Fixed {
+            // SAFETY: CellAddress ordering is total and the B-tree uses a representable node layout.
             self.fixed_spill_anchors.insert(anchor);
         } else {
             self.fixed_spill_anchors.remove(&anchor);
@@ -474,17 +511,6 @@ impl Worksheet {
     pub fn spill_owner(&self, address: CellAddress) -> Option<CellAddress> {
         self.spill_cache.get(&address).map(|s| s.owner)
     }
-    /// Iterate declared fixed rectangles without visiting dynamic spill records.
-    pub(super) fn fixed_spill_extents(
-        &self,
-    ) -> impl Iterator<Item = (CellAddress, CellAddress)> + '_ {
-        self.fixed_spill_anchors.iter().filter_map(|&anchor| {
-            self.spill_extents
-                .get(&anchor)
-                .map(|extent| (anchor, extent.last))
-        })
-    }
-
     /// Collect fixed anchors whose declared rectangles contain a replacement.
     pub(super) fn fixed_spill_anchors_touched<T>(
         &self,
@@ -598,18 +624,64 @@ impl Worksheet {
         }
         let source = source.cloned();
         let style = source.as_ref().map(|c| c.style.clone()).unwrap_or_default();
-        self.rows.insert(address.row);
-        self.cells.insert(
+        self.store_spill_cell(
             address,
+            owner,
             Cell {
                 value,
-                formula: None,
-                shared_formula: None,
                 style,
+                ..Cell::default()
             },
+            source,
         );
+        Ok(())
+    }
+
+    /// Restore a checked file cache and retain its presentation as a blank when requested.
+    pub(crate) fn import_spill_cell(
+        &mut self,
+        address: CellAddress,
+        owner: CellAddress,
+        cell: Cell,
+        keep_presentation: bool,
+    ) -> Result<(), ModelError> {
+        address.validate()?;
+        if address == owner
+            || address.row < owner.row
+            || address.col < owner.col
+            || self
+                .spill_extent(owner)
+                .is_none_or(|last| address.row > last.row || address.col > last.col)
+            || cell.formula.is_some()
+            || cell.shared_formula.is_some()
+        {
+            return Err(ModelError::InvalidSpillCacheAnchor { address, owner });
+        }
+        if self.spill_cache.contains_key(&address) {
+            return Err(ModelError::SpillCacheOwnershipConflict { address });
+        }
+        if self.cells.get(&address).is_some() {
+            return Err(ModelError::SpillCacheAuthoredCell { address });
+        }
+        let source = keep_presentation.then(|| Cell {
+            style: cell.style.clone(),
+            ..Cell::default()
+        });
+        self.store_spill_cell(address, owner, cell, source);
+        Ok(())
+    }
+
+    /// Publish a saved child and the authored cell to restore when its cache clears.
+    fn store_spill_cell(
+        &mut self,
+        address: CellAddress,
+        owner: CellAddress,
+        cell: Cell,
+        source: Option<Cell>,
+    ) {
+        self.rows.insert(address.row);
+        self.cells.insert(address, cell);
         self.spill_cache
             .insert(address, SpillCell { owner, source });
-        Ok(())
     }
 }

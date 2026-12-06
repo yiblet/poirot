@@ -103,10 +103,45 @@ pub(super) fn color(e: &BytesStart<'_>) -> Result<StyleColor, IoError> {
 
 /// Reject source strings that XML 1.0 cannot represent.
 pub(super) fn valid(value: &str) -> Result<(), IoError> {
-    if value.chars().any(|c| {
-        !matches!(c, '\u{9}' | '\u{a}' | '\u{d}' | '\u{20}'..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..='\u{10ffff}')
-    }) {
-        return Err(IoError::Unsupported(crate::WorkbookFeatureError::StyleStringContainsInvalidXmlCharacter));
+    if crate::xml_character::first_forbidden(value).is_some() {
+        return Err(IoError::Unsupported(
+            crate::WorkbookFeatureError::StyleStringContainsInvalidXmlCharacter,
+        ));
     }
     Ok(())
+}
+
+/// Map a supported builtin number-format ID to its format spelling.
+pub(super) fn builtin_number_format(id: u32) -> Option<&'static str> {
+    Some(match id {
+        0 => "General",
+        1 => "0",
+        2 => "0.00",
+        3 => "#,##0",
+        4 => "#,##0.00",
+        9 => "0%",
+        10 => "0.00%",
+        11 => "0.00E+00",
+        12 => "# ?/?",
+        13 => "# ??/??",
+        14 => "m/d/yy",
+        15 => "d-mmm-yy",
+        16 => "d-mmm",
+        17 => "mmm-yy",
+        18 => "h:mm AM/PM",
+        19 => "h:mm:ss AM/PM",
+        20 => "h:mm",
+        21 => "h:mm:ss",
+        22 => "m/d/yy h:mm",
+        37 => "#,##0 ;(#,##0)",
+        38 => "#,##0 ;[Red](#,##0)",
+        39 => "#,##0.00;(#,##0.00)",
+        40 => "#,##0.00;[Red](#,##0.00)",
+        45 => "mm:ss",
+        46 => "[h]:mm:ss",
+        47 => "mmss.0",
+        48 => "##0.0E+0",
+        49 => "@",
+        _ => return None,
+    })
 }

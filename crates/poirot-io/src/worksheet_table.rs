@@ -5,7 +5,7 @@ use crate::{CellAddress, ModelError, TableAutoFilter, TableColumn, TableStyleInf
 pub struct WorksheetTable {
     /// Positive ID unique within the workbook.
     pub id: u32,
-    /// Optional internal table name.
+    /// Optional internal table name. When absent, the display name supplies it.
     pub name: Option<String>,
     /// Workbook-wide name used in formulas.
     pub display_name: String,
@@ -33,6 +33,34 @@ impl WorksheetTable {
         &self,
         workbook_tables: impl IntoIterator<Item = &'a Self>,
         sheet_tables: impl IntoIterator<Item = &'a Self>,
+    ) -> Result<(), ModelError> {
+        self.validate_on_sheet(sheet_tables, || {
+            workbook_tables.into_iter().any(|other| {
+                self.conflicts_with_identity(other.id, &other.display_name, other.name.as_deref())
+            })
+        })
+    }
+
+    /// Check one table identity against a workbook peer's ID and name aliases.
+    pub(crate) fn conflicts_with_identity(
+        &self,
+        id: u32,
+        display_name: &str,
+        name: Option<&str>,
+    ) -> bool {
+        id == self.id
+            || crate::identifiers::matches(display_name, &self.display_name)
+            || crate::identifiers::matches(
+                name.unwrap_or(display_name),
+                self.name.as_deref().unwrap_or(&self.display_name),
+            )
+    }
+
+    /// Check local records, rectangle overlap and the owning workbook's identities.
+    pub(crate) fn validate_on_sheet<'a>(
+        &self,
+        sheet_tables: impl IntoIterator<Item = &'a Self>,
+        identity_in_use: impl FnOnce() -> bool,
     ) -> Result<(), ModelError> {
         self.first.validate()?;
         self.last.validate()?;
@@ -65,15 +93,7 @@ impl WorksheetTable {
                     && self.first.col <= other.last.col
                     && other.first.col <= self.last.col
             })
-            || workbook_tables.into_iter().any(|other| {
-                other.id == self.id
-                    || crate::identifiers::matches(&other.display_name, &self.display_name)
-                    || other
-                        .name
-                        .as_deref()
-                        .zip(self.name.as_deref())
-                        .is_some_and(|(other, name)| crate::identifiers::matches(other, name))
-            })
+            || identity_in_use()
         {
             return Err(invalid());
         }
@@ -82,14 +102,12 @@ impl WorksheetTable {
         for column in &self.columns {
             if column.id == 0
                 || column.name.is_empty()
-                || column
-                    .calculated_formula
-                    .as_ref()
-                    .is_some_and(|formula| !xml_text(&formula.text))
-                || column
-                    .totals_formula
-                    .as_ref()
-                    .is_some_and(|formula| !xml_text(&formula.text))
+                || column.calculated_formula.as_ref().is_some_and(|formula| {
+                    crate::xml_character::first_forbidden(&formula.text).is_some()
+                })
+                || column.totals_formula.as_ref().is_some_and(|formula| {
+                    crate::xml_character::first_forbidden(&formula.text).is_some()
+                })
                 || !ids.insert(column.id)
                 || !captions.insert(crate::identifiers::known_case_key(&column.name))
             {
@@ -120,9 +138,4 @@ impl WorksheetTable {
         }
         Ok(())
     }
-}
-
-/// Check text that will be serialized directly to an XML 1.0 document.
-fn xml_text(value: &str) -> bool {
-    value.chars().all(|character| matches!(character, '\t' | '\n' | '\r' | '\u{20}'..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..='\u{10ffff}'))
 }

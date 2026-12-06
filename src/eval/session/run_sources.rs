@@ -95,17 +95,36 @@ impl<'a> RunSources<'a> {
             .or_else(|| Some(self.prepare_source(source)))
     }
 
-    /// Read the fixed extent for the effective array formula at an anchor.
+    /// Read the fixed extent for the effective formula at this anchor.
     pub(in crate::eval) fn fixed_array_extent(
         &self,
         sheet: usize,
         at: CellAddress,
     ) -> Option<CellAddress> {
-        let formula = EffectiveWorkbook::new(self.workbook, self.inputs)
-            .cell(sheet, at)?
-            .formula
-            .as_deref()?;
-        self.workbook.sheet(sheet)?.fixed_array_extent(at, formula)
+        let effective = EffectiveWorkbook::new(self.workbook, self.inputs);
+        let formula = effective.cell(sheet, at)?.formula.as_deref()?;
+        effective.fixed_array_extent(sheet, at, formula)
+    }
+
+    /// Reject fixed arrays when the result policy requires scalar intersection.
+    pub(in crate::eval) fn require_supported_array(
+        &self,
+        sheet: usize,
+        at: CellAddress,
+        arrays: crate::eval::config::ArrayResultPolicy,
+    ) -> crate::eval::limits::EvalResult<()> {
+        if arrays == crate::eval::config::ArrayResultPolicy::ScalarIntersection
+            && self.fixed_array_extent(sheet, at).is_some()
+        {
+            return Err(
+                crate::eval::limits::EvaluationError::UnsupportedCapability {
+                    capability: crate::eval::limits::CapabilityId::ArrayEvaluation,
+                    target: Some(EvaluationTarget { sheet, address: at }),
+                    reason: crate::eval::limits::EvaluationReasonError::FixedArrayEvaluation,
+                },
+            );
+        }
+        Ok(())
     }
 
     /// Read formal source geometry without evaluating the producer.
@@ -115,7 +134,15 @@ impl<'a> RunSources<'a> {
         at: CellAddress,
         source: &str,
     ) -> Option<ShapeBounds> {
-        self.source_preparation()
-            .spill_shape(self.plan, self.workbook, sheet, at, source)
+        let fixed_extent = EffectiveWorkbook::new(self.workbook, self.inputs)
+            .fixed_array_extent(sheet, at, source);
+        self.source_preparation().spill_shape(
+            self.plan,
+            self.workbook,
+            sheet,
+            at,
+            source,
+            fixed_extent,
+        )
     }
 }

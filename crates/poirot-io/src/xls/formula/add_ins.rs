@@ -1,9 +1,9 @@
-//! Checked original SUPBOOK/EXTERNNAME identity, restricted to supported add-ins.
+//! Supporting workbook identities and supported add-in names from BIFF globals.
 use crate::xls::preflight::{PreflightError, ResourceBudget};
 use crate::xls::result::Result;
 use crate::xls::text::{take, text, word};
 
-/// External-book/name bindings collected from BIFF globals for formula reconstruction.
+/// Supporting workbook and add-in bindings collected for formula reconstruction.
 #[derive(Default)]
 pub(in crate::xls) struct AddIns {
     books: Vec<Book>,
@@ -111,6 +111,11 @@ impl AddIns {
             names.push(name);
         }
         Ok(())
+    }
+
+    /// Whether this SupBook slot refers to the workbook being imported.
+    pub(in crate::xls) fn is_internal(&self, index: u16) -> bool {
+        matches!(self.books.get(usize::from(index)), Some(Book::Internal))
     }
 
     /// Resolve a stored add-in index to its source function spelling.

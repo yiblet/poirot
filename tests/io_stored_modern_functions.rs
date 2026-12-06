@@ -2,7 +2,7 @@
 //! https://learn.microsoft.com/en-us/openspecs/office_standards/ms-xlsx/5d1b6d44-6fc1-4ecd-8fef-0b27406cc2bf
 use poirot::model::Workbook;
 use poirot_io::{read_workbook_bytes, write_xlsx_to_buffer};
-use std::io::{Cursor, Read};
+use std::io::{Cursor, Read, Write};
 #[test]
 fn writer_encodes_modern_functions_and_reader_retains_storage_spelling() {
     let mut book = Workbook::new();
@@ -197,6 +197,111 @@ fn scalar_utility_storage_uses_normative_names_and_preserves_literals() {
                 .as_deref(),
             Some(stored)
         );
+    }
+}
+
+#[test]
+fn pivotby_storage_and_native_grouping_reducers_reopen_and_recalculate() {
+    use poirot::model::CellValue;
+
+    // Adapted from Poirot commits bbb1b35 and 118fad6. A workbook name overrides
+    // bare SUM, while Excel's stored eta-reduced SUM and AVERAGE select builtins.
+    let pivot = r#"PIVOTBY({"East";"West"},{2025;2025},{3;7},SUM,0,0,,0)"#;
+    let group = r#"GROUPBY({"East";"East";"West"},{3;7;11},SUM,0,0)"#;
+    let mut book = Workbook::new();
+    book.define_name("SUM", "LAMBDA(values,SUM(values)*10)", None)
+        .unwrap();
+    let sheet = book.add_sheet("S").unwrap();
+    sheet.set_formula("A1", pivot).unwrap();
+    sheet.set_formula("D1", pivot).unwrap();
+    sheet.set_formula("G1", group).unwrap();
+    book.recalculate().unwrap();
+    let output = write_xlsx_to_buffer(&book).unwrap();
+
+    let stored_pivot = format!("_xlfn.{pivot}");
+    let stored_group = format!("_xlfn.{group}");
+    let native_pivot = stored_pivot.replace(",SUM,", ",_xleta.SUM,");
+    let native_group = stored_group.replace(",SUM,", ",_xleta.AVERAGE,");
+    let array_xml = |range: &str, formula: &str| {
+        format!(
+            r#"<f t="array" ref="{range}">{}</f>"#,
+            formula.replace('"', "&quot;")
+        )
+    };
+    let mut input = zip::ZipArchive::new(Cursor::new(&output)).unwrap();
+    let mut modified = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..input.len() {
+        let mut entry = input.by_index(index).unwrap();
+        let path = entry.name().unwrap().into_owned();
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes).unwrap();
+        if path == "xl/worksheets/sheet1.xml" {
+            let worksheet = String::from_utf8(bytes).unwrap();
+            assert!(worksheet.contains(&array_xml("A1:B3", &stored_pivot)));
+            assert!(worksheet.contains(&array_xml("D1:E3", &stored_pivot)));
+            assert!(worksheet.contains(&array_xml("G1:H2", &stored_group)));
+            bytes = worksheet
+                .replace(
+                    &array_xml("D1:E3", &stored_pivot),
+                    &array_xml("D1:E3", &native_pivot),
+                )
+                .replace(
+                    &array_xml("G1:H2", &stored_group),
+                    &array_xml("G1:H2", &native_group),
+                )
+                .into_bytes();
+        }
+        modified
+            .start_file(path, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        modified.write_all(&bytes).unwrap();
+    }
+
+    let bytes = modified.finish().unwrap().into_inner();
+    let mut reopened = read_workbook_bytes::<Workbook>(&bytes).unwrap();
+    let sheet = reopened.sheet(0).unwrap();
+    assert_eq!(
+        sheet.get("E2").unwrap().unwrap().value,
+        CellValue::Number(30.)
+    );
+    assert_eq!(
+        sheet.get("H1").unwrap().unwrap().value,
+        CellValue::Number(100.)
+    );
+    reopened.recalculate().unwrap();
+    let saved = read_workbook_bytes::<Workbook>(&write_xlsx_to_buffer(&reopened).unwrap()).unwrap();
+    for book in [&reopened, &saved] {
+        let sheet = book.sheet(0).unwrap();
+        for (anchor, last, source) in [
+            ("A1", "B3", &stored_pivot),
+            ("D1", "E3", &native_pivot),
+            ("G1", "H2", &native_group),
+        ] {
+            assert_eq!(
+                sheet.get(anchor).unwrap().unwrap().formula.as_deref(),
+                Some(source.as_str())
+            );
+            assert_eq!(
+                sheet.spill_extent(anchor.parse().unwrap()),
+                Some(last.parse().unwrap())
+            );
+        }
+        for (address, expected) in [
+            ("B1", 2025.),
+            ("B2", 30.),
+            ("B3", 70.),
+            ("E1", 2025.),
+            ("E2", 3.),
+            ("E3", 7.),
+            ("H1", 5.),
+            ("H2", 11.),
+        ] {
+            assert_eq!(
+                sheet.get(address).unwrap().unwrap().value,
+                CellValue::Number(expected),
+                "{address}"
+            );
+        }
     }
 }
 

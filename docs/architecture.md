@@ -27,11 +27,23 @@ Evaluator adapters resolve references and collect dependencies before calling pu
 function modules. `tools/test_function_architecture.py` checks package dependencies
 and keeps algorithm and codec modules independent of workbook implementations.
 
-File codecs import directly into a `WorkbookSink` and export through borrowed
-`WorkbookSource` views. `src/file_adapter.rs` implements these contracts over the
-sparse model; crossing the boundary does not clone the workbook. IO owns file
-records such as cell contents, styles and diagnostics. Functions own canonical
-scalar values and calendar semantics, reused where they have identical meaning.
+File codecs iterate borrowed `WorkbookSource` records for export and deliver owned
+records to a caller-supplied `WorkbookSink` on import. `src/file_adapter.rs` connects
+both contracts to the sparse model. The codecs reuse scalar values and calendar
+semantics from `poirot-functions`. The evaluator resolves workbook references and
+executes formulas.
+
+The XLSX package layer in `poirot-io` resolves OPC relationships and enforces limits
+on the ZIP entry count, expanded entry bytes, and final archive size. `ExportPlan`
+checks workbook source bytes before serialization. The XLSX formula codec owns
+storage spelling and lexical bindings. The style and table codecs own style
+identities and table records, including how AutoFilter criteria are retained.
+
+`WorksheetExport` projects each stored cell into its formula shape, typed cache, and
+resolved style ID before writing XML. On import, the worksheet decoder reconstructs
+shared formulas and `ValidatedSheet` classifies saved array caches before delivering
+sheet records. Array anchors precede extents and cached children. A codec or sink
+error can occur after earlier records have been accepted.
 
 ## From stored cells to calculated outputs
 

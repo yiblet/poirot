@@ -52,8 +52,9 @@ impl SourcePreparation<'_> {
         sheet: usize,
         at: CellAddress,
         source: &str,
+        fixed_extent: Option<CellAddress>,
     ) -> Option<crate::model::ShapeBounds> {
-        if let Some(last) = workbook.sheet(sheet)?.fixed_array_extent(at, source) {
+        if let Some(last) = fixed_extent {
             return Some(crate::model::ShapeBounds::new(
                 last.row.checked_sub(at.row)?.checked_add(1)?,
                 last.col.checked_sub(at.col)?.checked_add(1)?,

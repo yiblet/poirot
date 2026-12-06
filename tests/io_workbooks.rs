@@ -25,6 +25,177 @@ fn cell<'a>(w: &'a Workbook, s: &str) -> &'a Cell {
 }
 
 #[test]
+fn xlsx_round_trips_scoped_formulas_table_filter_style_and_saved_array_together() {
+    use poirot::model::{
+        CellStyle, RowVisibility, SavedArrayKind, TableAutoFilter, TableColumn, TableFilterColumn,
+        TableFilterValues, WorksheetTable,
+    };
+    use poirot_io::data::{WorkbookRecord, WorkbookSink};
+
+    let mut book = Workbook::new();
+    let data = book.add_sheet("Data").unwrap();
+    data.set_value("A1", "Amount").unwrap();
+    data.set_value("B1", "Region").unwrap();
+    for (amount_cell, region_cell, amount, region) in [
+        ("A2", "B2", 10., "East"),
+        ("A3", "B3", 20., "West"),
+        ("A4", "B4", 7., "East"),
+    ] {
+        data.set_value(amount_cell, amount).unwrap();
+        data.set_value(region_cell, region).unwrap();
+    }
+    let excluded = RowVisibility {
+        manually_hidden: false,
+        filtered_out: true,
+    };
+    data.set_row_visibility(2, excluded).unwrap();
+
+    let style = CellStyle {
+        number_format: Some("0.000".into()),
+        ..Default::default()
+    };
+    data.set(
+        "D4",
+        Cell {
+            style: style.clone(),
+            ..Cell::default()
+        },
+    )
+    .unwrap();
+
+    let anchor = address("H1");
+    let last = address("H2");
+    let sequence = "SEQUENCE(2,1,5,2)";
+    data.set_formula_with_cached_value(anchor, sequence, 50.0.into())
+        .unwrap();
+    data.set_spill_extent(anchor, last, sequence).unwrap();
+    data.set_spill_cached_value(last, anchor, sequence, 70.0.into())
+        .unwrap();
+
+    let range = (address("A1"), address("B4"));
+    let table = WorksheetTable {
+        id: 1,
+        name: Some("SalesData".into()),
+        display_name: "Sales".into(),
+        first: range.0,
+        last: range.1,
+        header_row: true,
+        totals_row: false,
+        insert_row: false,
+        style: None,
+        columns: [(1, "Amount"), (2, "Region")]
+            .map(|(id, name)| TableColumn {
+                id,
+                name: name.into(),
+                calculated_formula: None,
+                totals_function: None,
+                totals_label: None,
+                totals_formula: None,
+            })
+            .into(),
+        auto_filter: Some(TableAutoFilter {
+            range: Some(range),
+            columns: vec![TableFilterColumn {
+                index: 1,
+                hidden_button: None,
+                show_button: None,
+                filters: Some(TableFilterValues {
+                    blank: None,
+                    values: vec!["East".into()],
+                }),
+            }],
+        }),
+    };
+    book.record(WorkbookRecord::Table(table.clone())).unwrap();
+
+    let summary = book.add_sheet("Summary").unwrap();
+    let local_call = "Data!ScaleValue(SUBTOTAL(9,Sales[Amount]))";
+    let global_call = "ScaleValue(SUBTOTAL(9,Sales[Amount]))";
+    summary
+        .set_formula_with_cached_value("A1", local_call, (-1.0).into())
+        .unwrap();
+    summary
+        .set_formula_with_cached_value("A2", global_call, (-2.0).into())
+        .unwrap();
+    book.define_name(
+        "ScaleValue",
+        "LAMBDA(amount,LET(doubled,amount*2,doubled+1))",
+        Some(0),
+    )
+    .unwrap();
+    book.define_name("ScaleValue", "LAMBDA(amount,amount+100)", None)
+        .unwrap();
+
+    let bytes = book.save_xlsx().to_buffer().unwrap();
+    let data_xml = xml(&bytes, "xl/worksheets/sheet1.xml");
+    assert!(data_xml.contains(r#"<row r="3" hidden="1">"#));
+    assert!(data_xml.contains(r#"<c r="D4" s="1"></c>"#));
+    assert!(data_xml.contains(
+        r#"<c r="H1" cm="1"><f t="array" ref="H1:H2">_xlfn.SEQUENCE(2,1,5,2)</f><v>50</v></c>"#
+    ));
+    assert!(data_xml.contains(r#"<c r="H2"><v>70</v></c>"#));
+    assert!(xml(&bytes, "xl/metadata.xml").contains("dynamicArrayProperties"));
+    assert!(xml(&bytes, "xl/styles.xml").contains(r#"formatCode="0.000""#));
+    let table_xml = xml(&bytes, "xl/tables/table1.xml");
+    assert!(table_xml.contains(r#"displayName="Sales" ref="A1:B4""#));
+    assert!(table_xml.contains(
+        r#"<filterColumn colId="1"><filters><filter val="East"/></filters></filterColumn>"#
+    ));
+    let local_source =
+        "_xlfn.LAMBDA(_xlpm.amount,_xlfn.LET(_xlpm.doubled,_xlpm.amount*2,_xlpm.doubled+1))";
+    assert!(xml(&bytes, "xl/workbook.xml").contains(&format!(
+        r#"<definedName name="ScaleValue" localSheetId="0">{local_source}</definedName>"#,
+    )));
+    assert!(
+        xml(&bytes, "xl/worksheets/sheet2.xml").contains(&format!("<f>{local_call}</f><v>-1</v>"))
+    );
+
+    let mut reopened = Workbook::from_bytes(&bytes).unwrap();
+    let data = reopened.sheet(0).unwrap();
+    assert_eq!(data.tables(), [table]);
+    assert_eq!(data.row_visibility(2), excluded);
+    assert_eq!(
+        cell(&reopened, "D4"),
+        &Cell {
+            style,
+            ..Cell::default()
+        }
+    );
+    assert_eq!(data.saved_array_kind(anchor), Some(SavedArrayKind::Dynamic));
+    assert_eq!(data.spill_extent(anchor), Some(last));
+    assert_eq!(data.spill_owner(last), Some(anchor));
+    assert_eq!(cell(&reopened, "H1").value, 50.0.into());
+    assert_eq!(cell(&reopened, "H2").value, 70.0.into());
+    let scoped = reopened.defined_name("ScaleValue", 0).unwrap();
+    assert_eq!(scoped.sheet_scope, Some(0));
+    assert_eq!(scoped.formula, local_source);
+    assert_eq!(
+        reopened
+            .stored_cell("Summary", "A1")
+            .unwrap()
+            .unwrap()
+            .value,
+        (-1.0).into()
+    );
+
+    // East contributes 10 + 7 to the subtotal. The two scopes apply 2*n+1 and n+100.
+    // The sequence starts at 5 and increments by 2. The saved results above were stale.
+    reopened.recalculate().unwrap();
+    for (sheet, address, expected) in [
+        ("Summary", "A1", 35.),
+        ("Summary", "A2", 117.),
+        ("Data", "H1", 5.),
+        ("Data", "H2", 7.),
+    ] {
+        assert_eq!(
+            reopened.stored_cell(sheet, address).unwrap().unwrap().value,
+            CellValue::Number(expected),
+            "{sheet}!{address}",
+        );
+    }
+}
+
+#[test]
 fn lexical_names_are_encoded_in_worksheet_and_defined_name_formulas() {
     use poirot::model::CellValue;
 
@@ -386,7 +557,86 @@ fn file_and_buffer_routes_retain_the_same_workbook_and_warnings() {
     std::fs::remove_dir_all(directory).unwrap();
 }
 
-fn with_merge_records(bytes: &[u8], records: &str) -> Vec<u8> {
+#[test]
+fn lexical_xlsx_storage_preserves_scope_optional_parameters_and_evaluation() {
+    // Adapted from Poirot's XLSX tests at https://github.com/yiblet/poirot/commit/121f398.
+    // MS-XLSX 2.2.2 defines parameter and optional-parameter storage spellings.
+    let mut book = Workbook::new();
+    book.add_sheet("Data").unwrap();
+    book.define_name("globalRate", "10", None).unwrap();
+    book.define_name("outside", "7", Some(0)).unwrap();
+    book.define_name(
+        "AddAmount",
+        "LAMBDA(amount,[extra],IF(ISOMITTED(extra),amount,amount+extra))",
+        None,
+    )
+    .unwrap();
+
+    let cases = [
+        (
+            "A1",
+            "LET(amount,3,add,LAMBDA(amount,AddAmount(amount,amount)),add(amount+1)+AddAmount(amount))",
+            "_xlfn.LET(_xlpm.amount,3,_xlpm.add,_xlfn.LAMBDA(_xlpm.amount,ADDAMOUNT(_xlpm.amount,_xlpm.amount)),_xlpm.ADD(_xlpm.amount+1)+ADDAMOUNT(_xlpm.amount))",
+            11.,
+        ),
+        (
+            "A2",
+            "LET(globalRate,globalRate+1,step,LET(globalRate,globalRate+1,globalRate),globalRate+step)",
+            "_xlfn.LET(_xlpm.globalRate,globalRate+1,_xlpm.step,_xlfn.LET(_xlpm.globalRate,_xlpm.globalRate+1,_xlpm.globalRate),_xlpm.globalRate+_xlpm.step)",
+            23.,
+        ),
+        (
+            "A3",
+            "LET(outside,2,Data!outside+outside)",
+            "_xlfn.LET(_xlpm.outside,2,'Data'!outside+_xlpm.outside)",
+            9.,
+        ),
+        (
+            "A4",
+            "LAMBDA(x,[y],IF(ISOMITTED(y),x,y))(4)",
+            "_xlfn.LAMBDA(_xlpm.x,_xlop.y,IF(_xlfn.ISOMITTED(_xlpm.y),_xlpm.x,_xlpm.y))(4)",
+            4.,
+        ),
+        (
+            "A5",
+            "_xlfn.LET(_xlpm.aDd,_xlfn.LAMBDA(_xlpm.Mix,_xlpm.Mix+1),_xlpm.aDd(4)+DAYS(6,5))",
+            "_xlfn.LET(_xlpm.aDd,_xlfn.LAMBDA(_xlpm.Mix,_xlpm.Mix+1),_xlpm.aDd(4)+_xlfn.DAYS(6,5))",
+            6.,
+        ),
+    ];
+    let sheet = book.sheet_mut(0).unwrap();
+    for (address, source, _, _) in cases {
+        sheet.set_formula(address, source).unwrap();
+    }
+    let bytes = write_xlsx_to_buffer(&book).unwrap();
+    let worksheet_xml = xml(&bytes, "xl/worksheets/sheet1.xml").replace("&apos;", "'");
+    let workbook_xml = xml(&bytes, "xl/workbook.xml");
+    assert!(workbook_xml.contains("_xlfn.LAMBDA(_xlpm.amount,_xlop.extra,IF(_xlfn.ISOMITTED(_xlpm.extra),_xlpm.amount,_xlpm.amount+_xlpm.extra))"));
+    let mut reopened = read_workbook_bytes::<Workbook>(&bytes).unwrap();
+    reopened.recalculate().unwrap();
+    for (address, _, stored, expected) in cases {
+        assert!(
+            worksheet_xml.contains(&format!("<f>{stored}</f>")),
+            "{address}: {worksheet_xml}"
+        );
+        assert_eq!(
+            cell(&reopened, address).value,
+            CellValue::Number(expected),
+            "{address}"
+        );
+    }
+    let saved_again = write_xlsx_to_buffer(&reopened).unwrap();
+    let worksheet = xml(&saved_again, "xl/worksheets/sheet1.xml").replace("&apos;", "'");
+    for (address, _, stored, _) in cases {
+        assert!(
+            worksheet.contains(&format!("<f>{stored}</f>")),
+            "{address}: {worksheet}"
+        );
+    }
+    assert_eq!(xml(&saved_again, "xl/workbook.xml"), workbook_xml);
+}
+
+fn with_worksheet_records(bytes: &[u8], records: &str) -> Vec<u8> {
     use std::io::Write;
 
     let mut source = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
@@ -423,17 +673,14 @@ fn blank_merged_ranges_block_spills_after_xlsx_and_snapshot_round_trips() {
         .set_formula("A2", "SEQUENCE(1,3)")
         .unwrap();
     let input = write_xlsx_to_buffer(&plain).unwrap();
-    let xlsx = with_merge_records(
+    let xlsx = with_worksheet_records(
         &input,
         r#"<mergeCells count="1"><mergeCell ref="B2:C2"/></mergeCells>"#,
     );
     let mut merged = read_workbook_bytes::<Workbook>(&xlsx).unwrap();
     assert_eq!(
         merged.sheet(0).unwrap().merged_ranges(),
-        &[poirot::model::MergedRange {
-            first: address("B2"),
-            last: address("C2"),
-        }]
+        &[poirot::model::MergedRange::new(address("B2"), address("C2")).unwrap()]
     );
     merged.recalculate().unwrap();
     assert_eq!(
@@ -489,7 +736,7 @@ fn neighboring_xlsx_merges_survive_and_overlapping_ranges_are_rejected() {
             .unwrap()
             .merged_ranges()
             .iter()
-            .map(|range| (range.first.to_string(), range.last.to_string()))
+            .map(|range| (range.first().to_string(), range.last().to_string()))
             .collect::<Vec<_>>(),
         [
             ("B2".into(), "C2".into()),
@@ -509,8 +756,11 @@ fn neighboring_xlsx_merges_survive_and_overlapping_ranges_are_rejected() {
         r#"<mergeCells><mergeCell ref="B3:B2"/></mergeCells>"#,
     ] {
         assert!(matches!(
-            read_workbook_bytes::<Workbook>(&with_merge_records(&input, records)),
-            Err(IoError::Model(poirot_io::ModelError::InvalidMergedRanges))
+            read_workbook_bytes::<Workbook>(&with_worksheet_records(&input, records)),
+            Err(IoError::Model(
+                poirot_io::ModelError::OverlappingMergedRanges
+                    | poirot_io::ModelError::InvalidMergedRange { .. }
+            ))
         ));
     }
 }
@@ -553,6 +803,76 @@ fn worksheet_auto_filter_survives_xlsx_and_snapshot_round_trips() {
         reopened.row_visibility_entries().collect::<Vec<_>>(),
         expected.row_visibility_entries().collect::<Vec<_>>()
     );
+}
+
+#[test]
+fn worksheet_filter_retains_controls_and_reports_omitted_value_criteria() {
+    use poirot_io::ImportDiagnosticKind;
+
+    let mut workbook = Workbook::new();
+    workbook.add_sheet("Data").unwrap();
+    let plain = write_xlsx_to_buffer(&workbook).unwrap();
+    let fixture = |criteria: &str| {
+        with_worksheet_records(
+            &plain,
+            &format!(
+                concat!(
+                    r#"<autoFilter ref="A1:B3"><filterColumn colId="0" hiddenButton="1">"#,
+                    "{criteria}",
+                    r#"</filterColumn><filterColumn colId="1"><filters><filter val="Keep"/>"#,
+                    "</filters></filterColumn></autoFilter>",
+                ),
+                criteria = criteria,
+            ),
+        )
+    };
+
+    for (criteria, omitted) in [
+        (r#"<filters><filter val="East"/></filters>"#, false),
+        (
+            r#"<filters><filter val="East"/><dateGroupItem year="2026" dateTimeGrouping="year"/></filters>"#,
+            true,
+        ),
+    ] {
+        let book = read_workbook_bytes::<Workbook>(&fixture(criteria)).unwrap();
+        let filter = book.sheet(0).unwrap().auto_filter().unwrap();
+        let first = &filter.columns[0];
+        assert_eq!(first.hidden_button, Some(true));
+        assert_eq!(first.filters.is_none(), omitted);
+        if let Some(values) = &first.filters {
+            assert_eq!(values.values, ["East"]);
+        }
+        assert_eq!(filter.columns[1].filters.as_ref().unwrap().values, ["Keep"]);
+        let warning_count = book
+            .file_metadata
+            .as_ref()
+            .unwrap()
+            .import_warnings
+            .iter()
+            .filter(|warning| {
+                warning.kind == ImportDiagnosticKind::RepresentationLoss
+                    && warning
+                        .detail
+                        .contains("unmodeled worksheet AutoFilter metadata")
+            })
+            .count();
+        assert_eq!(warning_count, usize::from(omitted));
+        let saved = write_xlsx_to_buffer(&book).unwrap();
+        assert!(!xml(&saved, "xl/worksheets/sheet1.xml").contains("dateGroupItem"));
+        let reopened = read_workbook_bytes::<Workbook>(&saved).unwrap();
+        assert_eq!(reopened.sheet(0).unwrap().auto_filter(), Some(filter));
+    }
+
+    let duplicate = fixture(concat!(
+        r#"<filters><dateGroupItem year="2026" dateTimeGrouping="year"/></filters>"#,
+        "<filters/>",
+    ));
+    assert!(matches!(
+        read_workbook_bytes::<Workbook>(&duplicate),
+        Err(IoError::Model(
+            poirot_io::ModelError::InvalidWorksheetAutoFilter
+        ))
+    ));
 }
 
 #[test]

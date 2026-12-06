@@ -63,7 +63,47 @@ fn dynamic_metadata_typed_children_and_blank_source_style_roundtrip() {
     assert_eq!(source.style.number_format.as_deref(), Some("0.00"));
 }
 #[test]
-fn modern_error_values_and_formula_caches_survive_backend_adaptation() {
+fn clearing_a_reopened_spill_keeps_general_over_a_formatted_workbook_default() {
+    let mut book = Workbook::new();
+    book.style_context = book.style_context.with_default_style(CellStyle {
+        number_format: Some("0.000".into()),
+        ..CellStyle::default()
+    });
+    let sheet = book.add_sheet("S").unwrap();
+    let anchor = at("A1");
+    let child = at("A2");
+    let formula = "{1;2}";
+    sheet
+        .set_formula_with_cached_value(anchor, formula, 1.0.into())
+        .unwrap();
+    sheet.set_spill_extent(anchor, child, formula).unwrap();
+    sheet.set(child, Cell::default()).unwrap();
+    sheet
+        .set_spill_cached_value(child, anchor, formula, 2.0.into())
+        .unwrap();
+
+    let bytes = write_xlsx_to_buffer(&book).unwrap();
+    let mut reopened = read_workbook_bytes::<Workbook>(&bytes).unwrap();
+    assert_eq!(
+        reopened
+            .style_context
+            .default_style()
+            .number_format
+            .as_deref(),
+        Some("0.000")
+    );
+    let sheet = reopened.sheet_mut(0).unwrap();
+    assert_eq!(sheet.spill_owner(child), Some(anchor));
+    assert_eq!(
+        sheet.get(child).unwrap().unwrap().style,
+        CellStyle::default()
+    );
+    sheet.clear_spill_cache(anchor);
+    assert_eq!(sheet.get(child).unwrap(), Some(&Cell::default()));
+}
+
+#[test]
+fn modern_error_values_and_formula_caches_survive_import() {
     let mut book = Workbook::new();
     let sheet = book.add_sheet("S").unwrap();
     sheet

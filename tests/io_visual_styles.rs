@@ -53,9 +53,32 @@ fn part(bytes: &[u8], name: &str) -> String {
 fn cell<'a>(book: &'a Workbook, address: &str) -> &'a Cell {
     book.sheet(0).unwrap().get(address).unwrap().unwrap()
 }
+
+#[test]
+fn explicit_general_cells_keep_their_style_with_a_formatted_workbook_default() {
+    let mut book = Workbook::new();
+    let formatted = CellStyle {
+        number_format: Some("0.000".into()),
+        ..CellStyle::default()
+    };
+    book.style_context = StyleContext::default().with_default_style(formatted.clone());
+    let sheet = book.add_sheet("Data").unwrap();
+    sheet.set_value("A1", 2.).unwrap();
+    sheet.set("B1", Cell::default()).unwrap();
+    sheet.set_value("C1", 2.).unwrap();
+    sheet.set_style("C1", formatted.clone()).unwrap();
+
+    let bytes = write_xlsx_to_buffer(&book).unwrap();
+    let reopened = read_workbook_bytes::<Workbook>(&bytes).unwrap();
+    assert_eq!(reopened.style_context.default_style(), &formatted);
+    for address in ["A1", "B1", "C1"] {
+        assert_eq!(cell(&reopened, address), cell(&book, address), "{address}");
+    }
+}
+
 #[test]
 fn handwritten_components_context_default_blank_and_formula_are_preserved() {
-    let book =
+    let mut book =
         read_workbook_bytes::<poirot::model::Workbook>(&fixture(STYLES, SHEET, THEME)).unwrap();
     assert_eq!(book.style_context.theme(), Some(THEME.as_bytes()));
     assert_eq!(
@@ -135,6 +158,17 @@ fn handwritten_components_context_default_blank_and_formula_are_preserved() {
             .source,
         ColorSource::Indexed(IndexedColor::new(0).unwrap())
     );
+    let expected_style = s.clone();
+    let separate_visual = Arc::new(v.clone());
+    assert!(!Arc::ptr_eq(s.visual.as_ref().unwrap(), &separate_visual));
+    book.sheet_mut(0)
+        .unwrap()
+        .get_mut("C1")
+        .unwrap()
+        .unwrap()
+        .style
+        .visual = Some(separate_visual);
+
     let out = write_xlsx_to_buffer(&book).unwrap();
     let styles = part(&out, "xl/styles.xml");
     for expected in [
@@ -154,6 +188,7 @@ fn handwritten_components_context_default_blank_and_formula_are_preserved() {
     }
     let sheet = part(&out, "xl/worksheets/sheet1.xml");
     assert!(sheet.contains(r#"<c r="A1"><v>3</v></c>"#));
+    assert!(sheet.contains(r#"<c r="B1" s="1"><v>17</v></c>"#));
     assert!(sheet.contains(r#"<c r="C1" s="1"></c>"#));
     assert!(sheet.contains(r#"<c r="D1" s="1"><f>B1+1</f><v>18</v></c>"#));
     let mut zip = ZipArchive::new(Cursor::new(&out)).unwrap();
@@ -169,7 +204,14 @@ fn handwritten_components_context_default_blank_and_formula_are_preserved() {
             .contains("application/vnd.openxmlformats-officedocument.theme+xml")
     );
     let reloaded = read_workbook_bytes::<poirot::model::Workbook>(&out).unwrap();
-    assert_eq!(cell(&reloaded, "B1").style, s.clone());
+    for address in ["B1", "C1", "D1"] {
+        let restored = &cell(&reloaded, address).style;
+        assert_eq!(restored, &expected_style);
+        assert!(Arc::ptr_eq(
+            cell(&reloaded, "B1").style.visual.as_ref().unwrap(),
+            restored.visual.as_ref().unwrap(),
+        ));
+    }
 }
 #[test]
 fn dangling_references_and_malformed_supported_values_fail() {
@@ -199,15 +241,68 @@ fn dangling_references_and_malformed_supported_values_fail() {
             "{from} -> {to}"
         );
     }
-    assert!(
-        read_workbook_bytes::<poirot::model::Workbook>(&fixture(
+    assert!(matches!(
+        read_workbook_bytes::<Workbook>(&fixture(
             STYLES,
             &SHEET.replace("s=\"2\"", "s=\"3\""),
             THEME
+        )),
+        Err(IoError::Read(
+            poirot_io::WorkbookReadError::CellStyleIndexOutOfRange
         ))
-        .is_err()
-    );
+    ));
 }
+#[test]
+fn unsupported_indexed_font_color_is_omitted_only_when_unreferenced() {
+    let styles = r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <fonts>
+    <font><name val="Base"/></font>
+    <font><color indexed="81"/></font>
+    <font><name val="Used"/><color indexed="0"/></font>
+  </fonts>
+  <cellStyleXfs><xf fontId="0"/></cellStyleXfs>
+  <cellXfs><xf fontId="0"/><xf fontId="2"/></cellXfs>
+</styleSheet>"#;
+    let sheet = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" s="1"><v>42</v></c></row></sheetData></worksheet>"#;
+    let workbook = read_workbook_bytes::<Workbook>(&fixture(styles, sheet, THEME)).unwrap();
+    let font = cell(&workbook, "A1")
+        .style
+        .visual
+        .as_deref()
+        .unwrap()
+        .font
+        .as_ref()
+        .unwrap();
+    assert_eq!(font.name.as_deref(), Some("Used"));
+    assert_eq!(
+        font.color.unwrap().source,
+        ColorSource::Indexed(IndexedColor::new(0).unwrap())
+    );
+    let warnings = &workbook.file_metadata.unwrap().import_warnings;
+    assert!(warnings.iter().any(|warning| {
+        warning.kind == poirot_io::ImportDiagnosticKind::RepresentationLoss
+            && warning
+                .detail
+                .contains("unsupported indexed colors in unreferenced fonts")
+    }));
+
+    for used_styles in [
+        styles.replace(r#"fontId="2""#, r#"fontId="1""#),
+        styles.replace(
+            r#"<cellStyleXfs><xf fontId="0"/></cellStyleXfs>"#,
+            r#"<cellStyleXfs><xf fontId="1"/></cellStyleXfs>"#,
+        ),
+        r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts><font><color indexed="81"/></font></fonts></styleSheet>"#.into(),
+    ] {
+        assert!(matches!(
+            read_workbook_bytes::<Workbook>(&fixture(&used_styles, sheet, THEME)),
+            Err(IoError::Model(poirot_io::ModelError::InvalidIndexedColor {
+                value: 81
+            }))
+        ));
+    }
+}
+
 #[test]
 fn source_and_generated_xml_limits_refuse_styles_and_theme() {
     let input = fixture(STYLES, SHEET, THEME);

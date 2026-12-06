@@ -115,7 +115,6 @@ fn independent_holes_are_not_members_and_overlapping_bounds_are_recovered() {
 }
 #[test]
 fn forward_shared_followers_translate_from_actual_master() {
-    // The existing text pass repairs the backend's unresolved forward follower.
     let bytes = package(&[
         r#"<row><c><f t="shared" si="3"/><v>11</v></c></row><row><c r="B2"><f t="shared" si="3" ref="A1:B2">B2+$C3+D$4+$E$5</f><v>22</v></c></row>"#,
     ]);
@@ -131,6 +130,7 @@ fn forward_shared_followers_translate_from_actual_master() {
         Some("A1+$C2+C$4+$E$5")
     );
 }
+
 #[test]
 fn shared_and_array_formulas_remain_distinct() {
     let book = read_workbook_bytes::<poirot::model::Workbook>(&package(&[r#"<row><c r="A1"><f t="shared" si="0" ref="A1:B1">1</f><v>1</v></c><c r="B1"><f t="shared" si="0"/><v>1</v></c><c r="D1"><f t="array" ref="D1:E1">{2,3}</f><v>2</v></c><c r="E1"><v>3</v></c></row>"#])).unwrap();
@@ -155,7 +155,7 @@ fn shared_and_array_formulas_remain_distinct() {
     assert_eq!(sheet.spill_owner(at("E1")), Some(at("D1")));
 }
 #[test]
-fn backend_shared_structured_source_and_ordinary_source_survive() {
+fn shared_and_ordinary_structured_references_survive_import() {
     let source = r#"<row><c><f t="shared" si="0" ref="A1:B1">Table1[Column]</f></c><c><f t="shared" si="0"/></c></row>"#;
     let shared = read_workbook_bytes::<poirot::model::Workbook>(&package(&[source])).unwrap();
     for coordinate in ["A1", "B1"] {
@@ -541,7 +541,7 @@ fn shared_bounds_must_not_overlap_independent_array_ownership() {
 }
 
 #[test]
-fn forward_shared_structured_source_survives_backend_translation() {
+fn forward_shared_structured_source_survives_translation() {
     let bytes = package(&[
         r#"<row><c r="A1"><f t="shared" si="0"/></c></row><row><c r="A2"><f t="shared" si="0" ref="A1:A2">Table1[Column]</f></c></row>"#,
     ]);
@@ -592,4 +592,22 @@ fn modern_error_retry_preserves_following_implicit_coordinates_and_formulas() {
         sheet.get(at("B2")).unwrap().unwrap().value,
         CellValue::Number(9.)
     );
+}
+
+#[test]
+fn shared_copy_preserves_nonreference_tokens_and_replaces_out_of_grid_references() {
+    // CT_CellFormula shares the master expression at each follower's position.
+    // The offset from B1 to C2 is +1 on each axis.
+    let bytes = package(&[
+        r#"<row r="1"><c r="B1"><f t="shared" si="1" ref="B1:C2">LOG10(A1) + 'Bob''s A1'!$A1 + LEN("A1""C2") + SUM(B:B,$2:3) + Table1[[#Data],[A1]] + XFD1048576</f><v>0</v></c></row><row r="2"><c r="C2"><f t="shared" si="1"/><v>1</v></c></row>"#,
+    ]);
+    let workbook = read_workbook_bytes::<Workbook>(&bytes).unwrap();
+    let follower = workbook.sheet(0).unwrap().get(at("C2")).unwrap().unwrap();
+    assert_eq!(
+        follower.formula.as_deref(),
+        Some(
+            r#"LOG10(B2) + 'Bob''s A1'!$A2 + LEN("A1""C2") + SUM(C:C,$2:4) + Table1[[#Data],[A1]] + #REF!"#
+        ),
+    );
+    assert_eq!(follower.value, CellValue::Number(1.0));
 }

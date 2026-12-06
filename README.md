@@ -166,8 +166,8 @@ Imported shared formulas become independent, complete formula strings; replacing
 an original anchor leaves its former followers independent. The compiler reuses
 executable templates without retaining the original shared encoding. Optional
 manually supplied group provenance is checked before export. Native snapshots
-use source schema 8 and reject older source versions. XLSX saves author fresh
-packages from modeled content.
+retain fixed and dynamic array kinds and can restore source data from schema 8.
+XLSX saves author fresh packages from modeled content.
 
 ## Examples
 
@@ -210,6 +210,9 @@ for lifecycle details.
   and validate our implementation.
 - We adapted date handling and regression tests from
   [ClosedXML](https://github.com/ClosedXML/ClosedXML).
+- We checked native XLSX compatibility with
+  [XlsxWriter comparison workbooks](https://github.com/jmcnamara/XlsxWriter/tree/e09050952c4abbae5250b8114282b1bb0c4b47c2/xlsxwriter/test/comparison/xlsx_files)
+  under BSD-2-Clause.
 - [Boost.Math](https://github.com/boostorg/math) supplies the adapted binary64
   Bessel K approximations. See [source attribution and license](LICENSES/Boost-Math.md).
 
