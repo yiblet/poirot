@@ -137,7 +137,7 @@ impl<'a, S: SheetSource> WorksheetExport<'a, S> {
         styles: &StyleExport<'_>,
     ) -> Result<CellEncoding<'s>, IoError> {
         address.validate()?;
-        let style_id = cell.style.map_or(Ok(0), |style| styles.id(style))?;
+        let style_id = styles.cell_id(cell.style)?;
         let last = self.spills.get(&address).copied();
         let dynamic_metadata =
             last.is_some() && self.sheet.saved_array_kind(address) != Some(SavedArrayKind::Fixed);

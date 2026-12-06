@@ -32,7 +32,7 @@ pub(crate) fn read_xlsx<S: WorkbookSink>(
         .as_ref()
         .map(|p| package.read(p))
         .transpose()?;
-    let styles = read_styles(styles.as_deref(), theme, &mut warnings)?;
+    let (styles, style_context) = read_styles(styles.as_deref(), theme, &mut warnings)?;
     let metadata = read_workbook_metadata(&workbook_xml, &plan, &mut warnings)?;
     let shared = {
         let bytes = plan
@@ -59,7 +59,7 @@ pub(crate) fn read_xlsx<S: WorkbookSink>(
     );
     sink.record(WorkbookRecord::Workbook {
         date_system: metadata.date_system,
-        styles: styles.context,
+        styles: style_context,
     })
     .map_err(ReadIntoError::Sink)?;
     for name in metadata.names {
@@ -75,7 +75,7 @@ pub(crate) fn read_xlsx<S: WorkbookSink>(
                 &identity.part,
                 &shared,
                 presentation,
-                &styles.cells,
+                &styles,
                 &array_metadata,
                 &mut warnings,
             )?;

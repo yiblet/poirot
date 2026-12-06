@@ -4,10 +4,11 @@ use super::shared_import::SharedImport;
 use super::worksheet_layout::{read_column, read_merge, read_views};
 use crate::cell::normalize_formula;
 use crate::decoded_sheet::DecodedSheet;
+use crate::ooxml::styles::ImportedStyles;
 use crate::ooxml::xml::{attr, children, spreadsheet_reader, xml};
 use crate::{
-    CellAddress, CellStyle, ExcelText, ImportDiagnostic, ImportDiagnosticKind, IoError, ModelError,
-    RowHeight, WorkbookReadError, XmlCodecError,
+    CellAddress, ExcelText, ImportDiagnostic, ImportDiagnosticKind, IoError, ModelError, RowHeight,
+    WorkbookReadError, XmlCodecError,
 };
 use quick_xml::{NsReader, events::BytesStart};
 
@@ -18,7 +19,7 @@ pub(in crate::ooxml) fn decode_worksheet(
     path: &str,
     shared: &[ExcelText],
     mut presentation: crate::SheetPresentation,
-    styles: &[CellStyle],
+    styles: &ImportedStyles,
     array_metadata: &[bool],
     warnings: &mut Vec<ImportDiagnostic>,
 ) -> Result<DecodedSheet, IoError> {

@@ -61,8 +61,8 @@ fn write_cell(writer: &mut Writer<impl Write>, cell: CellEncoding<'_>) -> Result
     let mut start = BytesStart::new("c");
     let reference = cell.address.to_string();
     start.push_attribute(("r", reference.as_str()));
-    if cell.style_id != 0 {
-        let style = cell.style_id.to_string();
+    if let Some(style) = cell.style_id {
+        let style = style.to_string();
         start.push_attribute(("s", style.as_str()));
     }
     if cell.dynamic_metadata {

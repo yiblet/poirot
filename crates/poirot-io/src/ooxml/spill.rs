@@ -92,7 +92,7 @@ mod tests {
             "sheet.xml",
             &[],
             SheetPresentation::default(),
-            &[],
+            &crate::ooxml::styles::ImportedStyles::default(),
             &[],
             &mut vec![],
         )?;

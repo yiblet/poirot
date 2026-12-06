@@ -55,7 +55,7 @@ fn cell<'a>(book: &'a Workbook, address: &str) -> &'a Cell {
 }
 #[test]
 fn handwritten_components_context_default_blank_and_formula_are_preserved() {
-    let book =
+    let mut book =
         read_workbook_bytes::<poirot::model::Workbook>(&fixture(STYLES, SHEET, THEME)).unwrap();
     assert_eq!(book.style_context.theme(), Some(THEME.as_bytes()));
     assert_eq!(
@@ -135,6 +135,17 @@ fn handwritten_components_context_default_blank_and_formula_are_preserved() {
             .source,
         ColorSource::Indexed(IndexedColor::new(0).unwrap())
     );
+    let expected_style = s.clone();
+    let separate_visual = Arc::new(v.clone());
+    assert!(!Arc::ptr_eq(s.visual.as_ref().unwrap(), &separate_visual));
+    book.sheet_mut(0)
+        .unwrap()
+        .get_mut("C1")
+        .unwrap()
+        .unwrap()
+        .style
+        .visual = Some(separate_visual);
+
     let out = write_xlsx_to_buffer(&book).unwrap();
     let styles = part(&out, "xl/styles.xml");
     for expected in [
@@ -154,6 +165,7 @@ fn handwritten_components_context_default_blank_and_formula_are_preserved() {
     }
     let sheet = part(&out, "xl/worksheets/sheet1.xml");
     assert!(sheet.contains(r#"<c r="A1"><v>3</v></c>"#));
+    assert!(sheet.contains(r#"<c r="B1" s="1"><v>17</v></c>"#));
     assert!(sheet.contains(r#"<c r="C1" s="1"></c>"#));
     assert!(sheet.contains(r#"<c r="D1" s="1"><f>B1+1</f><v>18</v></c>"#));
     let mut zip = ZipArchive::new(Cursor::new(&out)).unwrap();
@@ -169,7 +181,14 @@ fn handwritten_components_context_default_blank_and_formula_are_preserved() {
             .contains("application/vnd.openxmlformats-officedocument.theme+xml")
     );
     let reloaded = read_workbook_bytes::<poirot::model::Workbook>(&out).unwrap();
-    assert_eq!(cell(&reloaded, "B1").style, s.clone());
+    for address in ["B1", "C1", "D1"] {
+        let restored = &cell(&reloaded, address).style;
+        assert_eq!(restored, &expected_style);
+        assert!(Arc::ptr_eq(
+            cell(&reloaded, "B1").style.visual.as_ref().unwrap(),
+            restored.visual.as_ref().unwrap(),
+        ));
+    }
 }
 #[test]
 fn dangling_references_and_malformed_supported_values_fail() {
@@ -199,14 +218,16 @@ fn dangling_references_and_malformed_supported_values_fail() {
             "{from} -> {to}"
         );
     }
-    assert!(
-        read_workbook_bytes::<poirot::model::Workbook>(&fixture(
+    assert!(matches!(
+        read_workbook_bytes::<Workbook>(&fixture(
             STYLES,
             &SHEET.replace("s=\"2\"", "s=\"3\""),
             THEME
+        )),
+        Err(IoError::Read(
+            poirot_io::WorkbookReadError::CellStyleIndexOutOfRange
         ))
-        .is_err()
-    );
+    ));
 }
 #[test]
 fn unsupported_indexed_font_color_is_omitted_only_when_unreferenced() {

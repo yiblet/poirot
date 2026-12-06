@@ -65,11 +65,7 @@ pub(crate) fn write_xlsx(
             }
             .into());
         }
-        for (_, cell) in sheet.cells() {
-            if let Some(style) = cell.style {
-                styles.register(style)?;
-            }
-        }
+        styles.register_sheet(sheet)?;
     }
 
     package.add_xml("[Content_Types].xml", |out| {

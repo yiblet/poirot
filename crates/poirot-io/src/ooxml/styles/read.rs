@@ -1,5 +1,6 @@
 //! Indexed source style records; component IDs describe the direct cell XF.
-use super::codec::{Token, argb, boolean, choice, color, number, valid};
+use super::codec::{Token, argb, boolean, builtin_number_format, choice, color, number, valid};
+use super::imported_styles::ImportedStyles;
 use crate::IoError;
 use crate::ooxml::xml::{attr, xml};
 use crate::{
@@ -16,13 +17,6 @@ use std::{
     sync::Arc,
 };
 
-/// Styles resolved from OOXML component tables, paired with their workbook color context.
-/// The cell-style vector preserves XF order so worksheet style indices select the
-/// correct shared presentation.
-pub(crate) struct ImportedStyles {
-    pub(crate) cells: Vec<CellStyle>,
-    pub(crate) context: StyleContext,
-}
 /// Unresolved OOXML cell-format record holding indices into the style component tables.
 /// References are checked before constructing shared visual styles, allowing invalid
 /// style metadata to fail without inventing presentation values.
@@ -429,15 +423,15 @@ pub(crate) fn read_styles(
     bytes: Option<&[u8]>,
     theme: Option<Vec<u8>>,
     warnings: &mut Vec<ImportDiagnostic>,
-) -> Result<ImportedStyles, IoError> {
+) -> Result<(ImportedStyles, StyleContext), IoError> {
     if let Some(bytes) = &theme {
         validate_theme(bytes)?;
     }
     let Some(bytes) = bytes else {
-        return Ok(ImportedStyles {
-            cells: vec![CellStyle::default()],
-            context: StyleContext::new(theme, vec![])?,
-        });
+        return Ok((
+            ImportedStyles::new(vec![CellStyle::default()]),
+            StyleContext::new(theme, vec![])?,
+        ));
     };
     let foreign = validate_root(
         bytes,
@@ -576,7 +570,7 @@ pub(crate) fn read_styles(
             formats
                 .get(&xf.number)
                 .cloned()
-                .or_else(|| super::super::metadata::builtin(xf.number).map(str::to_owned))
+                .or_else(|| builtin_number_format(xf.number).map(str::to_owned))
         };
         if xf.number != 0 && number_format.is_none() {
             losses.insert("locale-dependent built-in number formats".into());
@@ -615,5 +609,5 @@ pub(crate) fn read_styles(
             ),
         });
     }
-    Ok(ImportedStyles { cells, context })
+    Ok((ImportedStyles::new(cells), context))
 }

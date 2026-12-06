@@ -1,10 +1,11 @@
 //! Decode a worksheet cell's typed value, style and formula text.
 
+use crate::ooxml::styles::ImportedStyles;
 use crate::ooxml::text::rich;
 use crate::ooxml::xml::{attr, children, ns_text, xml};
 use crate::spreadsheet_string::decode;
 use crate::{
-    Cell, CellError, CellStyle, CellValue, ExcelText, IoError, ModelError, WorkbookFeatureError,
+    Cell, CellError, CellValue, ExcelText, IoError, ModelError, WorkbookFeatureError,
     WorkbookReadError, XmlCodecError,
 };
 use quick_xml::{NsReader, events::BytesStart};
@@ -16,26 +17,18 @@ pub(super) fn read_cell(
     reader: &mut NsReader<&[u8]>,
     entry: &BytesStart<'_>,
     shared: &[ExcelText],
-    styles: &[CellStyle],
+    styles: &ImportedStyles,
     mut read_formula: impl FnMut(&BytesStart<'_>, String) -> Result<Option<String>, IoError>,
 ) -> Result<Cell, IoError> {
     let style = attr(entry, "s")?
         .map(|index| index.parse::<usize>().map_err(xml))
-        .transpose()?
-        .unwrap_or(0);
+        .transpose()?;
     let kind = attr(entry, "t")?;
     if kind.as_deref() == Some("d") {
         return Err(IoError::Unsupported(WorkbookFeatureError::IsoDate));
     }
     let mut cell = Cell {
-        style: if styles.is_empty() && style == 0 {
-            CellStyle::default()
-        } else {
-            styles
-                .get(style)
-                .cloned()
-                .ok_or(IoError::Read(WorkbookReadError::CellStyleIndexOutOfRange))?
-        },
+        style: styles.resolve(style)?,
         ..Cell::default()
     };
     children(reader, |reader, entry| {

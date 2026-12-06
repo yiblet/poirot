@@ -1,6 +1,7 @@
 //! Canonical style identities and SpreadsheetML stylesheet authoring.
 use super::codec::{Token, valid};
 use crate::IoError;
+use crate::data::SheetSource;
 use crate::ooxml::xml::write_event;
 use crate::{
     Alignment, Borders, CellStyle, ColorSource, FontStyle, PatternFill, PatternType, StyleColor,
@@ -10,7 +11,7 @@ use quick_xml::{
     Writer,
     events::{BytesEnd, BytesStart, Event},
 };
-use std::{collections::HashMap, io::Write, sync::Arc};
+use std::{collections::HashMap, io::Write, num::NonZeroUsize, sync::Arc};
 
 /// Cheap lookup key for styles that share the same immutable visual payload.
 type StyleIdentity<'a> = (Option<&'a str>, Option<*const VisualStyle>);
@@ -41,8 +42,18 @@ impl<'a> StyleExport<'a> {
         out.register(context.default_style())?;
         Ok(out)
     }
-    /// Intern one source cell style before writing worksheets.
-    pub(crate) fn register(&mut self, style: &'a CellStyle) -> Result<(), IoError> {
+    /// Register worksheet styles in source order before serialization.
+    pub(crate) fn register_sheet(&mut self, sheet: &'a impl SheetSource) -> Result<(), IoError> {
+        for (_, cell) in sheet.cells() {
+            if let Some(style) = cell.style {
+                self.register(style)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Intern one source style, retaining the first ID for equivalent styles.
+    fn register(&mut self, style: &'a CellStyle) -> Result<(), IoError> {
         let identity = identity(style);
         if self.identities.contains_key(&identity)
             || self.ids.contains_key(style)
@@ -64,15 +75,18 @@ impl<'a> StyleExport<'a> {
         self.styles.push(style);
         Ok(())
     }
-    /// Resolve a registered style while projecting the source worksheet.
-    pub(crate) fn id(&self, style: &CellStyle) -> Result<usize, IoError> {
-        if style == &CellStyle::default() {
-            return Ok(0);
-        }
+    /// Resolve a cell's registered XF attribute, omitting the workbook default.
+    pub(crate) fn cell_id(
+        &self,
+        style: Option<&CellStyle>,
+    ) -> Result<Option<NonZeroUsize>, IoError> {
+        let Some(style) = style.filter(|style| *style != &CellStyle::default()) else {
+            return Ok(None);
+        };
         self.identities
             .get(&identity(style))
             .or_else(|| self.ids.get(style))
-            .copied()
+            .map(|&id| NonZeroUsize::new(id))
             .ok_or(IoError::Read(
                 crate::WorkbookReadError::UnregisteredExportStyle,
             ))
@@ -447,12 +461,16 @@ mod tests {
         for style in [&integer, &decimal, &equal_decimal] {
             styles.register(style).unwrap();
         }
-        assert_ne!(styles.id(&integer).unwrap(), styles.id(&decimal).unwrap());
-        assert_eq!(
-            styles.id(&equal_decimal).unwrap(),
-            styles.id(&decimal).unwrap()
+        assert_ne!(
+            styles.cell_id(Some(&integer)).unwrap(),
+            styles.cell_id(Some(&decimal)).unwrap()
         );
-        assert_eq!(styles.id(&CellStyle::default()).unwrap(), 0);
+        assert_eq!(
+            styles.cell_id(Some(&equal_decimal)).unwrap(),
+            styles.cell_id(Some(&decimal)).unwrap()
+        );
+        assert_eq!(styles.cell_id(Some(&CellStyle::default())).unwrap(), None);
+        assert_eq!(styles.cell_id(None).unwrap(), None);
         assert_eq!(styles.styles.len(), 3);
     }
 }
