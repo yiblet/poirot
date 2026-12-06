@@ -1,7 +1,7 @@
 //! File records over Poirot's sparse workbook storage.
 use crate::model::{
-    CellAddress, DateSystem, NamedRange, RowVisibility, SheetPresentation, StyleContext, Workbook,
-    Worksheet, WorksheetLayout,
+    CellAddress, CellStyle, DateSystem, NamedRange, RowVisibility, SheetPresentation, StyleContext,
+    Workbook, Worksheet, WorksheetLayout,
 };
 use poirot_io::ModelError;
 use poirot_io::data::{CellRef, SheetSource, WorkbookRecord, WorkbookSink, WorkbookSource};
@@ -141,7 +141,15 @@ impl WorkbookSink for Workbook {
                 anchor,
                 cell,
             } => {
-                imported_sheet(self)?.import_spill_cell(address, anchor, cell)?;
+                // General can override a formatted workbook default.
+                let keep_presentation = cell.style != CellStyle::default()
+                    || &cell.style != self.style_context.default_style();
+                imported_sheet(self)?.import_spill_cell(
+                    address,
+                    anchor,
+                    cell,
+                    keep_presentation,
+                )?;
             }
             WorkbookRecord::FileMetadata(metadata) => self.file_metadata = Some(metadata),
         }

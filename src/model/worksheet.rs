@@ -637,12 +637,13 @@ impl Worksheet {
         Ok(())
     }
 
-    /// Restore a checked file cache with its blank authored presentation.
+    /// Restore a checked file cache and retain its presentation as a blank when requested.
     pub(crate) fn import_spill_cell(
         &mut self,
         address: CellAddress,
         owner: CellAddress,
         cell: Cell,
+        keep_presentation: bool,
     ) -> Result<(), ModelError> {
         address.validate()?;
         if address == owner
@@ -662,7 +663,7 @@ impl Worksheet {
         if self.cells.get(&address).is_some() {
             return Err(ModelError::SpillCacheAuthoredCell { address });
         }
-        let source = (cell.style != CellStyle::default()).then(|| Cell {
+        let source = keep_presentation.then(|| Cell {
             style: cell.style.clone(),
             ..Cell::default()
         });
