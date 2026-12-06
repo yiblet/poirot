@@ -16,10 +16,7 @@ pub(crate) fn bounds(
         last.validate()?;
         if last.row < anchor.row
             || last.col < anchor.col
-            || sheet
-                .get(anchor)
-                .and_then(|cell| cell.formula)
-                .is_none_or(|formula| formula.trim().trim_start_matches('=').trim().is_empty())
+            || sheet.get(anchor).and_then(|cell| cell.formula).is_none()
             || ranges.insert(anchor, last).is_some()
         {
             return Err(crate::ModelError::InvalidSpillExtent { anchor, last }.into());

@@ -120,16 +120,21 @@ impl Cell {
 }
 /// Normalize authored formula text and reject empty expressions.
 pub fn normalize_formula(formula: String) -> Result<String, ModelError> {
-    let text = formula
-        .trim()
-        .strip_prefix('=')
-        .unwrap_or(formula.trim())
-        .trim();
-    if text.is_empty() {
-        Err(ModelError::EmptyFormula)
-    } else if text.len() == formula.len() {
+    let text = formula_text(&formula)?;
+    if text.len() == formula.len() {
         Ok(formula)
     } else {
         Ok(text.into())
+    }
+}
+
+/// Borrow the normalized expression and reject formulas without content.
+pub(crate) fn formula_text(formula: &str) -> Result<&str, ModelError> {
+    let formula = formula.trim();
+    let text = formula.strip_prefix('=').unwrap_or(formula).trim();
+    if text.is_empty() {
+        Err(ModelError::EmptyFormula)
+    } else {
+        Ok(text)
     }
 }

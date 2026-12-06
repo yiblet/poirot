@@ -224,6 +224,7 @@ pub fn plan_xlsx_export<W: WorkbookSource>(
                         },
                     ));
                 }
+                crate::cell::formula_text(formula.trim_start_matches('='))?;
             }
             if let Some(style) = cell.style {
                 charge(

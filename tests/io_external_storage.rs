@@ -207,7 +207,7 @@ fn importing_into_a_populated_poirot_workbook_preserves_its_records() {
 }
 
 #[test]
-fn external_array_extents_require_valid_geometry_and_a_formula_anchor() {
+fn external_sources_validate_array_geometry_and_cell_formulas() {
     struct Source {
         cell: Option<CellRef<'static>>,
         child: Option<CellRef<'static>>,
@@ -266,6 +266,20 @@ fn external_array_extents_require_valid_geometry_and_a_formula_anchor() {
             write_xlsx_to_buffer(&Source { cell, child: None, extents }),
             Err(IoError::Model(ModelError::InvalidSpillExtent { anchor: rejected, .. }))
                 if rejected == anchor
+        ));
+    }
+    for (source_text, child) in [("", None), (" = ", None), ("=  =", Some(literal))] {
+        let source = Source {
+            cell: Some(CellRef {
+                formula: Some(source_text),
+                ..literal
+            }),
+            child,
+            extents: vec![],
+        };
+        assert!(matches!(
+            write_xlsx_to_buffer(&source),
+            Err(IoError::Model(ModelError::EmptyFormula))
         ));
     }
 
