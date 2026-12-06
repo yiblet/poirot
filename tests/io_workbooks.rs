@@ -25,6 +25,177 @@ fn cell<'a>(w: &'a Workbook, s: &str) -> &'a Cell {
 }
 
 #[test]
+fn xlsx_round_trips_scoped_formulas_table_filter_style_and_saved_array_together() {
+    use poirot::model::{
+        CellStyle, RowVisibility, SavedArrayKind, TableAutoFilter, TableColumn, TableFilterColumn,
+        TableFilterValues, WorksheetTable,
+    };
+    use poirot_io::data::{WorkbookRecord, WorkbookSink};
+
+    let mut book = Workbook::new();
+    let data = book.add_sheet("Data").unwrap();
+    data.set_value("A1", "Amount").unwrap();
+    data.set_value("B1", "Region").unwrap();
+    for (amount_cell, region_cell, amount, region) in [
+        ("A2", "B2", 10., "East"),
+        ("A3", "B3", 20., "West"),
+        ("A4", "B4", 7., "East"),
+    ] {
+        data.set_value(amount_cell, amount).unwrap();
+        data.set_value(region_cell, region).unwrap();
+    }
+    let excluded = RowVisibility {
+        manually_hidden: false,
+        filtered_out: true,
+    };
+    data.set_row_visibility(2, excluded).unwrap();
+
+    let style = CellStyle {
+        number_format: Some("0.000".into()),
+        ..Default::default()
+    };
+    data.set(
+        "D4",
+        Cell {
+            style: style.clone(),
+            ..Cell::default()
+        },
+    )
+    .unwrap();
+
+    let anchor = address("H1");
+    let last = address("H2");
+    let sequence = "SEQUENCE(2,1,5,2)";
+    data.set_formula_with_cached_value(anchor, sequence, 50.0.into())
+        .unwrap();
+    data.set_spill_extent(anchor, last, sequence).unwrap();
+    data.set_spill_cached_value(last, anchor, sequence, 70.0.into())
+        .unwrap();
+
+    let range = (address("A1"), address("B4"));
+    let table = WorksheetTable {
+        id: 1,
+        name: Some("SalesData".into()),
+        display_name: "Sales".into(),
+        first: range.0,
+        last: range.1,
+        header_row: true,
+        totals_row: false,
+        insert_row: false,
+        style: None,
+        columns: [(1, "Amount"), (2, "Region")]
+            .map(|(id, name)| TableColumn {
+                id,
+                name: name.into(),
+                calculated_formula: None,
+                totals_function: None,
+                totals_label: None,
+                totals_formula: None,
+            })
+            .into(),
+        auto_filter: Some(TableAutoFilter {
+            range: Some(range),
+            columns: vec![TableFilterColumn {
+                index: 1,
+                hidden_button: None,
+                show_button: None,
+                filters: Some(TableFilterValues {
+                    blank: None,
+                    values: vec!["East".into()],
+                }),
+            }],
+        }),
+    };
+    book.record(WorkbookRecord::Table(table.clone())).unwrap();
+
+    let summary = book.add_sheet("Summary").unwrap();
+    let local_call = "Data!ScaleValue(SUBTOTAL(9,Sales[Amount]))";
+    let global_call = "ScaleValue(SUBTOTAL(9,Sales[Amount]))";
+    summary
+        .set_formula_with_cached_value("A1", local_call, (-1.0).into())
+        .unwrap();
+    summary
+        .set_formula_with_cached_value("A2", global_call, (-2.0).into())
+        .unwrap();
+    book.define_name(
+        "ScaleValue",
+        "LAMBDA(amount,LET(doubled,amount*2,doubled+1))",
+        Some(0),
+    )
+    .unwrap();
+    book.define_name("ScaleValue", "LAMBDA(amount,amount+100)", None)
+        .unwrap();
+
+    let bytes = book.save_xlsx().to_buffer().unwrap();
+    let data_xml = xml(&bytes, "xl/worksheets/sheet1.xml");
+    assert!(data_xml.contains(r#"<row r="3" hidden="1">"#));
+    assert!(data_xml.contains(r#"<c r="D4" s="1"></c>"#));
+    assert!(data_xml.contains(
+        r#"<c r="H1" cm="1"><f t="array" ref="H1:H2">_xlfn.SEQUENCE(2,1,5,2)</f><v>50</v></c>"#
+    ));
+    assert!(data_xml.contains(r#"<c r="H2"><v>70</v></c>"#));
+    assert!(xml(&bytes, "xl/metadata.xml").contains("dynamicArrayProperties"));
+    assert!(xml(&bytes, "xl/styles.xml").contains(r#"formatCode="0.000""#));
+    let table_xml = xml(&bytes, "xl/tables/table1.xml");
+    assert!(table_xml.contains(r#"displayName="Sales" ref="A1:B4""#));
+    assert!(table_xml.contains(
+        r#"<filterColumn colId="1"><filters><filter val="East"/></filters></filterColumn>"#
+    ));
+    let local_source =
+        "_xlfn.LAMBDA(_xlpm.amount,_xlfn.LET(_xlpm.doubled,_xlpm.amount*2,_xlpm.doubled+1))";
+    assert!(xml(&bytes, "xl/workbook.xml").contains(&format!(
+        r#"<definedName name="ScaleValue" localSheetId="0">{local_source}</definedName>"#,
+    )));
+    assert!(
+        xml(&bytes, "xl/worksheets/sheet2.xml").contains(&format!("<f>{local_call}</f><v>-1</v>"))
+    );
+
+    let mut reopened = Workbook::from_bytes(&bytes).unwrap();
+    let data = reopened.sheet(0).unwrap();
+    assert_eq!(data.tables(), [table]);
+    assert_eq!(data.row_visibility(2), excluded);
+    assert_eq!(
+        cell(&reopened, "D4"),
+        &Cell {
+            style,
+            ..Cell::default()
+        }
+    );
+    assert_eq!(data.saved_array_kind(anchor), Some(SavedArrayKind::Dynamic));
+    assert_eq!(data.spill_extent(anchor), Some(last));
+    assert_eq!(data.spill_owner(last), Some(anchor));
+    assert_eq!(cell(&reopened, "H1").value, 50.0.into());
+    assert_eq!(cell(&reopened, "H2").value, 70.0.into());
+    let scoped = reopened.defined_name("ScaleValue", 0).unwrap();
+    assert_eq!(scoped.sheet_scope, Some(0));
+    assert_eq!(scoped.formula, local_source);
+    assert_eq!(
+        reopened
+            .stored_cell("Summary", "A1")
+            .unwrap()
+            .unwrap()
+            .value,
+        (-1.0).into()
+    );
+
+    // East contributes 10 + 7 to the subtotal. The two scopes apply 2*n+1 and n+100.
+    // The sequence starts at 5 and increments by 2. The saved results above were stale.
+    reopened.recalculate().unwrap();
+    for (sheet, address, expected) in [
+        ("Summary", "A1", 35.),
+        ("Summary", "A2", 117.),
+        ("Data", "H1", 5.),
+        ("Data", "H2", 7.),
+    ] {
+        assert_eq!(
+            reopened.stored_cell(sheet, address).unwrap().unwrap().value,
+            CellValue::Number(expected),
+            "{sheet}!{address}",
+        );
+    }
+}
+
+#[test]
 fn lexical_names_are_encoded_in_worksheet_and_defined_name_formulas() {
     use poirot::model::CellValue;
 
