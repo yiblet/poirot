@@ -106,16 +106,14 @@ impl<'a> RunSources<'a> {
         effective.fixed_array_extent(sheet, at, formula)
     }
 
-    /// Fixed arrays can be computed with default worksheet publication policies.
+    /// Reject fixed arrays when the result policy requires scalar intersection.
     pub(in crate::eval) fn require_supported_array(
         &self,
         sheet: usize,
         at: CellAddress,
         arrays: crate::eval::config::ArrayResultPolicy,
-        producers: crate::eval::config::ProducerPolicy,
     ) -> crate::eval::limits::EvalResult<()> {
-        if (arrays != crate::eval::config::ArrayResultPolicy::DynamicSpill
-            || producers != crate::eval::config::ProducerPolicy::Compute)
+        if arrays == crate::eval::config::ArrayResultPolicy::ScalarIntersection
             && self.fixed_array_extent(sheet, at).is_some()
         {
             return Err(

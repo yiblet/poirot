@@ -152,7 +152,6 @@ impl<'s, 'a> ProducerExecution<'s, 'a> {
             sheet,
             at,
             self.session.policies.array_result_policy,
-            self.session.policies.producer_policy,
         )?;
         if self.session.policies.producer_policy == ProducerPolicy::TrustSaved {
             let result = self.restore_saved(sheet, at);

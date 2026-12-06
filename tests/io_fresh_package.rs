@@ -867,41 +867,81 @@ fn saved_dynamic_rectangles_do_not_add_fixed_ownership_scan_work() {
 }
 
 #[test]
-fn nondefault_array_policies_reject_fixed_arrays_and_keep_saved_values() {
+fn scalar_intersection_rejects_fixed_arrays_and_keeps_saved_values() {
     use poirot::calculation::{Evaluation, EvaluationError, EvaluationPolicy, EvaluationTarget};
-    use poirot::eval::{ArrayResultPolicy, CapabilityId, EvaluationReasonError, ProducerPolicy};
+    use poirot::eval::{ArrayResultPolicy, CapabilityId, EvaluationReasonError};
 
     let book = Workbook::from_bytes(&fixture_with_cell_metadata(MIXED_ARRAYS)).unwrap();
-    for policy in [
-        EvaluationPolicy {
+    let mut run = Evaluation::with_workbook(&book)
+        .policy(EvaluationPolicy {
             arrays: ArrayResultPolicy::ScalarIntersection,
             ..EvaluationPolicy::default()
-        },
-        EvaluationPolicy {
-            producers: ProducerPolicy::TrustSaved,
-            ..EvaluationPolicy::default()
-        },
-    ] {
-        let mut run = Evaluation::with_workbook(&book)
-            .policy(policy)
-            .build()
-            .unwrap();
-        assert!(matches!(
-            run.cell(EvaluationTarget {
-                sheet: 0,
-                address: at("A1")
-            }),
-            Err(EvaluationError::UnsupportedCapability {
-                capability: CapabilityId::ArrayEvaluation,
-                reason: EvaluationReasonError::FixedArrayEvaluation,
-                ..
-            })
-        ));
-    }
+        })
+        .build()
+        .unwrap();
+    assert!(matches!(
+        run.cell(EvaluationTarget {
+            sheet: 0,
+            address: at("A1")
+        }),
+        Err(EvaluationError::UnsupportedCapability {
+            capability: CapabilityId::ArrayEvaluation,
+            reason: EvaluationReasonError::FixedArrayEvaluation,
+            ..
+        })
+    ));
     assert_eq!(
         book.stored_cell("Data", "A2").unwrap().unwrap().value,
         2.0.into()
     );
+}
+
+#[test]
+fn trust_saved_restores_complete_fixed_arrays_and_rejects_invalid_caches() {
+    use poirot::calculation::{EvaluationContext, EvaluationError, EvaluationPolicy};
+    use poirot::eval::{EvaluationReasonError, ProducerPolicy};
+
+    let xml = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+        <row r="1"><c r="A1"><f t="array" ref="A1:A2">{1;2}</f><v>11</v></c></row>
+        <row r="2"><c r="A2"><v>22</v></c></row>
+        </sheetData></worksheet>"#;
+    let book = Workbook::from_bytes(&fixture(xml)).unwrap();
+    let policy = EvaluationPolicy {
+        producers: ProducerPolicy::TrustSaved,
+        ..EvaluationPolicy::default()
+    };
+    let mut trusted = book.evaluation().policy(policy.clone()).build().unwrap();
+    let anchor = trusted.target("Data!A1").unwrap();
+    let child = trusted.target("Data!A2").unwrap();
+    assert_eq!(trusted.cell(child).unwrap(), 22.0.into());
+    assert_eq!(trusted.cell(anchor).unwrap(), 11.0.into());
+
+    let incomplete =
+        Workbook::from_bytes(&fixture(&xml.replace(r#"<c r="A2"><v>22</v></c>"#, ""))).unwrap();
+    let mut trusted = incomplete
+        .evaluation()
+        .policy(policy.clone())
+        .build()
+        .unwrap();
+    assert!(matches!(
+        trusted.cell(anchor),
+        Err(EvaluationError::UnsupportedCapability {
+            reason:
+                EvaluationReasonError::CallerTrustedSavedSpillIsIncompleteOrLacksDeclaredGeometry,
+            ..
+        })
+    ));
+
+    let mut overlay = book.overlay().policy(policy).build().unwrap();
+    overlay.set_value(child, 33.0).unwrap();
+    let context = EvaluationContext::default();
+    assert!(matches!(
+        overlay.evaluation(&context).unwrap().cell(anchor),
+        Err(EvaluationError::UnsupportedCapability {
+            reason: EvaluationReasonError::CallerTrustedSavedSpillHasAnEditedChild,
+            ..
+        })
+    ));
 }
 
 #[test]

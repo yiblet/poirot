@@ -402,7 +402,6 @@ impl CellAttempt {
                         sheet,
                         address,
                         session.policies.array_result_policy,
-                        session.policies.producer_policy,
                     )?;
                     session.state.runtime.budget.text(formula.len())?;
                     if session.state.runtime.budget.profiling {
