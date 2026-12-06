@@ -1,6 +1,7 @@
 //! Decoded XLS workbook contents and their projection into a workbook sink.
 use crate::data::{WorkbookRecord, WorkbookSink};
 use crate::decoded_sheet::DecodedSheet;
+use crate::validated_sheet::ValidatedSheet;
 use crate::xls::preflight::{PreflightError, ResourceBudget, admit, workbook_stream};
 use crate::xls::reconstruction::reconstruct;
 use crate::xls::result::Result;
@@ -107,7 +108,9 @@ impl XlsWorkbook {
             while let Some((_, at, text)) = caches.next_if(|(sheet, _, _)| *sheet == index) {
                 sheet.cells.entry(at).or_default().value = CellValue::TextUtf16(text);
             }
-            sheet.emit(name, sink)?;
+            ValidatedSheet::validate(sheet)?
+                .emit(name, sink)
+                .map_err(ReadIntoError::Sink)?;
         }
         Ok(())
     }

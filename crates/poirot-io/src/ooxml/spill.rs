@@ -87,7 +87,7 @@ mod tests {
     }
 
     fn apply(xml: &str, workbook: &mut Workbook) -> Result<(), IoError> {
-        crate::ooxml::worksheet::decode_worksheet(
+        let sheet = crate::ooxml::worksheet::decode_worksheet(
             xml.as_bytes(),
             "sheet.xml",
             &[],
@@ -95,8 +95,8 @@ mod tests {
             &[],
             &[],
             &mut vec![],
-        )?
-        .emit("S".into(), workbook)?;
+        )?;
+        crate::validated_sheet::ValidatedSheet::validate(sheet)?.emit("S".into(), workbook)?;
         Ok(())
     }
 

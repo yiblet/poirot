@@ -20,6 +20,9 @@ pub enum AllocationError {
     /// Shared visual style references could not be reserved.
     #[error("shared visual style allocation refused")]
     SharedStyles(#[source] std::collections::TryReserveError),
+    /// Saved array ownership records could not be reserved on import.
+    #[error("array cache ownership allocation refused")]
+    ArrayCacheOwnership(#[source] std::collections::TryReserveError),
     /// Spill formula export storage could not be reserved.
     #[error("spill formula export allocation refused")]
     SpillFormula(#[source] std::collections::TryReserveError),

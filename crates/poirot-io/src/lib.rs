@@ -140,6 +140,7 @@ mod export_plan;
 mod import_conversion;
 mod numeric_representation;
 mod read_into_error;
+mod validated_sheet;
 mod xls;
 
 // XLS admission limits and structural/resource diagnostics.

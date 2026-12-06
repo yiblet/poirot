@@ -2,7 +2,11 @@
 //! shared formula linkage, OPC parts, and XML namespace semantics.
 use poirot::files::XlsxSaveError;
 use poirot::model::{CellAddress, CellValue, ExcelText, NamedRange, Workbook};
-use poirot_io::{IoError, WorkbookFeatureError, read_workbook_bytes, write_xlsx_to_buffer};
+use poirot_io::data::{WorkbookRecord, WorkbookSink};
+use poirot_io::{
+    IoError, ReadIntoError, ReadOptions, WorkbookFeatureError, WorkbookReadError,
+    read_workbook_bytes, read_workbook_bytes_into, write_xlsx_to_buffer,
+};
 use std::{
     collections::BTreeMap,
     io::{Cursor, Read, Write},
@@ -544,6 +548,124 @@ const MIXED_ARRAYS: &str = r#"<worksheet xmlns="http://schemas.openxmlformats.or
     </row>
     <row r="2"><c r="A2"><v>2</v></c><c r="C2"><v>4</v></c></row>
   </sheetData></worksheet>"#;
+
+/// Collect accepted workbook records and optionally reject an array child.
+#[derive(Default)]
+struct ArrayRecordSink {
+    records: Vec<WorkbookRecord>,
+    rejected_child: Option<CellAddress>,
+}
+
+impl WorkbookSink for ArrayRecordSink {
+    type Error = CellAddress;
+
+    fn record(&mut self, record: WorkbookRecord) -> Result<(), Self::Error> {
+        if let WorkbookRecord::ArrayCell { address, .. } = &record
+            && Some(*address) == self.rejected_child
+        {
+            return Err(*address);
+        }
+        self.records.push(record);
+        Ok(())
+    }
+}
+
+#[test]
+fn invalid_array_relationships_fail_before_the_sheet_reaches_the_sink() {
+    for (replacement, expected) in [
+        (
+            MIXED_ARRAYS.replace("A1:A2", "B1:B2"),
+            WorkbookReadError::InvalidArrayFormulaCacheRange,
+        ),
+        (
+            MIXED_ARRAYS.replace(r#"<c r="A2"><v>2</v></c>"#, r#"<c r="A1"><v>2</v></c>"#),
+            WorkbookReadError::ArrayCacheHasNoFormulaAnchor,
+        ),
+        (
+            MIXED_ARRAYS.replace(
+                r#"<c r="A2"><v>2</v></c>"#,
+                r#"<c r="A2"><f>1+1</f><v>2</v></c>"#,
+            ),
+            WorkbookReadError::ArrayCacheOverlapsAnAuthoredFormula,
+        ),
+        (
+            MIXED_ARRAYS.replace("A1:A2", "A1:C2"),
+            WorkbookReadError::OverlappingArrayFormulaCacheRanges,
+        ),
+    ] {
+        let mut sink = ArrayRecordSink::default();
+        assert!(
+            matches!(
+                read_workbook_bytes_into(
+                    &fixture_with_cell_metadata(&replacement),
+                    ReadOptions::default(),
+                    &mut sink,
+                ),
+                Err(ReadIntoError::Codec(IoError::Read(error))) if error == expected
+            ),
+            "{expected:?}"
+        );
+        assert!(matches!(
+            sink.records.as_slice(),
+            [WorkbookRecord::Workbook { .. }]
+        ));
+    }
+}
+
+#[test]
+fn saved_array_records_keep_sink_order_and_stop_after_a_rejected_child() {
+    let source = MIXED_ARRAYS.replace("A1:A2", "A1:B3").replace(
+        "</sheetData>",
+        r#"<row r="3"><c r="A3"><v>8</v></c></row></sheetData>"#,
+    );
+    let bytes = fixture_with_cell_metadata(&source);
+    let mut sink = ArrayRecordSink::default();
+    let record_order = |records: &[WorkbookRecord]| {
+        records
+            .iter()
+            .map(|record| match record {
+                WorkbookRecord::Workbook { .. } => "workbook".into(),
+                WorkbookRecord::Sheet { .. } => "sheet".into(),
+                WorkbookRecord::Row { index, .. } => format!("row:{index}"),
+                WorkbookRecord::Cell { address, .. } => format!("cell:{address}"),
+                WorkbookRecord::Array { anchor, last, .. } => format!("array:{anchor}:{last}"),
+                WorkbookRecord::ArrayCell {
+                    address, anchor, ..
+                } => format!("child:{address}:{anchor}"),
+                WorkbookRecord::FileMetadata(_) => "metadata".into(),
+                _ => panic!("unexpected record: {record:?}"),
+            })
+            .collect::<Vec<String>>()
+    };
+    let expected = [
+        "workbook",
+        "sheet",
+        "row:0",
+        "row:1",
+        "row:2",
+        "cell:A1",
+        "cell:C1",
+        "cell:E1",
+        "cell:G1",
+        "array:A1:B3",
+        "array:C1:C2",
+        "array:E1:E1",
+        "child:A2:A1",
+        "child:C2:C1",
+        "child:A3:A1",
+        "metadata",
+    ];
+    read_workbook_bytes_into(&bytes, ReadOptions::default(), &mut sink).unwrap();
+    assert_eq!(record_order(&sink.records), expected);
+
+    sink.records.clear();
+    sink.rejected_child = Some(at("C2"));
+    assert!(matches!(
+        read_workbook_bytes_into(&bytes, ReadOptions::default(), &mut sink),
+        Err(ReadIntoError::Sink(address)) if address == at("C2")
+    ));
+    assert_eq!(record_order(&sink.records), expected[..13]);
+}
 
 #[test]
 fn fixed_and_dynamic_arrays_retain_kinds_through_xlsx_and_native_snapshots() {

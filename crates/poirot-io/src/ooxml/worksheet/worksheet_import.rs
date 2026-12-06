@@ -156,12 +156,6 @@ pub(in crate::ooxml) fn decode_worksheet(
     }
     crate::xml_epilog::validate(&mut reader, XmlCodecError::UnexpectedWorksheetDocumentTail)?;
     formulas.finish(&mut sheet.cells)?;
-    let mut ranges: Vec<_> = sheet
-        .arrays
-        .iter()
-        .map(|&(anchor, last, _)| (anchor, last))
-        .collect();
-    crate::ooxml::spill::validate_disjoint_ranges(&mut ranges)?;
     sheet.layout.validate()?;
     sheet.presentation = presentation;
     if omitted_panes {

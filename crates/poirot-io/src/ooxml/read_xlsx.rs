@@ -9,6 +9,7 @@ use super::text::shared_strings;
 use super::worksheet::decode_worksheet;
 use crate::data::{WorkbookRecord, WorkbookSink};
 use crate::decoded_cells::{fidelity_warnings, identifier_warnings};
+use crate::validated_sheet::ValidatedSheet;
 use crate::{FileFormat, FileMetadata, IoError, ReadIntoError, ReadOptions};
 
 /// Decode a ZIP workbook and publish its records to caller-owned storage.
@@ -97,7 +98,9 @@ pub(crate) fn read_xlsx<S: WorkbookSink>(
             previous_tables.extend(tables.iter().cloned());
             sheet.tables = tables;
             super::table_filter_rows::recover_table_filtered_rows(&mut sheet);
-            sheet.emit(identity.name, sink)?;
+            ValidatedSheet::validate(sheet)?
+                .emit(identity.name, sink)
+                .map_err(ReadIntoError::Sink)?;
         }
     }
     warnings.extend(identifiers);

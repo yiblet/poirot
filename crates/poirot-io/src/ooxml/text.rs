@@ -57,7 +57,7 @@ mod tests {
         let sheet = br#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="inlineStr"><is><t>_xD83D_</t></is></c><c r="C1" t="str"><f>RIGHT(A1,1)</f><v>_xDE00_</v></c><c r="D1" t="s"><v>1</v></c><c r="E1" t="str"><v></v></c><c r="F1" t="str"><f>1</f></c></row></sheetData></worksheet>"#;
         let mut workbook = Workbook::new();
         let shared = shared_strings(Some(strings)).unwrap();
-        crate::ooxml::worksheet::decode_worksheet(
+        let sheet = crate::ooxml::worksheet::decode_worksheet(
             sheet,
             "sheet.xml",
             &shared,
@@ -66,9 +66,11 @@ mod tests {
             &[],
             &mut vec![],
         )
-        .unwrap()
-        .emit("Data".into(), &mut workbook)
         .unwrap();
+        crate::validated_sheet::ValidatedSheet::validate(sheet)
+            .unwrap()
+            .emit("Data".into(), &mut workbook)
+            .unwrap();
         for (col, expected) in [
             (0, vec![0xd83d, 0xde00]),
             (1, vec![0xd83d]),
