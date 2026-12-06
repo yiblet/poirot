@@ -210,6 +210,7 @@ fn importing_into_a_populated_poirot_workbook_preserves_its_records() {
 fn external_array_extents_require_valid_geometry_and_a_formula_anchor() {
     struct Source {
         cell: Option<CellRef<'static>>,
+        child: Option<CellRef<'static>>,
         extents: Vec<(CellAddress, CellAddress)>,
     }
 
@@ -222,10 +223,20 @@ fn external_array_extents_require_valid_geometry_and_a_formula_anchor() {
             self.cell
                 .into_iter()
                 .map(|cell| ("B2".parse().unwrap(), cell))
+                .chain(
+                    self.child
+                        .into_iter()
+                        .map(|cell| ("C2".parse().unwrap(), cell)),
+                )
         }
 
         fn spill_extents(&self) -> impl Iterator<Item = (CellAddress, CellAddress)> {
             self.extents.iter().copied()
+        }
+
+        fn spill_owner(&self, address: CellAddress) -> Option<CellAddress> {
+            (self.child.is_some() && address == "C2".parse().unwrap())
+                .then(|| "B2".parse().unwrap())
         }
     }
 
@@ -252,19 +263,31 @@ fn external_array_extents_require_valid_geometry_and_a_formula_anchor() {
         (Some(formula), vec![(anchor, last), (anchor, last)]),
     ] {
         assert!(matches!(
-            write_xlsx_to_buffer(&Source { cell, extents }),
+            write_xlsx_to_buffer(&Source { cell, child: None, extents }),
             Err(IoError::Model(ModelError::InvalidSpillExtent { anchor: rejected, .. }))
                 if rejected == anchor
         ));
     }
 
-    let valid = Source {
+    let child = "C2".parse().unwrap();
+    let mut valid = Source {
         cell: Some(formula),
+        child: Some(formula),
         extents: vec![(anchor, last)],
     };
+    assert!(matches!(
+        write_xlsx_to_buffer(&valid),
+        Err(IoError::Unsupported(WorkbookFeatureError::AuthoredSpillContent {
+            address: rejected,
+            ..
+        })) if rejected == child
+    ));
+    valid.child = Some(literal);
     let bytes = write_xlsx_to_buffer(&valid).unwrap();
     let book = Workbook::from_bytes(&bytes).unwrap();
-    assert_eq!(book.sheet(0).unwrap().spill_extent(anchor), Some(last));
+    let sheet = book.sheet(0).unwrap();
+    assert_eq!(sheet.spill_extent(anchor), Some(last));
+    assert_eq!(sheet.spill_owner(child), Some(anchor));
 }
 
 #[test]

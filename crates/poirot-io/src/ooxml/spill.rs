@@ -70,13 +70,14 @@ pub(crate) fn validate_spills(workbook: &impl WorkbookSource) -> Result<(), IoEr
         validate_disjoint_ranges(&mut ranges)?;
         for (anchor, last) in ranges {
             for (address, cell) in sheet.stored_range(anchor, last) {
-                if address == anchor || sheet.spill_owner(address) == Some(anchor) {
+                if address == anchor {
                     continue;
                 }
-                if sheet.spill_owner(address).is_some()
-                    || cell.formula.is_some()
-                    || cell.value != CellValueRef::Blank
-                {
+                let owner = sheet.spill_owner(address);
+                if cell.formula.is_none() && owner == Some(anchor) {
+                    continue;
+                }
+                if owner.is_some() || cell.formula.is_some() || cell.value != CellValueRef::Blank {
                     return Err(IoError::Unsupported(
                         crate::WorkbookFeatureError::AuthoredSpillContent {
                             sheet: sheet.name().into(),
