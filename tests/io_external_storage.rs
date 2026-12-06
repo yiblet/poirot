@@ -124,7 +124,7 @@ fn foreign_cells_roundtrip_into_a_configured_sink() {
 }
 
 #[test]
-fn sink_and_codec_errors_remain_distinct() {
+fn sink_format_and_quota_errors_remain_distinct() {
     let source = ExternalBook(ExternalSheet {
         labels: vec!["stored".into()],
         layout: None,
@@ -149,6 +149,18 @@ fn sink_and_codec_errors_remain_distinct() {
             WorkbookFeatureError::UnsupportedFileSignature
         ))
     ));
+    let limited = ReadOptions::default().max_input_bytes(1);
+    let err = read_workbook_bytes_into(&bytes, limited, &mut sink).unwrap_err();
+    assert!(matches!(
+        err,
+        ReadIntoError::Codec(IoError::Quota(quota))
+            if quota.resource == poirot_io::IoResource::InputBytes
+                && quota.operation == poirot_io::IoOperation::InputBuffer
+                && quota.limit == 1
+                && quota.requested == bytes.len() as u64
+    ));
+    assert!(sink.labels.is_empty());
+    assert_eq!(sink.format, None);
 }
 
 #[test]

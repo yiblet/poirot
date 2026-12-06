@@ -11,13 +11,14 @@ pub(super) fn read_worksheet_filter(
     path: &str,
     warnings: &mut Vec<ImportDiagnostic>,
 ) -> Result<WorksheetAutoFilter, IoError> {
-    let mut omitted = false;
-    let parsed = read_filter(reader, root, path, &mut omitted).map_err(|error| match error {
+    let projected = read_filter(reader, root, path).map_err(|error| match error {
         IoError::Model(ModelError::InvalidWorksheetTable { .. }) => {
             ModelError::InvalidWorksheetAutoFilter.into()
         }
         other => other,
     })?;
+    let omitted = projected.has_omissions();
+    let parsed = projected.into_filter();
     let (first, last) = parsed.range.ok_or(ModelError::InvalidWorksheetAutoFilter)?;
     let filter = WorksheetAutoFilter {
         first,

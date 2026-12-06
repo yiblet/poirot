@@ -1,5 +1,6 @@
 //! Decode the table XML and its modeled storage metadata.
 
+use super::auto_filter_projection::AutoFilterProjection;
 use crate::ooxml::xml::{attr, ns_text, xml};
 use crate::spreadsheet_string::decode_attribute;
 use crate::{
@@ -99,8 +100,9 @@ pub(in crate::ooxml) fn decode_table(
                         if record.auto_filter.is_some() {
                             return Err(invalid(path).into());
                         }
-                        record.auto_filter =
-                            Some(read_filter(&mut reader, &element, path, &mut omitted)?);
+                        let projected = read_filter(&mut reader, &element, path)?;
+                        omitted |= projected.has_omissions();
+                        record.auto_filter = Some(projected.into_filter());
                         continue;
                     }
                     (1, "tableColumns", true) => {
@@ -308,13 +310,12 @@ fn is_main(reader: &NsReader<&[u8]>, element: &BytesStart<'_>, name: &str) -> bo
             ResolveResult::Bound(namespace) if namespace.as_ref() == MAIN)
 }
 
-/// Consume the AutoFilter part, retaining even an empty filter-control record.
+/// Project decoded AutoFilter controls and criteria, retaining even an empty filter.
 pub(in crate::ooxml) fn read_filter(
     reader: &mut NsReader<&[u8]>,
     root: &BytesStart<'_>,
     path: &str,
-    omitted: &mut bool,
-) -> Result<TableAutoFilter, IoError> {
+) -> Result<AutoFilterProjection, IoError> {
     let range = attr(root, "ref")?
         .map(|range| {
             let (first, last) = range.split_once(':').unwrap_or((&range, &range));
@@ -325,19 +326,25 @@ pub(in crate::ooxml) fn read_filter(
         range,
         columns: Vec::new(),
     };
-    *omitted |= unmodeled_attributes(root, &["ref"])?;
+    let mut omitted = unmodeled_attributes(root, &["ref"])?;
     loop {
         match reader.read_event().map_err(xml)? {
             Event::Start(element) if is_main(reader, &element, "filterColumn") => {
                 filter
                     .columns
-                    .push(read_filter_column(reader, &element, path, omitted)?);
+                    .push(read_filter_column(reader, &element, path, &mut omitted)?);
             }
             Event::Start(element) => {
-                *omitted = true;
+                omitted = true;
                 reader.read_to_end(element.name()).map_err(xml)?;
             }
-            Event::End(_) => return Ok(filter),
+            Event::End(_) => {
+                return Ok(if omitted {
+                    AutoFilterProjection::Partial(filter)
+                } else {
+                    AutoFilterProjection::Preserved(filter)
+                });
+            }
             Event::Eof => return Err(invalid(path).into()),
             _ => {}
         }

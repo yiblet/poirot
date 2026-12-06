@@ -1,6 +1,7 @@
 //! Table records and their SpreadsheetML storage mappings.
 //! Depends on: table model, decoded worksheet records, formula storage and XML codecs.
 
+mod auto_filter_projection;
 mod decode;
 mod encode;
 mod filtered_rows;

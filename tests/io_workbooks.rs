@@ -465,7 +465,7 @@ fn lexical_xlsx_storage_preserves_scope_optional_parameters_and_evaluation() {
     assert_eq!(xml(&saved_again, "xl/workbook.xml"), workbook_xml);
 }
 
-fn with_merge_records(bytes: &[u8], records: &str) -> Vec<u8> {
+fn with_worksheet_records(bytes: &[u8], records: &str) -> Vec<u8> {
     use std::io::Write;
 
     let mut source = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
@@ -502,7 +502,7 @@ fn blank_merged_ranges_block_spills_after_xlsx_and_snapshot_round_trips() {
         .set_formula("A2", "SEQUENCE(1,3)")
         .unwrap();
     let input = write_xlsx_to_buffer(&plain).unwrap();
-    let xlsx = with_merge_records(
+    let xlsx = with_worksheet_records(
         &input,
         r#"<mergeCells count="1"><mergeCell ref="B2:C2"/></mergeCells>"#,
     );
@@ -585,7 +585,7 @@ fn neighboring_xlsx_merges_survive_and_overlapping_ranges_are_rejected() {
         r#"<mergeCells><mergeCell ref="B3:B2"/></mergeCells>"#,
     ] {
         assert!(matches!(
-            read_workbook_bytes::<Workbook>(&with_merge_records(&input, records)),
+            read_workbook_bytes::<Workbook>(&with_worksheet_records(&input, records)),
             Err(IoError::Model(
                 poirot_io::ModelError::OverlappingMergedRanges
                     | poirot_io::ModelError::InvalidMergedRange { .. }
@@ -632,6 +632,76 @@ fn worksheet_auto_filter_survives_xlsx_and_snapshot_round_trips() {
         reopened.row_visibility_entries().collect::<Vec<_>>(),
         expected.row_visibility_entries().collect::<Vec<_>>()
     );
+}
+
+#[test]
+fn worksheet_filter_retains_controls_and_reports_omitted_value_criteria() {
+    use poirot_io::ImportDiagnosticKind;
+
+    let mut workbook = Workbook::new();
+    workbook.add_sheet("Data").unwrap();
+    let plain = write_xlsx_to_buffer(&workbook).unwrap();
+    let fixture = |criteria: &str| {
+        with_worksheet_records(
+            &plain,
+            &format!(
+                concat!(
+                    r#"<autoFilter ref="A1:B3"><filterColumn colId="0" hiddenButton="1">"#,
+                    "{criteria}",
+                    r#"</filterColumn><filterColumn colId="1"><filters><filter val="Keep"/>"#,
+                    "</filters></filterColumn></autoFilter>",
+                ),
+                criteria = criteria,
+            ),
+        )
+    };
+
+    for (criteria, omitted) in [
+        (r#"<filters><filter val="East"/></filters>"#, false),
+        (
+            r#"<filters><filter val="East"/><dateGroupItem year="2026" dateTimeGrouping="year"/></filters>"#,
+            true,
+        ),
+    ] {
+        let book = read_workbook_bytes::<Workbook>(&fixture(criteria)).unwrap();
+        let filter = book.sheet(0).unwrap().auto_filter().unwrap();
+        let first = &filter.columns[0];
+        assert_eq!(first.hidden_button, Some(true));
+        assert_eq!(first.filters.is_none(), omitted);
+        if let Some(values) = &first.filters {
+            assert_eq!(values.values, ["East"]);
+        }
+        assert_eq!(filter.columns[1].filters.as_ref().unwrap().values, ["Keep"]);
+        let warning_count = book
+            .file_metadata
+            .as_ref()
+            .unwrap()
+            .import_warnings
+            .iter()
+            .filter(|warning| {
+                warning.kind == ImportDiagnosticKind::RepresentationLoss
+                    && warning
+                        .detail
+                        .contains("unmodeled worksheet AutoFilter metadata")
+            })
+            .count();
+        assert_eq!(warning_count, usize::from(omitted));
+        let saved = write_xlsx_to_buffer(&book).unwrap();
+        assert!(!xml(&saved, "xl/worksheets/sheet1.xml").contains("dateGroupItem"));
+        let reopened = read_workbook_bytes::<Workbook>(&saved).unwrap();
+        assert_eq!(reopened.sheet(0).unwrap().auto_filter(), Some(filter));
+    }
+
+    let duplicate = fixture(concat!(
+        r#"<filters><dateGroupItem year="2026" dateTimeGrouping="year"/></filters>"#,
+        "<filters/>",
+    ));
+    assert!(matches!(
+        read_workbook_bytes::<Workbook>(&duplicate),
+        Err(IoError::Model(
+            poirot_io::ModelError::InvalidWorksheetAutoFilter
+        ))
+    ));
 }
 
 #[test]
