@@ -1,6 +1,6 @@
 //! Encode Excel's stored lexical declarations and references.
 
-use super::formula::modern_stored_name;
+use super::function_names::modern_stored_name;
 use crate::{AllocationError, IoError};
 use poirot_parsing::formula::{CommonFunction, Expr, LambdaForm, LetForm, TableColumns};
 

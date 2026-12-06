@@ -12,7 +12,6 @@ pub(crate) mod formula;
 mod metadata;
 mod relationships;
 mod spill;
-mod stored_locals;
 mod styles;
 mod table_export;
 mod table_filter_rows;

@@ -2047,6 +2047,74 @@ fn table_totals_choices_and_custom_formulas_survive_round_trips() {
 }
 
 #[test]
+fn worksheet_defined_name_and_table_formulas_share_storage_encoding() {
+    let source = "LET(rate,2,LET(rate,rate+1,SUM(H1#,TAKE({4;5},1),_xlfn.TAKE({6;7},1))+rate))";
+    let stored = concat!(
+        "_xlfn.LET(_xlpm.rate,2,_xlfn.LET(_xlpm.rate,_xlpm.rate+1,",
+        "SUM(_xlfn.ANCHORARRAY(H1),_xlfn.TAKE({4;5},1),_xlfn.TAKE({6;7},1))+_xlpm.rate))",
+    );
+    let input = rewrite_table(|xml| {
+        xml.replace(
+            r#"<tableColumn id="2" name="Twice"/>"#,
+            &format!(
+                concat!(
+                    r#"<tableColumn id="2" name="Twice" totalsRowFunction="custom">"#,
+                    "<calculatedColumnFormula>{0}</calculatedColumnFormula>",
+                    "<totalsRowFormula>{0}</totalsRowFormula></tableColumn>",
+                ),
+                source,
+            ),
+        )
+    });
+    let mut book = read_workbook_bytes::<Workbook>(&input).unwrap();
+    book.define_name("SharedEncoding", source, None).unwrap();
+    book.sheet_mut(0)
+        .unwrap()
+        .set_formula("H5", source)
+        .unwrap();
+
+    let bytes = write_xlsx_to_buffer(&book).unwrap();
+    let mut package = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
+    for (path, expected) in [
+        ("xl/worksheets/sheet1.xml", format!("<f>{stored}</f>")),
+        (
+            "xl/workbook.xml",
+            format!(r#"<definedName name="SharedEncoding">{stored}</definedName>"#),
+        ),
+        (
+            "xl/tables/table1.xml",
+            format!("<calculatedColumnFormula>{stored}</calculatedColumnFormula>"),
+        ),
+        (
+            "xl/tables/table1.xml",
+            format!("<totalsRowFormula>{stored}</totalsRowFormula>"),
+        ),
+    ] {
+        let mut xml = String::new();
+        package
+            .by_name(path)
+            .unwrap()
+            .read_to_string(&mut xml)
+            .unwrap();
+        assert!(xml.contains(&expected), "{path}: {xml}");
+    }
+
+    let reopened = read_workbook_bytes::<Workbook>(&bytes).unwrap();
+    let sheet = reopened.sheet(0).unwrap();
+    let column = &sheet.tables()[0].columns[1];
+    assert_eq!(
+        sheet.get("H5").unwrap().unwrap().formula.as_deref(),
+        Some(stored)
+    );
+    assert_eq!(
+        reopened.defined_name("SharedEncoding", 0).unwrap().formula,
+        stored
+    );
+    assert_eq!(column.calculated_formula.as_ref().unwrap().text, stored);
+    assert_eq!(column.totals_formula.as_ref().unwrap().text, stored);
+}
+
+#[test]
 fn table_formulas_use_excel_function_spellings_and_preserve_other_sources() {
     use poirot::model::CellValue;
 
