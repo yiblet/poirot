@@ -1,18 +1,22 @@
 //! Prepare and write a worksheet and its associated cell data.
-use super::cell_encoding::write_cells;
+use super::cell_cache::CellCache;
+use super::cell_encoding::CellEncoding;
+use super::cell_formula::CellFormula;
+use super::cell_xml::write_cells;
+use super::shared::{SharedCell, SharedExport};
 use super::worksheet_layout::{write_columns, write_merges, write_views};
 use crate::CellAddress;
-use crate::IoError;
-use crate::data::SheetSource;
+use crate::data::{CellRef, SheetSource};
 use crate::ooxml::styles::StyleExport;
 use crate::ooxml::xml::{MAIN_NS, empty, write_event, xml_writer};
+use crate::{IoError, SavedArrayKind};
 use quick_xml::events::{BytesEnd, BytesStart, Event};
 use std::{borrow::Cow, collections::BTreeMap, io::Write};
 
 /// A worksheet and its prepared formula and range metadata for XML authoring.
 pub(in crate::ooxml) struct WorksheetExport<'a, S: SheetSource> {
     sheet: &'a S,
-    shared: super::shared::SharedExport,
+    shared: SharedExport,
     spills: BTreeMap<CellAddress, CellAddress>,
     stored_formulas: BTreeMap<CellAddress, String>,
     dimension: String,
@@ -61,7 +65,7 @@ impl<'a, S: SheetSource> WorksheetExport<'a, S> {
         let spills = crate::ooxml::spill::bounds(sheet)?;
         Ok(Self {
             sheet,
-            shared: super::shared::SharedExport::new(sheet, &spills)?,
+            shared: SharedExport::new(sheet, &spills)?,
             spills,
             stored_formulas,
             dimension,
@@ -107,14 +111,9 @@ impl<'a, S: SheetSource> WorksheetExport<'a, S> {
             write_columns(&mut writer, &layout.column_widths)?;
         }
         write_event(&mut writer, Event::Start(BytesStart::new("sheetData")))?;
-        write_cells(
-            &mut writer,
-            self.sheet,
-            styles,
-            &self.shared,
-            &self.spills,
-            &self.stored_formulas,
-        )?;
+        write_cells(&mut writer, self.sheet, |address, cell| {
+            self.project_cell(address, cell, styles)
+        })?;
         write_event(&mut writer, Event::End(BytesEnd::new("sheetData")))?;
         if let Some(filter) = filter {
             crate::ooxml::table_export::write_filter(
@@ -128,5 +127,47 @@ impl<'a, S: SheetSource> WorksheetExport<'a, S> {
         }
         crate::ooxml::table_export::write_parts(&mut writer, self.sheet.tables())?;
         write_event(&mut writer, Event::End(BytesEnd::new("worksheet")))
+    }
+
+    /// Resolve cell-wide style, formula and cache decisions before authoring its XML.
+    fn project_cell<'s>(
+        &'s self,
+        address: CellAddress,
+        cell: CellRef<'s>,
+        styles: &StyleExport<'_>,
+    ) -> Result<CellEncoding<'s>, IoError> {
+        address.validate()?;
+        let style_id = cell.style.map_or(Ok(0), |style| styles.id(style))?;
+        let last = self.spills.get(&address).copied();
+        let dynamic_metadata =
+            last.is_some() && self.sheet.saved_array_kind(address) != Some(SavedArrayKind::Fixed);
+        let formula = cell.formula.map(|text| {
+            let text = self
+                .stored_formulas
+                .get(&address)
+                .map_or(text, String::as_str)
+                .trim_start_matches('=');
+            if let Some(last) = last {
+                return CellFormula::Array { last, text };
+            }
+            match self.shared.get(address) {
+                Some(&SharedCell::Master { index, first, last }) => CellFormula::SharedMaster {
+                    index,
+                    first,
+                    last,
+                    text,
+                },
+                Some(&SharedCell::Follower { index }) => CellFormula::SharedFollower { index },
+                None => CellFormula::Ordinary(text),
+            }
+        });
+        let cache = CellCache::project(cell.value, formula.is_some())?;
+        Ok(CellEncoding {
+            address,
+            style_id,
+            dynamic_metadata,
+            formula,
+            cache,
+        })
     }
 }
