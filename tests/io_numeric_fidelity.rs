@@ -81,7 +81,7 @@ fn specials_refuse_plan_buffer_and_file_before_create_or_overwrite() {
     }
 }
 #[test]
-fn finite_literal_and_cache_public_roundtrip_preserves_bits() {
+fn finite_literal_and_cache_public_backend_roundtrip_preserves_bits() {
     for bits in [
         0,
         0x8000000000000000,

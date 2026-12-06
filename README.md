@@ -210,9 +210,9 @@ for lifecycle details.
   and validate our implementation.
 - We adapted date handling and regression tests from
   [ClosedXML](https://github.com/ClosedXML/ClosedXML).
-- The opt-in XLSX I/O corpus uses
+- We checked native XLSX compatibility with
   [XlsxWriter comparison workbooks](https://github.com/jmcnamara/XlsxWriter/tree/e09050952c4abbae5250b8114282b1bb0c4b47c2/xlsxwriter/test/comparison/xlsx_files)
-  under BSD-2-Clause. The corpus fetcher preserves the upstream license.
+  under BSD-2-Clause.
 - [Boost.Math](https://github.com/boostorg/math) supplies the adapted binary64
   Bessel K approximations. See [source attribution and license](LICENSES/Boost-Math.md).
 

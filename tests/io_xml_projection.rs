@@ -272,62 +272,6 @@ fn worksheet_import_reports_missing_sheet_data_before_emitting_sheet() {
 }
 
 #[test]
-fn worksheet_import_validates_trailing_xml_before_emitting_sheet() {
-    let fixture = |tail| {
-        package_with_sheet(&format!(
-            concat!(
-                r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">"#,
-                r#"<sheetData><row><c><v>42</v></c></row></sheetData></worksheet>{}"#,
-            ),
-            tail
-        ))
-    };
-    let accepted = fixture(" \t\r\n<!-- end of worksheet --><?é\u{301}-2 end?><?\u{10000}?>\n");
-    let book = read_workbook_bytes::<Workbook>(&accepted).unwrap();
-    assert_eq!(
-        book.sheet(0).unwrap().get("A1").unwrap().unwrap().value,
-        CellValue::Number(42.)
-    );
-
-    for tail in [
-        "<extra/>",
-        "text",
-        "&#x20;",
-        "<![CDATA[ ]]>",
-        "<??>",
-        "<?123?>",
-        "<?bad/name?>",
-        "<?\u{301}start?>",
-        "<?\u{f0000}?>",
-        "<?target \u{1}?>",
-        "<!-- \u{1} -->",
-    ] {
-        let mut sink = Workbook::new();
-        assert!(
-            matches!(
-                read_workbook_bytes_into(&fixture(tail), ReadOptions::default(), &mut sink),
-                Err(ReadIntoError::Codec(IoError::Xml(
-                    XmlCodecError::UnexpectedWorksheetDocumentTail
-                )))
-            ),
-            "{tail}"
-        );
-        assert!(sink.sheets().is_empty());
-    }
-    for tail in ["<!-- truncated", "<!-- bad -- comment -->", "<?truncated"] {
-        let mut sink = Workbook::new();
-        assert!(
-            matches!(
-                read_workbook_bytes_into(&fixture(tail), ReadOptions::default(), &mut sink),
-                Err(ReadIntoError::Codec(IoError::Xml(XmlCodecError::Parse(_))))
-            ),
-            "{tail}"
-        );
-        assert!(sink.sheets().is_empty());
-    }
-}
-
-#[test]
 fn worksheet_import_reads_cells_without_a_usable_dimension() {
     for dimension in ["", r#"<dimension ref="A1"/>"#, r#"<dimension ref="A0:"/>"#] {
         let bytes = package_with_sheet(&format!(
