@@ -1,7 +1,7 @@
 //! Immutable source inspection and borrowed XLSX export plans.
 use crate::TextRef;
 use crate::data::{CellValueRef, SheetSource, WorkbookSource};
-use crate::ooxml::write_xlsx;
+use crate::ooxml::{WorkbookTables, charge_filter_columns, charge_table, write_xlsx};
 use crate::xml_character::first_forbidden;
 use crate::{IoError, WorkbookFeatureError, WriteOptions};
 
@@ -106,23 +106,6 @@ impl<'a, W: WorkbookSource> ExportPlan<'a, W> {
         write_xlsx(self.workbook, self.options)
     }
 }
-/// Charge each filter control and any owned value-list storage.
-fn charge_filter_columns(
-    columns: &[crate::TableFilterColumn],
-    charge: &mut impl FnMut(usize) -> Result<(), IoError>,
-) -> Result<(), IoError> {
-    for column in columns {
-        charge(std::mem::size_of::<crate::TableFilterColumn>())?;
-        if let Some(criteria) = &column.filters {
-            for value in &criteria.values {
-                charge(std::mem::size_of::<String>())?;
-                charge(value.len())?;
-            }
-        }
-    }
-    Ok(())
-}
-
 /// Validate source features and resource claims before XLSX serialization.
 pub fn plan_xlsx_export<W: WorkbookSource>(
     workbook: &W,
@@ -156,45 +139,17 @@ pub fn plan_xlsx_export<W: WorkbookSource>(
             crate::ExportLimitError::StyleContextSizeOverflow,
         ))?)?;
     }
-    let mut previous_tables = Vec::new();
+    let mut table_identities = WorkbookTables::default();
     for sheet in workbook.sheets() {
         if let Some(filter) = sheet.auto_filter() {
             charge(std::mem::size_of::<crate::WorksheetAutoFilter>())?;
             charge_filter_columns(&filter.columns, &mut charge)?;
             filter.validate()?;
         }
-        let mut previous_in_sheet = Vec::new();
-        for table in sheet.tables() {
-            table.validate(
-                previous_tables.iter().copied(),
-                previous_in_sheet.iter().copied(),
-            )?;
-            previous_tables.push(table);
-            previous_in_sheet.push(table);
-            if let Some(name) = &table.name {
-                charge(name.len())?;
-            }
-            charge(table.display_name.len())?;
-            charge(std::mem::size_of::<crate::WorksheetTable>())?;
-            for column in &table.columns {
-                charge(column.name.len())?;
-                charge(std::mem::size_of::<crate::TableColumn>())?;
-                if let Some(formula) = &column.calculated_formula {
-                    charge(formula.text.len())?;
-                }
-                if let Some(label) = &column.totals_label {
-                    charge(label.len())?;
-                }
-                if let Some(formula) = &column.totals_formula {
-                    charge(formula.text.len())?;
-                }
-            }
-            if let Some(name) = table.style.as_ref().and_then(|style| style.name.as_deref()) {
-                charge(name.len())?;
-            }
-            if let Some(filter) = &table.auto_filter {
-                charge_filter_columns(&filter.columns, &mut charge)?;
-            }
+        let tables = sheet.tables();
+        for (index, table) in tables.iter().enumerate() {
+            table_identities.register_source(table, tables.iter().take(index))?;
+            charge_table(table, &mut charge)?;
         }
         let mut sheet_text_bytes = 0u64;
         charge(sheet.name().len())?;
@@ -291,18 +246,7 @@ pub fn plan_xlsx_export<W: WorkbookSource>(
         }
         charge(name.name.len())?;
         charge(name.formula.len())?;
-        if let Some(table) = previous_tables
-            .iter()
-            .find(|table| crate::identifiers::matches(&table.display_name, &name.name))
-        {
-            return Err(IoError::Unsupported(
-                WorkbookFeatureError::TableDisplayNameConflictsWithDefinedName {
-                    table: table.display_name.clone(),
-                    name: name.name.clone(),
-                    sheet_scope: name.sheet_scope,
-                },
-            ));
-        }
+        table_identities.validate_defined_name(name)?;
         if let Some(character) = first_forbidden(&name.name) {
             return Err(IoError::Unsupported(
                 WorkbookFeatureError::InvalidDefinedNameCaptionXmlCharacter {

@@ -1,9 +1,9 @@
 //! Content types and package relationships for a fresh XLSX archive.
 
+use super::table_parts::{TABLE_CONTENT, table_target};
 use crate::IoError;
 use crate::data::{SheetSource, WorkbookSource};
 use crate::ooxml::relationships::{PACKAGE_REL_NS, start_relationships, write_relationship};
-use crate::ooxml::table_export;
 use crate::ooxml::workbook::sheet_relationship;
 use crate::ooxml::xml::{OFFICE_REL_NS, empty, write_event, xml_writer};
 use quick_xml::events::{BytesEnd, BytesStart, Event};
@@ -74,10 +74,7 @@ pub(in crate::ooxml) fn write_content_types(
         )?;
     }
     for table in workbook.sheets().flat_map(SheetSource::tables) {
-        override_type(
-            &format!("xl/{}", table_export::target(table)),
-            table_export::TABLE_CONTENT,
-        )?;
+        override_type(&format!("xl/{}", table_target(table.id)), TABLE_CONTENT)?;
     }
     if theme {
         override_type(

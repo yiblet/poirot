@@ -1,7 +1,7 @@
-//! Write worksheet table definitions and their package relationships.
+//! Write SpreadsheetML table definitions.
 
-use super::formula::stored_formula;
-use super::xml::{OFFICE_REL_NS, empty, write_event, xml_writer};
+use crate::ooxml::formula::stored_formula;
+use crate::ooxml::xml::{MAIN_NS, write_event, xml_writer};
 use crate::spreadsheet_string::encode_attribute;
 use crate::{CellAddress, IoError, TableFilterColumn, TotalsRowFunction, WorksheetTable};
 use quick_xml::{
@@ -10,53 +10,11 @@ use quick_xml::{
 };
 use std::io::Write;
 
-const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
-const TABLE_RELATIONSHIP: &str =
-    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/table";
-pub(super) const TABLE_CONTENT: &str =
-    "application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml";
-
-/// Return the table part name relative to the workbook directory.
-pub(super) fn target(table: &WorksheetTable) -> String {
-    format!("tables/table{}.xml", table.id)
-}
-
-/// Write relationships from one worksheet to its table parts.
-pub(super) fn write_relationships(
-    output: impl Write,
-    tables: &[WorksheetTable],
-) -> Result<(), IoError> {
-    let mut writer = super::relationships::start_relationships(output)?;
-    for table in tables {
-        let id = format!("poirotTable{}", table.id);
-        let target = format!("../{}", target(table));
-        super::relationships::write_relationship(&mut writer, &id, TABLE_RELATIONSHIP, &target)?;
-    }
-    write_event(&mut writer, Event::End(BytesEnd::new("Relationships")))
-}
-
-/// Write the owning worksheet's list of table relationship IDs.
-pub(super) fn write_parts(
-    writer: &mut Writer<impl Write>,
-    tables: &[WorksheetTable],
-) -> Result<(), IoError> {
-    if tables.is_empty() {
-        return Ok(());
-    }
-    let count = tables.len().to_string();
-    let mut root = BytesStart::new("tableParts");
-    root.push_attribute(("count", count.as_str()));
-    root.push_attribute(("xmlns:r", OFFICE_REL_NS));
-    write_event(writer, Event::Start(root))?;
-    for table in tables {
-        let id = format!("poirotTable{}", table.id);
-        empty(writer, "tablePart", &[("r:id", &id)])?;
-    }
-    write_event(writer, Event::End(BytesEnd::new("tableParts")))
-}
-
 /// Encode the persisted table and column identities without changing saved cell data.
-pub(super) fn write_table(output: impl Write, table: &WorksheetTable) -> Result<(), IoError> {
+pub(in crate::ooxml) fn write_table(
+    output: impl Write,
+    table: &WorksheetTable,
+) -> Result<(), IoError> {
     let mut writer = xml_writer(output)?;
     let id = table.id.to_string();
     let address = format!("{}:{}", table.first, table.last);
@@ -66,7 +24,7 @@ pub(super) fn write_table(output: impl Write, table: &WorksheetTable) -> Result<
     }
     let display_name = encode_attribute(&table.display_name);
     for attribute in [
-        ("xmlns", MAIN),
+        ("xmlns", MAIN_NS),
         ("id", id.as_str()),
         ("displayName", display_name.as_ref()),
         ("ref", address.as_str()),
@@ -106,16 +64,14 @@ pub(super) fn write_table(output: impl Write, table: &WorksheetTable) -> Result<
             write_formula(
                 &mut writer,
                 "calculatedColumnFormula",
-                formula.array,
-                super::formula::stored_formula(&formula.text)?.as_ref(),
+                TableFormula::project(&formula.text, formula.array)?,
             )?;
         }
         if let Some(formula) = &column.totals_formula {
             write_formula(
                 &mut writer,
                 "totalsRowFormula",
-                formula.array,
-                &formula.text,
+                TableFormula::project(&formula.text, formula.array)?,
             )?;
         }
         write_event(&mut writer, Event::End(BytesEnd::new("tableColumn")))?;
@@ -135,18 +91,31 @@ pub(super) fn write_table(output: impl Write, table: &WorksheetTable) -> Result<
     write_event(&mut writer, Event::End(BytesEnd::new("table")))
 }
 
+/// Table formula projected into its final stored text and attribute.
+struct TableFormula<'a> {
+    text: std::borrow::Cow<'a, str>,
+    array: Option<bool>,
+}
+
+impl<'a> TableFormula<'a> {
+    fn project(text: &'a str, array: Option<bool>) -> Result<Self, IoError> {
+        Ok(Self {
+            text: stored_formula(text)?,
+            array,
+        })
+    }
+}
+
 /// Write a table formula definition in the schema's text-only format.
 fn write_formula(
     writer: &mut Writer<impl Write>,
     name: &str,
-    array: Option<bool>,
-    text: &str,
+    formula: TableFormula<'_>,
 ) -> Result<(), IoError> {
-    let formula = stored_formula(text)?;
     let mut definition = BytesStart::new(name);
-    push_flag(&mut definition, "array", array);
+    push_flag(&mut definition, "array", formula.array);
     write_event(writer, Event::Start(definition))?;
-    write_event(writer, Event::Text(BytesText::new(&formula)))?;
+    write_event(writer, Event::Text(BytesText::new(&formula.text)))?;
     write_event(writer, Event::End(BytesEnd::new(name)))
 }
 
@@ -179,7 +148,7 @@ fn push_flag(element: &mut BytesStart<'_>, name: &str, value: Option<bool>) {
 }
 
 /// Write AutoFilter controls and retained value criteria in schema order.
-pub(super) fn write_filter<W: Write>(
+pub(in crate::ooxml) fn write_filter<W: Write>(
     writer: &mut Writer<W>,
     range: Option<(CellAddress, CellAddress)>,
     columns: &[TableFilterColumn],

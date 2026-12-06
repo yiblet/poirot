@@ -116,7 +116,7 @@ impl<'a, S: SheetSource> WorksheetExport<'a, S> {
         })?;
         write_event(&mut writer, Event::End(BytesEnd::new("sheetData")))?;
         if let Some(filter) = filter {
-            crate::ooxml::table_export::write_filter(
+            crate::ooxml::table::write_filter(
                 &mut writer,
                 Some((filter.first, filter.last)),
                 &filter.columns,
@@ -125,7 +125,7 @@ impl<'a, S: SheetSource> WorksheetExport<'a, S> {
         if let Some(layout) = layout {
             write_merges(&mut writer, &layout.merged_ranges)?;
         }
-        crate::ooxml::table_export::write_parts(&mut writer, self.sheet.tables())?;
+        crate::ooxml::package::write_table_parts(&mut writer, self.sheet.tables())?;
         write_event(&mut writer, Event::End(BytesEnd::new("worksheet")))
     }
 

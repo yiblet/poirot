@@ -2,10 +2,11 @@
 
 use super::package::{
     CORE_PATH, CORE_XML, ExportPackage, METADATA_PATH, STYLES_PATH, THEME_PATH, WORKBOOK_PATH,
-    sheet_target, write_content_types, write_root_relationships, write_workbook_relationships,
+    sheet_target, table_target, write_content_types, write_root_relationships,
+    write_table_relationships, write_workbook_relationships,
 };
 use super::styles::{StyleExport, validate_theme};
-use super::table_export;
+use super::table::write_table;
 use super::workbook::write_workbook;
 use super::worksheet::WorksheetExport;
 use crate::data::{SheetSource, WorkbookSource};
@@ -91,13 +92,14 @@ pub(crate) fn write_xlsx(
         let path = format!("xl/{target}");
         let encoded = WorksheetExport::new(sheet, index == active)?;
         package.add_xml(&path, |out| encoded.write(out, &styles))?;
-        if !sheet.tables().is_empty() {
+        let tables = sheet.tables();
+        if !tables.is_empty() {
             package.add_xml(&crate::opc::relationship_part(&path), |out| {
-                table_export::write_relationships(out, sheet.tables())
+                write_table_relationships(out, tables)
             })?;
-            for table in sheet.tables() {
-                package.add_xml(&format!("xl/{}", table_export::target(table)), |out| {
-                    table_export::write_table(out, table)
+            for table in tables {
+                package.add_xml(&format!("xl/{}", table_target(table.id)), |out| {
+                    write_table(out, table)
                 })?;
             }
         }

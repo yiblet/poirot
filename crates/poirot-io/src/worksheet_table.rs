@@ -34,6 +34,34 @@ impl WorksheetTable {
         workbook_tables: impl IntoIterator<Item = &'a Self>,
         sheet_tables: impl IntoIterator<Item = &'a Self>,
     ) -> Result<(), ModelError> {
+        self.validate_on_sheet(sheet_tables, || {
+            workbook_tables.into_iter().any(|other| {
+                self.conflicts_with_identity(other.id, &other.display_name, other.name.as_deref())
+            })
+        })
+    }
+
+    /// Check one table identity against a workbook peer's ID and name aliases.
+    pub(crate) fn conflicts_with_identity(
+        &self,
+        id: u32,
+        display_name: &str,
+        name: Option<&str>,
+    ) -> bool {
+        id == self.id
+            || crate::identifiers::matches(display_name, &self.display_name)
+            || crate::identifiers::matches(
+                name.unwrap_or(display_name),
+                self.name.as_deref().unwrap_or(&self.display_name),
+            )
+    }
+
+    /// Check local records, rectangle overlap and the owning workbook's identities.
+    pub(crate) fn validate_on_sheet<'a>(
+        &self,
+        sheet_tables: impl IntoIterator<Item = &'a Self>,
+        identity_in_use: impl FnOnce() -> bool,
+    ) -> Result<(), ModelError> {
         self.first.validate()?;
         self.last.validate()?;
         let invalid = || ModelError::InvalidWorksheetTable {
@@ -51,7 +79,6 @@ impl WorksheetTable {
             .checked_sub(self.first.row)
             .and_then(|delta| delta.checked_add(1))
             .ok_or_else(invalid)?;
-        let internal_name = self.name.as_deref().unwrap_or(&self.display_name);
         if self.id == 0
             || self.name.as_deref().is_some_and(str::is_empty)
             || self.display_name.is_empty()
@@ -66,14 +93,7 @@ impl WorksheetTable {
                     && self.first.col <= other.last.col
                     && other.first.col <= self.last.col
             })
-            || workbook_tables.into_iter().any(|other| {
-                other.id == self.id
-                    || crate::identifiers::matches(&other.display_name, &self.display_name)
-                    || crate::identifiers::matches(
-                        other.name.as_deref().unwrap_or(&other.display_name),
-                        internal_name,
-                    )
-            })
+            || identity_in_use()
         {
             return Err(invalid());
         }

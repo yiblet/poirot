@@ -1,6 +1,6 @@
 //! Decode worksheet AutoFilter metadata using the shared filter codec.
 
-use super::table_import::read_filter;
+use super::table::read_filter;
 use crate::{ImportDiagnostic, ImportDiagnosticKind, IoError, ModelError, WorksheetAutoFilter};
 use quick_xml::{NsReader, events::BytesStart};
 

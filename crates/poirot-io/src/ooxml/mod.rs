@@ -13,9 +13,7 @@ mod metadata;
 mod relationships;
 mod spill;
 mod styles;
-mod table_export;
-mod table_filter_rows;
-mod table_import;
+mod table;
 mod text;
 mod workbook;
 mod workbook_metadata;
@@ -24,4 +22,5 @@ mod xml;
 
 pub(crate) use read_xlsx::read_xlsx;
 pub(crate) use spill::validate_spills;
+pub(crate) use table::{WorkbookTables, charge_filter_columns, charge_table};
 pub(crate) use write_xlsx::write_xlsx;

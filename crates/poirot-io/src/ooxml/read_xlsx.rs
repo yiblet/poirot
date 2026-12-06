@@ -2,15 +2,15 @@
 
 use super::dynamic::read_metadata;
 use super::metadata::read_workbook_metadata;
-use super::package::ImportPackage;
+use super::package::{ImportPackage, read_sheet_tables};
 use super::styles::read_styles;
-use super::table_import::read_sheet_tables;
+use super::table::{WorkbookTables, recover_table_filtered_rows};
 use super::text::shared_strings;
 use super::worksheet::decode_worksheet;
 use crate::data::{WorkbookRecord, WorkbookSink};
 use crate::decoded_cells::{fidelity_warnings, identifier_warnings};
 use crate::validated_sheet::ValidatedSheet;
-use crate::{FileFormat, FileMetadata, IoError, ReadIntoError, ReadOptions};
+use crate::{FileFormat, FileMetadata, ReadIntoError, ReadOptions};
 
 /// Decode a ZIP workbook and publish its records to caller-owned storage.
 pub(crate) fn read_xlsx<S: WorkbookSink>(
@@ -66,7 +66,7 @@ pub(crate) fn read_xlsx<S: WorkbookSink>(
         sink.record(WorkbookRecord::DefinedName(name))
             .map_err(ReadIntoError::Sink)?;
     }
-    let mut previous_tables = Vec::new();
+    let mut table_identities = WorkbookTables::default();
     for (identity, presentation) in plan.sheets.into_iter().zip(metadata.sheets) {
         if identity.supported {
             let bytes = package.read(&identity.part)?;
@@ -86,18 +86,9 @@ pub(crate) fn read_xlsx<S: WorkbookSink>(
                 options.xlsx_policy,
                 &mut warnings,
             )?;
-            for (index, table) in tables.iter().enumerate() {
-                let previous_in_sheet = tables.iter().take(index);
-                table
-                    .validate(
-                        previous_tables.iter().chain(previous_in_sheet.clone()),
-                        previous_in_sheet,
-                    )
-                    .map_err(IoError::from)?;
-            }
-            previous_tables.extend(tables.iter().cloned());
+            table_identities.register_imported_sheet(&tables)?;
             sheet.tables = tables;
-            super::table_filter_rows::recover_table_filtered_rows(&mut sheet);
+            recover_table_filtered_rows(&mut sheet);
             ValidatedSheet::validate(sheet)?
                 .emit(identity.name, sink)
                 .map_err(ReadIntoError::Sink)?;

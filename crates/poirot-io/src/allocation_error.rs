@@ -20,6 +20,9 @@ pub enum AllocationError {
     /// Shared visual style references could not be reserved.
     #[error("shared visual style allocation refused")]
     SharedStyles(#[source] std::collections::TryReserveError),
+    /// Workbook table identities could not be reserved.
+    #[error("workbook table identity allocation refused")]
+    TableIdentities(#[source] std::collections::TryReserveError),
     /// Saved array ownership records could not be reserved on import.
     #[error("array cache ownership allocation refused")]
     ArrayCacheOwnership(#[source] std::collections::TryReserveError),

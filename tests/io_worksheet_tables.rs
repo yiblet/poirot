@@ -253,6 +253,56 @@ fn optional_name_and_xml_escaped_caption_round_trip() {
 }
 
 #[test]
+fn table_identity_is_workbook_wide_and_geometry_is_worksheet_local() {
+    use poirot_io::data::{WorkbookRecord, WorkbookSink};
+
+    for second_sheet in [false, true] {
+        let mut book = read_workbook_bytes::<Workbook>(FIXTURE).unwrap();
+        let mut peer = book.sheet(0).unwrap().tables()[0].clone();
+        peer.id = 2;
+        peer.name = None;
+        peer.display_name = "Other".into();
+        let (first, last) = if second_sheet {
+            book.add_sheet("Second").unwrap();
+            ("A1", "B4")
+        } else {
+            // A second table with a different identity still cannot claim the same cells.
+            let mut conflicting = book.clone();
+            conflicting
+                .record(WorkbookRecord::Table(peer.clone()))
+                .unwrap();
+            assert!(matches!(
+                write_xlsx_to_buffer(&conflicting),
+                Err(IoError::Model(poirot_io::ModelError::InvalidWorksheetTable { name })) if name == "Other"
+            ));
+            ("A5", "B8")
+        };
+        peer.first = first.parse().unwrap();
+        peer.last = last.parse().unwrap();
+        book.record(WorkbookRecord::Table(peer.clone())).unwrap();
+
+        let output = write_xlsx_to_buffer(&book).unwrap();
+        let reopened = read_workbook_bytes::<Workbook>(&output).unwrap();
+        let sheet = reopened.sheet(usize::from(second_sheet)).unwrap();
+        assert_eq!(sheet.tables().last(), Some(&peer));
+
+        let invalid = rewrite_package_parts(&output, |path, xml| {
+            (path == "xl/tables/table2.xml").then(|| {
+                if second_sheet {
+                    xml.replacen(r#" id="2""#, r#" id="1""#, 1)
+                } else {
+                    xml.replacen(r#"ref="A5:B8""#, r#"ref="A1:B4""#, 1)
+                }
+            })
+        });
+        assert!(matches!(
+            read_workbook_bytes::<Workbook>(&invalid),
+            Err(IoError::Model(poirot_io::ModelError::InvalidWorksheetTable { name })) if name == "Other"
+        ));
+    }
+}
+
+#[test]
 fn default_internal_table_names_conflict_with_explicit_aliases_in_either_order() {
     use poirot_io::data::{WorkbookRecord, WorkbookSink};
 

@@ -97,7 +97,7 @@ pub(in crate::ooxml) fn decode_worksheet(
                     }
                     .into());
                 }
-                sheet.table_ids = Some(crate::ooxml::table_import::read_table_ids(reader, &e)?);
+                sheet.table_ids = Some(crate::ooxml::package::read_table_ids(reader, &e)?);
             }
             "sheetData" => children(reader, |reader, entry| {
                 if entry.local_name().as_ref() != "row" {

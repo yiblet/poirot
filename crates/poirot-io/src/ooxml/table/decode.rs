@@ -1,8 +1,6 @@
-//! Resolve worksheet-owned table parts and restore their modeled metadata.
+//! Decode the table XML and its modeled storage metadata.
 
-use super::package::ImportPackage;
-use super::xml::{attr, children, ns_text, xml};
-use crate::opc::{OpcError, OpcImportPolicy};
+use crate::ooxml::xml::{attr, ns_text, xml};
 use crate::spreadsheet_string::decode_attribute;
 use crate::{
     CalculatedColumnFormula, CellAddress, ImportDiagnostic, ImportDiagnosticKind, IoError,
@@ -14,89 +12,11 @@ use quick_xml::{
     events::{BytesStart, Event},
     name::{QName, ResolveResult},
 };
-use std::collections::HashSet;
 
 const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
-const RELATIONSHIPS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-
-/// Read the relationship IDs in the worksheet's tableParts element.
-pub(super) fn read_table_ids(
-    reader: &mut NsReader<&[u8]>,
-    element: &BytesStart<'_>,
-) -> Result<Vec<String>, IoError> {
-    let count = attr(element, "count")?
-        .map(|value| value.parse::<usize>().map_err(|_| invalid("tableParts")))
-        .transpose()?;
-    let mut ids = Vec::new();
-    let mut unique = HashSet::new();
-    children(reader, |reader, part| {
-        if part.local_name().as_ref() == "tablePart" {
-            let mut id = None;
-            for entry in part.attributes() {
-                let entry = entry.map_err(xml)?;
-                let (namespace, local) = reader.resolver().resolve_attribute(entry.key);
-                if local.as_ref() == "id"
-                    && matches!(namespace, ResolveResult::Bound(n) if n.as_ref() == RELATIONSHIPS)
-                {
-                    id = Some(
-                        entry
-                            .normalized_value(quick_xml::XmlVersion::Implicit1_0)
-                            .map_err(xml)?
-                            .into_owned(),
-                    );
-                }
-            }
-            let id = id
-                .filter(|id| !id.is_empty())
-                .ok_or_else(|| invalid("tablePart"))?;
-            if !unique.insert(id.clone()) {
-                return Err(IoError::Opc(OpcError::DuplicateIdentity { identity: id }));
-            }
-            ids.push(id);
-        }
-        reader.read_to_end(part.name()).map_err(xml)?;
-        Ok(())
-    })?;
-    if count.is_some_and(|count| count != ids.len()) {
-        return Err(invalid("tableParts").into());
-    }
-    Ok(ids)
-}
-
-/// Resolve modeled tables from their worksheet-local relationship IDs.
-pub(crate) fn read_sheet_tables(
-    package: &mut ImportPackage<'_>,
-    owner: &str,
-    ids: Vec<String>,
-    policy: OpcImportPolicy,
-    warnings: &mut Vec<ImportDiagnostic>,
-) -> Result<Vec<WorksheetTable>, IoError> {
-    if ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    let unique: HashSet<_> = ids.iter().map(String::as_str).collect();
-    let relationships = package.relationships(owner, warnings, policy, |id| unique.contains(id))?;
-    ids.into_iter()
-        .map(|id| {
-            let selected = relationships
-                .get(&id)
-                .ok_or_else(|| IoError::Opc(OpcError::MissingRelationship { id: id.clone() }))?;
-            if selected.kind.strip_prefix(RELATIONSHIPS) != Some("/table") {
-                return Err(invalid(&id).into());
-            }
-            let path = selected.target.as_deref().ok_or_else(|| {
-                IoError::Opc(OpcError::ExternalRelationship {
-                    owner: Some(owner.into()),
-                    id,
-                })
-            })?;
-            decode_table(&package.read(path)?, path, warnings)
-        })
-        .collect()
-}
 
 /// Decode a table rectangle and its ordered columns, reporting omitted features.
-fn decode_table(
+pub(in crate::ooxml) fn decode_table(
     bytes: &[u8],
     path: &str,
     warnings: &mut Vec<ImportDiagnostic>,
@@ -389,7 +309,7 @@ fn is_main(reader: &NsReader<&[u8]>, element: &BytesStart<'_>, name: &str) -> bo
 }
 
 /// Consume the AutoFilter part, retaining even an empty filter-control record.
-pub(super) fn read_filter(
+pub(in crate::ooxml) fn read_filter(
     reader: &mut NsReader<&[u8]>,
     root: &BytesStart<'_>,
     path: &str,

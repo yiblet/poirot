@@ -5,7 +5,7 @@ use crate::{CellAddress, CellValue, RowVisibility};
 use std::collections::{BTreeSet, HashSet};
 
 /// Mark saved hidden rows known to fail a supported table value-list selection.
-pub(crate) fn recover_table_filtered_rows(sheet: &mut DecodedSheet) {
+pub(in crate::ooxml) fn recover_table_filtered_rows(sheet: &mut DecodedSheet) {
     let mut excluded = BTreeSet::new();
     let mut hidden = None;
     for table in &sheet.tables {
