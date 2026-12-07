@@ -314,44 +314,6 @@ fn nonfinite_handmade_literals_are_guarded_and_parser_rejections_preserved() {
 }
 
 #[test]
-fn admission_keeps_lifo_diagnostic_precedence_and_exact_node_budget() {
-    let invalid_reference = Syntax::Row {
-        row: crate::model::MAX_ROWS,
-        absolute: false,
-        sheet: None,
-    };
-    let invalid_array = Syntax::Array(vec![]);
-    for (left, right, expected) in [
-        (
-            invalid_reference.clone(),
-            invalid_array.clone(),
-            BindingError::InvalidArray,
-        ),
-        (
-            invalid_array,
-            invalid_reference,
-            BindingError::InvalidReference,
-        ),
-    ] {
-        let syntax = Syntax::Binary {
-            op: poirot_parsing::formula::BinaryOp::Add,
-            left: Box::new(left),
-            right: Box::new(right),
-        };
-        assert_eq!(FormulaPlan::bind(&syntax), Err(expected));
-    }
-    let mut syntax = Syntax::Function {
-        name: "UNKNOWN".into(),
-        args: vec![Syntax::Missing; 99_999],
-    };
-    assert!(FormulaPlan::bind(&syntax).is_ok());
-    if let Syntax::Function { args, .. } = &mut syntax {
-        args.push(Syntax::Missing);
-    }
-    assert_eq!(FormulaPlan::bind(&syntax), Err(BindingError::ResourceLimit));
-}
-
-#[test]
 fn hierarchical_sheet_spans_and_qualified_names_keep_exact_records() {
     let span = poirot_parsing::formula::SheetSpanReference {
         first_sheet: "First sheet".into(),

@@ -265,10 +265,6 @@ class EvalDependencyTests(unittest.TestCase):
         self.assertEqual(sorted(map(sorted, strongly_connected({"a": {"b"}, "b": {"a"}}))),
                          [["a", "b"]])
 
-    def test_evaluator_tree(self):
-        found, _ = scan()
-        self.assertEqual(found, [], "\n".join(found))
-
 
 if __name__ == "__main__":
     if "--edges" in sys.argv:
@@ -276,4 +272,7 @@ if __name__ == "__main__":
         for folder in sorted(edges):
             print(f"{folder} -> {', '.join(sorted(edges[folder])) or '(none)'}")
     else:
+        found, _ = scan()
+        if found:
+            raise SystemExit("\n".join(found))
         unittest.main()

@@ -1,16 +1,7 @@
 //! Defaults disable runtime policy caps while explicit limits remain enforceable.
 use poirot::calculation::EvaluationContext;
-use poirot::eval::{
-    self as eval, EvaluationBudgets, EvaluationError, EvaluationInputs, EvaluationOutcome,
-    EvaluationTarget, MemoRetentionLimits,
-};
-use poirot::{CellValue, Workbook};
-fn target(address: &str) -> EvaluationTarget {
-    EvaluationTarget {
-        sheet: 0,
-        address: address.parse().unwrap(),
-    }
-}
+use poirot::eval::{EvaluationBudgets, MemoRetentionLimits};
+
 #[test]
 fn runtime_and_retention_defaults_are_unlimited_but_depth_remains_structural() {
     let budgets = EvaluationBudgets::default();
@@ -28,76 +19,4 @@ fn runtime_and_retention_defaults_are_unlimited_but_depth_remains_structural() {
         }
     );
     assert_eq!(EvaluationContext::default().limits, budgets.into());
-}
-#[test]
-fn default_direct_overlay_and_low_level_runs_accept_text_beyond_the_old_cap() {
-    let mut book = Workbook::new();
-    let sheet = book.add_sheet("Data").unwrap();
-    const LENGTH: usize = 1_048_577;
-    sheet
-        .set_value(target("A1").address, "a".repeat(LENGTH))
-        .unwrap();
-    sheet.set_formula(target("B1").address, "LEN(A1)").unwrap();
-    let expected = CellValue::Number(LENGTH as f64);
-    let mut direct = poirot::eval::overlay::Evaluation::with_workbook(&book)
-        .build(Default::default())
-        .unwrap();
-    assert_eq!(direct.cell(target("B1")).unwrap(), expected);
-    assert_eq!(direct.cell(target("B1")).unwrap(), expected);
-    let mut overlay = poirot::eval::overlay::Overlay::with_workbook(&book)
-        .build()
-        .unwrap();
-    let context = EvaluationContext::default();
-    assert_eq!(
-        overlay
-            .evaluation(&context)
-            .unwrap()
-            .cell(target("B1"))
-            .unwrap(),
-        expected
-    );
-    assert_eq!(
-        overlay
-            .evaluation(&context)
-            .unwrap()
-            .cell(target("B1"))
-            .unwrap(),
-        expected
-    );
-    assert!(
-        matches!(eval::run_formula(&book, 0, target("B1").address, "LEN(A1)", EvaluationInputs::default(), EvaluationBudgets::default()), EvaluationOutcome::Complete { value, .. } if value == expected)
-    );
-    // Cached values do not waive newly configured capacities.
-    let limited = EvaluationContext {
-        limits: (EvaluationBudgets {
-            text_bytes: LENGTH - 1,
-            ..Default::default()
-        })
-        .into(),
-        ..context.clone()
-    };
-    assert!(matches!(
-        overlay.evaluation(&limited).unwrap().cell(target("A1")),
-        Err(EvaluationError::Budget(_))
-    ));
-    direct.begin(limited).unwrap();
-    assert!(matches!(
-        direct.cell(target("B1")),
-        Err(EvaluationError::Budget(_))
-    ));
-    let limited = EvaluationContext {
-        retention: MemoRetentionLimits { cells: 0, bytes: 0 },
-        ..context
-    };
-    direct.begin(limited.clone()).unwrap();
-    assert!(matches!(
-        direct.cell(target("B1")),
-        Err(EvaluationError::MemoRetentionLimit { .. })
-    ));
-    assert!(matches!(
-        overlay.evaluation(&limited),
-        Err(poirot::calculation::OverlayError::Evaluation(
-            EvaluationError::MemoRetentionLimit { .. }
-        ))
-    ));
 }

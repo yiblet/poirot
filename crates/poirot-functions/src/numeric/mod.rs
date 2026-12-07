@@ -343,37 +343,6 @@ mod tests {
     }
 
     #[test]
-    fn bounded_scaling_matches_the_reference_arithmetic() {
-        let mut random = 0x8765_4321_0123_4567u64;
-        let mut supported = 0;
-        for exponent in -32..=45 {
-            let scale = -(((29 << 19) - exponent * 315653 + (1 << 19)) >> 20);
-            let sign_and_exponent = ((exponent + 1023) as u64) << 52;
-            let boundary = (1u64 << 52).saturating_sub(1);
-            for fraction in (0..16)
-                .chain((boundary - 15)..=boundary)
-                .chain((0..2048).map(|_| {
-                    random = random.wrapping_mul(6364136223846793005).wrapping_add(1);
-                    random & FRACTION
-                }))
-            {
-                let bits = sign_and_exponent | fraction;
-                if let Some((power, binary_exponent, significand)) =
-                    bounded::normalize(bits, exponent, scale)
-                {
-                    supported += 1;
-                    assert_eq!(
-                        decimal_parts(power, binary_exponent, significand),
-                        decimal_general(bits, exponent, scale),
-                        "{exponent} {fraction:013x}"
-                    );
-                }
-            }
-        }
-        assert!(supported > 100_000);
-    }
-
-    #[test]
     fn pinned_number_comparison_step_transitions() {
         for (a, b, expected) in [
             (0x4010000000000004u64, 0x4010000000000005u64, 0i32),

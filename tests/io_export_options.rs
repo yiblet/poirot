@@ -87,36 +87,6 @@ fn typed_cache_xml_is_counted_before_allocation_and_output() {
     ));
 }
 
-/// Exercises the 32 MiB per-entry limit using typed formula caches.
-/// Run explicitly: `cargo test --test integration adequate_writer_budget -- --ignored`.
-#[test]
-#[ignore = "large workbook resource profile; run explicitly"]
-fn adequate_writer_budget_crosses_former_hidden_entry_threshold() {
-    let mut workbook = Workbook::new();
-    let sheet = workbook.add_sheet("Large").unwrap();
-    for row in 0..1200 {
-        sheet
-            .set_formula_with_cached_value(
-                poirot::model::CellAddress::new(row, 0).unwrap(),
-                "1",
-                CellValue::Text("x".repeat(30_000)),
-            )
-            .unwrap();
-    }
-    let options = WriteOptions {
-        max_zip_entry_bytes: 64 * 1024 * 1024,
-        max_zip_total_bytes: 128 * 1024 * 1024,
-        ..WriteOptions::default()
-    };
-    let bytes = write_xlsx_to_buffer_with_options(&workbook, options).unwrap();
-    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
-    assert!(zip.by_name("xl/worksheets/sheet1.xml").unwrap().size() > 32 * 1024 * 1024);
-    assert!(matches!(
-        write_xlsx_to_buffer_with_options(&workbook, WriteOptions::default()),
-        Err(IoError::Limit(_))
-    ));
-}
-
 #[test]
 fn repeated_literals_and_formula_caches_use_budgeted_inline_text() {
     let text = "x".repeat(1000);

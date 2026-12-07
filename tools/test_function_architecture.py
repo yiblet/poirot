@@ -1,11 +1,24 @@
 """Keep published boundaries and pure algorithm modules independent of workbook state."""
 from pathlib import Path
+import re
 import tomllib
 import unittest
 
 from test_coercion_architecture import production_code
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def check_workbook_independence():
+    """Check workbook and evaluator imports in the production component crates."""
+    forbidden = re.compile(
+        r"\bpoirot\s*::|\bcrate\s*::\s*(?:model|eval|calculation|cells|editing|files|snapshots|styles)\b"
+    )
+    for name in ("poirot-functions", "poirot-io", "poirot-parsing"):
+        source = ROOT / "crates" / name / "src"
+        for path in source.rglob("*.rs"):
+            if "test" not in path.name and forbidden.search(production_code(path.read_text())):
+                raise SystemExit(f"{path}: codec or algorithm imports workbook state")
 
 
 class FunctionArchitectureTests(unittest.TestCase):
@@ -34,16 +47,7 @@ class FunctionArchitectureTests(unittest.TestCase):
                             actual.add(dependency)
             self.assertLessEqual(actual, dependencies, f"{name} imports state outside its responsibility")
 
-    def test_algorithm_and_codec_modules_do_not_import_workbook_implementations(self):
-        for name in ("poirot-functions", "poirot-io", "poirot-parsing"):
-            source = ROOT / "crates" / name / "src"
-            for path in source.rglob("*.rs"):
-                if "test" in path.name:
-                    continue
-                code = production_code(path.read_text())
-                self.assertNotRegex(code, r"\bpoirot\s*::|\bcrate\s*::\s*(?:model|eval|calculation|cells|editing|files|snapshots|styles)\b", str(path))
-
-
 
 if __name__ == "__main__":
+    check_workbook_independence()
     unittest.main()
