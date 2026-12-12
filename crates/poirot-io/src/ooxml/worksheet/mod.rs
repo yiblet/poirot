@@ -7,6 +7,7 @@ mod cell_decoding;
 mod cell_encoding;
 mod cell_formula;
 mod cell_xml;
+mod conditional;
 mod row_attributes;
 mod shared;
 mod shared_import;

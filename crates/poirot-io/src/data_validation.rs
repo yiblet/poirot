@@ -13,7 +13,7 @@ pub struct DataValidation {
     pub error_style: Option<ValidationErrorStyle>,
     /// Whether blank input is accepted.
     pub allow_blank: Option<bool>,
-    /// The source showDropDown flag.
+    /// The source showDropDown flag; true suppresses the dropdown arrow in Excel.
     pub show_drop_down: Option<bool>,
     /// Whether to display an input message.
     pub show_input_message: Option<bool>,

@@ -15,7 +15,7 @@ fn invalid() -> IoError {
     ModelError::InvalidWorksheetRule.into()
 }
 
-fn flag(element: &BytesStart<'_>, name: &str) -> Result<Option<bool>, IoError> {
+pub(super) fn flag(element: &BytesStart<'_>, name: &str) -> Result<Option<bool>, IoError> {
     match attr(element, name)?.as_deref() {
         None => Ok(None),
         Some("1" | "true") => Ok(Some(true)),
@@ -24,7 +24,7 @@ fn flag(element: &BytesStart<'_>, name: &str) -> Result<Option<bool>, IoError> {
     }
 }
 
-fn unknown(element: &BytesStart<'_>, allowed: &[&str]) -> Result<bool, IoError> {
+pub(super) fn unknown(element: &BytesStart<'_>, allowed: &[&str]) -> Result<bool, IoError> {
     for attribute in element.attributes() {
         let attribute = attribute.map_err(xml)?;
         let name = attribute.key.as_ref();
@@ -42,7 +42,7 @@ fn text_attr(element: &BytesStart<'_>, name: &str) -> Result<Option<String>, IoE
 }
 
 /// Visit known-namespace children and flag foreign extensions that cannot round-trip.
-fn children<'a>(
+pub(super) fn children<'a>(
     reader: &mut NsReader<&'a [u8]>,
     foreign: &mut bool,
     mut visit: impl FnMut(&mut NsReader<&'a [u8]>, BytesStart<'a>) -> Result<(), IoError>,
@@ -61,6 +61,41 @@ fn children<'a>(
             _ => {}
         }
     }
+}
+
+/// Decode ordered inclusive worksheet rectangles from an OOXML sqref.
+pub(super) fn ranges(value: &str) -> Result<Vec<WorksheetRange>, IoError> {
+    let mut ranges = Vec::new();
+    for range in value.split_whitespace() {
+        let (first, last) = range.split_once(':').unwrap_or((range, range));
+        ranges.try_reserve(1).map_err(|source| {
+            IoError::Allocation(crate::AllocationError::WorksheetRules(source))
+        })?;
+        // SAFETY: The successful reservation covers this range.
+        ranges.push(WorksheetRange {
+            first: first.parse::<CellAddress>()?,
+            last: last.parse::<CellAddress>()?,
+        });
+    }
+    if ranges.is_empty() {
+        return Err(invalid());
+    }
+    Ok(ranges)
+}
+
+/// Format worksheet rectangles for an OOXML sqref attribute.
+pub(super) fn range_text(ranges: &[WorksheetRange]) -> String {
+    ranges
+        .iter()
+        .map(|range| {
+            if range.first == range.last {
+                range.first.to_string()
+            } else {
+                format!("{}:{}", range.first, range.last)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Read supported rules, marking any omitted features for diagnostics.
@@ -138,17 +173,7 @@ pub(super) fn read(
                 None
             }
         };
-        let mut ranges = Vec::new();
-        for range in attr(&element, "sqref")?
-            .ok_or_else(invalid)?
-            .split_whitespace()
-        {
-            let (first, last) = range.split_once(':').unwrap_or((range, range));
-            ranges.push(WorksheetRange {
-                first: first.parse::<CellAddress>()?,
-                last: last.parse::<CellAddress>()?,
-            });
-        }
+        let ranges = ranges(&attr(&element, "sqref")?.ok_or_else(invalid)?)?;
         let mut rule = DataValidation {
             ranges,
             kind,
@@ -189,6 +214,10 @@ pub(super) fn read(
         if lost {
             *omitted = true;
         } else {
+            output.try_reserve(1).map_err(|source| {
+                IoError::Allocation(crate::AllocationError::WorksheetRules(source))
+            })?;
+            // SAFETY: The successful reservation covers this validation rule.
             output.push(rule);
         }
         Ok(())
@@ -223,18 +252,7 @@ pub(super) fn write(
     for rule in rules {
         rule.validate()?;
         let mut node = BytesStart::new("dataValidation");
-        let ranges = rule
-            .ranges
-            .iter()
-            .map(|range| {
-                if range.first == range.last {
-                    range.first.to_string()
-                } else {
-                    format!("{}:{}", range.first, range.last)
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
+        let ranges = range_text(&rule.ranges);
         node.push_attribute(("sqref", ranges.as_str()));
         if let Some(kind) = rule.kind {
             node.push_attribute((
@@ -300,7 +318,8 @@ pub(super) fn write(
         for (name, formula) in [("formula1", &rule.formula1), ("formula2", &rule.formula2)] {
             if let Some(formula) = formula {
                 write_event(writer, Event::Start(BytesStart::new(name)))?;
-                write_event(writer, Event::Text(BytesText::new(formula)))?;
+                let formula = crate::ooxml::formula::stored_formula(formula)?;
+                write_event(writer, Event::Text(BytesText::new(&formula)))?;
                 write_event(writer, Event::End(BytesEnd::new(name)))?;
             }
         }

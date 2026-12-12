@@ -72,10 +72,10 @@
 //! `WorkbookRecord::Layout`. Sources return them from `SheetSource::layout`.
 //! Worksheet-level filters are represented by `WorkbookRecord::AutoFilter` and
 //! `SheetSource::auto_filter`.
-//! Worksheet validation rules are represented by `WorkbookRecord::Rules` and
-//! `SheetSource::rules`.
+//! Worksheet validation and supported conditional rules use `WorkbookRecord::Rules`
+//! and `SheetSource::rules`.
 //!
-//! Charts, drawings, macros, conditional formatting, gradient fills, diagonal borders,
+//! Charts, drawings, macros, unsupported conditional formatting, gradient fills, diagonal borders,
 //! row/column style inheritance and unknown formula attributes are not preserved.
 //! Layout rendering is outside this crate's scope. BIFF8 XLS import supports
 //! sparse records, names, formula tokens and exact strings, but does not recover number

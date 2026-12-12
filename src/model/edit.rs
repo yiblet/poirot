@@ -18,6 +18,29 @@ pub enum FormulaSource {
         /// Defined-name index in workbook source order.
         index: usize,
     },
+    /// First formula of a worksheet validation rule.
+    ValidationFirst {
+        /// Zero-based worksheet index.
+        sheet: usize,
+        /// Validation index within the worksheet.
+        index: usize,
+    },
+    /// Second formula of a worksheet validation rule.
+    ValidationSecond {
+        /// Zero-based worksheet index.
+        sheet: usize,
+        /// Validation index within the worksheet.
+        index: usize,
+    },
+    /// Formula of a worksheet conditional-format rule.
+    ConditionalRule {
+        /// Zero-based worksheet index.
+        sheet: usize,
+        /// Conditional-format index within the worksheet.
+        format: usize,
+        /// Rule index within the conditional format.
+        rule: usize,
+    },
     /// Formula definition used to fill a worksheet table column.
     CalculatedColumn {
         /// Zero-based worksheet index.
@@ -39,6 +62,34 @@ impl FormulaSource {
                 .formula
                 .as_deref(),
             Self::DefinedName { index } => Some(&workbook.named_ranges.get(index)?.formula),
+            Self::ValidationFirst { sheet, index } => workbook
+                .sheet(sheet)?
+                .rules()?
+                .validations
+                .get(index)?
+                .formula1
+                .as_deref(),
+            Self::ValidationSecond { sheet, index } => workbook
+                .sheet(sheet)?
+                .rules()?
+                .validations
+                .get(index)?
+                .formula2
+                .as_deref(),
+            Self::ConditionalRule {
+                sheet,
+                format,
+                rule,
+            } => Some(
+                &workbook
+                    .sheet(sheet)?
+                    .rules()?
+                    .conditional_formats
+                    .get(format)?
+                    .rules
+                    .get(rule)?
+                    .formula,
+            ),
             Self::CalculatedColumn {
                 sheet,
                 table,
@@ -55,6 +106,50 @@ impl FormulaSource {
                     .text,
             ),
         }
+    }
+    /// Borrow mutable rule formula text, copying shared rule storage on write.
+    pub(crate) fn rule_formula_mut<'a>(
+        &self,
+        workbook: &'a mut Workbook,
+    ) -> Option<&'a mut String> {
+        match *self {
+            Self::ValidationFirst { sheet, index } => {
+                std::sync::Arc::make_mut(workbook.sheet_mut(sheet)?.rules.as_mut()?)
+                    .validations
+                    .get_mut(index)?
+                    .formula1
+                    .as_mut()
+            }
+            Self::ValidationSecond { sheet, index } => {
+                std::sync::Arc::make_mut(workbook.sheet_mut(sheet)?.rules.as_mut()?)
+                    .validations
+                    .get_mut(index)?
+                    .formula2
+                    .as_mut()
+            }
+            Self::ConditionalRule {
+                sheet,
+                format,
+                rule,
+            } => Some(
+                &mut std::sync::Arc::make_mut(workbook.sheet_mut(sheet)?.rules.as_mut()?)
+                    .conditional_formats
+                    .get_mut(format)?
+                    .rules
+                    .get_mut(rule)?
+                    .formula,
+            ),
+            _ => None,
+        }
+    }
+    /// Whether this location stores worksheet-rule syntax.
+    pub(crate) fn is_rule(&self) -> bool {
+        matches!(
+            self,
+            Self::ValidationFirst { .. }
+                | Self::ValidationSecond { .. }
+                | Self::ConditionalRule { .. }
+        )
     }
 }
 
@@ -108,7 +203,14 @@ impl RenameSheetPlan {
                     target: edit.source.clone(),
                 });
             }
-            if normalize_formula(edit.replacement.clone())? != edit.replacement {
+            let checked = if edit.source.is_rule() {
+                edit.replacement
+                    .strip_prefix('=')
+                    .unwrap_or(&edit.replacement)
+            } else {
+                &edit.replacement
+            };
+            if normalize_formula(checked.to_owned())? != checked {
                 return Err(ModelError::UnnormalizedFormulaReplacement {
                     target: edit.source.clone(),
                 });
@@ -142,6 +244,7 @@ pub(super) fn same_source(a: &Workbook, b: &Workbook) -> bool {
         && a.sheets.iter().zip(&b.sheets).all(|(a, b)| {
             a.name == b.name
                 && a.tables() == b.tables()
+                && a.rules() == b.rules()
                 && a.cells().len() == b.cells().len()
                 && a.cells().iter().zip(b.cells()).all(|((aa, ac), (ba, bc))| {
                     aa == ba

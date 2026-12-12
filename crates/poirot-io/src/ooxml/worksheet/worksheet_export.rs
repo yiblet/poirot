@@ -130,6 +130,7 @@ impl<'a, S: SheetSource> WorksheetExport<'a, S> {
             write_merges(&mut writer, &layout.merged_ranges)?;
         }
         if let Some(rules) = self.sheet.rules() {
+            super::conditional::write(&mut writer, &rules.conditional_formats, styles)?;
             super::validation::write(&mut writer, &rules.validations)?;
         }
         crate::ooxml::package::write_table_parts(&mut writer, self.sheet.tables())?;
