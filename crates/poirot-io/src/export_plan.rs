@@ -212,6 +212,31 @@ pub fn plan_xlsx_export<W: WorkbookSource>(
             for _ in &layout.merged_ranges {
                 charge(16)?;
             }
+            for style in layout
+                .row_styles
+                .values()
+                .chain(layout.column_styles.iter().map(|span| &span.style))
+            {
+                charge(std::mem::size_of::<crate::CellStyle>())?;
+                charge(
+                    style
+                        .text_bytes()
+                        .ok_or(IoError::Limit(crate::ExportLimitError::StyleSizeOverflow))?,
+                )?;
+            }
+            for origin in layout.cell_style_origins.values() {
+                charge(
+                    std::mem::size_of::<crate::CellAddress>()
+                        + std::mem::size_of::<crate::CellStyleOrigin>(),
+                )?;
+                if let crate::CellStyleOrigin::Inherited(style) = origin {
+                    charge(
+                        style
+                            .text_bytes()
+                            .ok_or(IoError::Limit(crate::ExportLimitError::StyleSizeOverflow))?,
+                    )?;
+                }
+            }
         }
         let mut rows = crate::data::explicit_rows(sheet).peekable();
         let mut last_row = None;

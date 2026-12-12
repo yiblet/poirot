@@ -71,11 +71,11 @@ retains default style, theme bytes and the indexed palette. Colors preserve sour
 identity rather than promising resolved RGB values.
 
 XLSX retains frozen panes in the primary view, explicit row heights and
-column widths, and merged ranges. Sinks receive these as
+column widths, row and column default styles, and merged ranges. Sinks receive these as
 `WorkbookRecord::Layout`. Sources return them from `SheetSource::layout`.
 
 Charts, drawings, macros, conditional formatting, gradient fills, diagonal borders,
-row/column style inheritance and unknown formula attributes are not preserved.
+and unknown formula attributes are not preserved.
 Layout rendering is outside this crate's scope. BIFF8 XLS import supports
 sparse records, names, formula tokens and exact strings, but does not recover number
 formats or visual styles; unsupported formula token families retain saved values

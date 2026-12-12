@@ -178,11 +178,61 @@ impl Worksheet {
     }
 
     /// Replace sparse layout. Rows with explicit heights acquire row presence.
-    pub fn set_layout(&mut self, layout: WorksheetLayout) -> Result<(), ModelError> {
+    pub fn set_layout(&mut self, mut layout: WorksheetLayout) -> Result<(), ModelError> {
         layout.validate()?;
+        // Retain known explicit assignments and classify previously unmarked cells.
+        if let Some(previous) = &self.layout {
+            for (&address, origin) in &previous.cell_style_origins {
+                layout
+                    .cell_style_origins
+                    .entry(address)
+                    .or_insert_with(|| origin.clone());
+            }
+        }
+        for (&address, cell) in self.cells() {
+            if layout.range_style(address).is_some() {
+                layout.cell_style_origins.entry(address).or_insert_with(|| {
+                    if cell.style == CellStyle::default() {
+                        crate::model::CellStyleOrigin::Inherited(cell.style.clone())
+                    } else {
+                        crate::model::CellStyleOrigin::Explicit
+                    }
+                });
+            }
+        }
         self.rows.extend(layout.row_heights.keys().copied());
+        self.rows.extend(layout.row_styles.keys().copied());
         self.layout = (!layout.is_empty()).then(|| Arc::new(layout));
         Ok(())
+    }
+
+    /// Read the cell, row or column style at a coordinate; `None` selects the workbook default.
+    /// Explicit cell styles take precedence over row defaults, then column defaults.
+    pub fn effective_style<A>(&self, address: A) -> Result<Option<&CellStyle>, ModelError>
+    where
+        A: TryInto<CellAddress>,
+        A::Error: Into<ModelError>,
+    {
+        let address = address.try_into().map_err(Into::into)?;
+        address.validate()?;
+        let layout = self.layout();
+        let cell = self.get_validated(address);
+        let inherited = match (
+            layout.and_then(|layout| layout.cell_style_origins.get(&address)),
+            cell,
+        ) {
+            (Some(crate::model::CellStyleOrigin::Inherited(original)), Some(cell)) => {
+                original == &cell.style
+            }
+            _ => false,
+        };
+        if !inherited && let Some(cell) = cell {
+            return Ok(Some(&cell.style));
+        }
+        if let Some(style) = layout.and_then(|layout| layout.range_style(address)) {
+            return Ok(Some(style));
+        }
+        Ok(cell.map(|cell| &cell.style))
     }
 
     /// Borrow the coordinate-ordered view of stored cells.
@@ -240,7 +290,16 @@ impl Worksheet {
         let address = address.try_into().map_err(Into::into)?;
         address.validate()?;
         self.validate_cell_replacement(address, Some(&cell))?;
-        self.set_imported(address, cell)
+        let origin = self.replacement_style_origin(address, &cell).or_else(|| {
+            self.layout()
+                .and_then(|layout| layout.cell_style_origins.get(&address))
+                .cloned()
+        });
+        let previous = self.set_imported(address, cell)?;
+        if let Some(origin) = origin {
+            self.record_style_origin(address, origin);
+        }
+        Ok(previous)
     }
 
     /// Check authored replacement content before any cell or spill mutation.
@@ -275,6 +334,58 @@ impl Worksheet {
         }
         cell.validate_shared_formula()?;
         Ok(self.store_validated(address, cell))
+    }
+
+    /// Track whether an authored cell overrides an applicable range default.
+    pub(super) fn record_style_origin(
+        &mut self,
+        address: CellAddress,
+        origin: crate::model::CellStyleOrigin,
+    ) {
+        let keep = self
+            .layout()
+            .is_some_and(|layout| layout.range_style(address).is_some())
+            || matches!(&origin, crate::model::CellStyleOrigin::Inherited(style) if *style != CellStyle::default())
+            || matches!(origin, crate::model::CellStyleOrigin::Explicit)
+                && self
+                    .get_validated(address)
+                    .is_some_and(|cell| cell.style == CellStyle::default());
+        if !keep {
+            self.clear_style_origin(address);
+            return;
+        }
+        let layout = self
+            .layout
+            .get_or_insert_with(|| Arc::new(WorksheetLayout::default()));
+        Arc::make_mut(layout)
+            .cell_style_origins
+            .insert(address, origin);
+    }
+
+    /// Classify changed styles while leaving content-only replacements unchanged.
+    pub(super) fn replacement_style_origin(
+        &self,
+        address: CellAddress,
+        cell: &Cell,
+    ) -> Option<crate::model::CellStyleOrigin> {
+        match self.get_validated(address) {
+            Some(previous) if previous.style == cell.style => None,
+            None if cell.style == CellStyle::default() => {
+                Some(crate::model::CellStyleOrigin::Inherited(cell.style.clone()))
+            }
+            _ => Some(crate::model::CellStyleOrigin::Explicit),
+        }
+    }
+
+    /// Drop provenance when a cell is removed.
+    pub(super) fn clear_style_origin(&mut self, address: CellAddress) {
+        if let Some(layout) = &mut self.layout {
+            let layout = Arc::make_mut(layout);
+            layout.cell_style_origins.remove(&address);
+            if layout.is_empty() {
+                self.layout = None;
+            }
+        }
     }
 
     /// Store an already validated authored cell through normal spill and row handling.
@@ -322,6 +433,7 @@ impl Worksheet {
             );
         }
         self.rows.insert(address.row);
+        self.record_style_origin(address, crate::model::CellStyleOrigin::Explicit);
         Ok(())
     }
     /// Store a literal value and clear any formula at this address, retaining its style.
@@ -347,6 +459,10 @@ impl Worksheet {
         self.invalidate_cell_array(address);
         self.rows.insert(address.row);
         if self.get_validated(address).is_none() {
+            self.record_style_origin(
+                address,
+                crate::model::CellStyleOrigin::Inherited(CellStyle::default()),
+            );
             self.cells.insert(address, Cell::default());
         }
         let cell = self
@@ -405,6 +521,10 @@ impl Worksheet {
         self.invalidate_cell_array(address);
         self.rows.insert(address.row);
         if self.get_validated(address).is_none() {
+            self.record_style_origin(
+                address,
+                crate::model::CellStyleOrigin::Inherited(CellStyle::default()),
+            );
             self.cells.insert(address, Cell::default());
         }
         let cell = self
@@ -426,6 +546,7 @@ impl Worksheet {
         address.validate()?;
         self.reject_table_header_edit(address)?;
         self.invalidate_cell_array(address);
+        self.clear_style_origin(address);
         Ok(self.cells.remove(&address))
     }
 }
@@ -680,6 +801,7 @@ impl Worksheet {
                 }
                 None => {
                     self.cells.remove(&child);
+                    self.clear_style_origin(child);
                 }
             }
         }
@@ -772,6 +894,15 @@ impl Worksheet {
         cell: Cell,
         source: Option<Cell>,
     ) {
+        if self.layout().is_some_and(|layout| {
+            layout.range_style(address).is_some()
+                && !layout.cell_style_origins.contains_key(&address)
+        }) {
+            self.record_style_origin(
+                address,
+                crate::model::CellStyleOrigin::Inherited(cell.style.clone()),
+            );
+        }
         self.rows.insert(address.row);
         self.cells.insert(address, cell);
         self.spill_cache

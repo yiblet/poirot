@@ -347,7 +347,7 @@ fn source_and_generated_xml_limits_refuse_styles_and_theme() {
     }
 }
 #[test]
-fn unsupported_styles_and_row_column_inheritance_warn_without_grid_expansion() {
+fn unsupported_styles_warn_while_range_styles_remain_sparse() {
     let styles = STYLES
         .replace(
             "<colors>",
@@ -365,14 +365,12 @@ fn unsupported_styles_and_row_column_inheritance_warn_without_grid_expansion() {
         read_workbook_bytes::<poirot::model::Workbook>(&fixture(&styles, &sheet, THEME)).unwrap();
     assert_eq!(book.sheet(0).unwrap().cells().len(), 5);
     let warnings = &book.file_metadata.as_ref().unwrap().import_warnings;
-    for text in [
-        "gradientFill",
-        "diagonal",
-        "start",
-        "cellStyles",
-        "extLst",
-        "row/column style inheritance",
-    ] {
+    assert!(
+        !warnings
+            .iter()
+            .any(|warning| warning.detail.contains("row/column style inheritance"))
+    );
+    for text in ["gradientFill", "diagonal", "start", "cellStyles", "extLst"] {
         assert!(warnings.iter().any(|w| w.detail.contains(text)), "{text}");
     }
 }
@@ -527,4 +525,480 @@ fn equal_components_with_distinct_source_ids_share_visuals() {
         aligned.visual.as_ref().unwrap().alignment,
         Some(Alignment::default())
     );
+}
+
+#[test]
+fn row_column_defaults_and_explicit_styles_survive_xlsx_edits() {
+    // Hand-authored OOXML: row s applies only with customFormat=1; a cell's
+    // explicit s overrides row and column defaults. See ISO 29500 row and col:
+    // https://c-rex.net/samples/ooxml/e1/Part4/OOXML_P4_DOCX_row_topic_ID0EIKD5.html
+    // https://webapp.docx4java.org/OnlineDemo/ecma376/SpreadsheetML/col.html
+    // Row-over-column precedence is also described in the Excel format guide:
+    // https://www.openoffice.org/sc/excelfileformat.pdf#page=89
+    let sheet = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cols><col min="2" max="2" width="12" customWidth="1" style="1"/></cols><sheetData><row r="3" s="2" customFormat="1"><c r="A3"><v>1</v></c><c r="B3" s="0"><v>2</v></c><c r="C3" s="1"><v>3</v></c></row></sheetData></worksheet>"#;
+    let mut book = read_workbook_bytes::<Workbook>(&fixture(STYLES, sheet, THEME)).unwrap();
+    let default_style = book.style_context.default_style().clone();
+    let layout = book.sheet(0).unwrap().layout().unwrap();
+    assert_eq!(layout.column_styles.len(), 1);
+    assert_eq!(layout.column_styles[0].first, 1);
+    assert_eq!(layout.row_styles.len(), 1);
+    assert!(
+        layout.cell_style_origins.get(&"B3".parse().unwrap()) == Some(&CellStyleOrigin::Explicit)
+    );
+    assert_eq!(
+        layout.cell_style_origins.get(&"A3".parse().unwrap()),
+        Some(&CellStyleOrigin::Inherited(default_style.clone()))
+    );
+    let row_style = layout.row_styles[&2].clone();
+    let column_style = layout.column_styles[0].style.clone();
+    let sheet = book.sheet_mut(0).unwrap();
+    sheet.set_value("B4", 7.).unwrap();
+    sheet.set_value("D3", 9.).unwrap();
+    sheet.set_style("E3", CellStyle::default()).unwrap();
+    sheet.set_value("B3", 20.).unwrap();
+    sheet.set_formula("E3", "2+3").unwrap();
+    sheet.remove("C3").unwrap();
+    sheet.set_value("C3", 33.).unwrap();
+    assert_eq!(sheet.effective_style("C3").unwrap(), Some(&row_style));
+    assert_eq!(sheet.effective_style("B4").unwrap(), Some(&column_style));
+    assert_eq!(sheet.effective_style("D3").unwrap(), Some(&row_style));
+    assert_eq!(sheet.effective_style("B3").unwrap(), Some(&default_style));
+    let snapshot = book.save_snapshot().to_buffer().unwrap();
+    let snapshot_book = Workbook::restore_snapshot()
+        .from_bytes(&snapshot)
+        .unwrap()
+        .into_evaluation(Default::default())
+        .unwrap()
+        .evaluation
+        .into_workbook();
+    assert_eq!(
+        snapshot_book.sheet(0).unwrap().layout(),
+        book.sheet(0).unwrap().layout()
+    );
+    assert_eq!(
+        snapshot_book
+            .sheet(0)
+            .unwrap()
+            .effective_style("B4")
+            .unwrap(),
+        Some(&column_style)
+    );
+    assert_eq!(
+        snapshot_book
+            .sheet(0)
+            .unwrap()
+            .effective_style("D3")
+            .unwrap(),
+        Some(&row_style)
+    );
+    let output = write_xlsx_to_buffer(&book).unwrap();
+    let xml = part(&output, "xl/worksheets/sheet1.xml");
+    assert!(
+        xml.contains(r#"<col min="2" max="2" width="12" customWidth="1" style="2"/>"#),
+        "{xml}"
+    );
+    assert!(
+        xml.contains(r#"<row r="3" s="1" customFormat="1">"#),
+        "{xml}"
+    );
+    assert!(xml.contains(r#"<c r="B3" s="0">"#), "{xml}");
+    assert!(xml.contains(r#"<c r="E3" s="3">"#), "{xml}");
+    assert!(xml.contains(r#"<c r="B4">"#), "{xml}");
+    assert!(xml.contains(r#"<c r="D3">"#), "{xml}");
+    let reopened = read_workbook_bytes::<Workbook>(&output).unwrap();
+    let layout = reopened.sheet(0).unwrap().layout().unwrap();
+    assert_eq!(layout.row_styles[&2], row_style);
+    assert_eq!(layout.column_styles[0].style, column_style);
+    for at in ["A3", "B4", "D3"] {
+        assert!(
+            layout.cell_style_origins.get(&at.parse().unwrap())
+                == Some(&CellStyleOrigin::Inherited(default_style.clone())),
+            "{at}"
+        );
+    }
+    for at in ["B3", "E3"] {
+        assert!(
+            layout.cell_style_origins.get(&at.parse().unwrap()) == Some(&CellStyleOrigin::Explicit),
+            "{at}"
+        );
+    }
+}
+
+#[test]
+fn inherited_styles_validate_indices_and_row_custom_format() {
+    for sheet in [
+        r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cols><col min="2" max="2" style="999"/></cols><sheetData/></worksheet>"#,
+        r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="3" s="999" customFormat="1"/></sheetData></worksheet>"#,
+    ] {
+        assert!(read_workbook_bytes::<Workbook>(&fixture(STYLES, sheet, THEME)).is_err());
+    }
+    let sheet = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="3" s="1" customFormat="0"><c r="A3"><v>1</v></c></row></sheetData></worksheet>"#;
+    let book = read_workbook_bytes::<Workbook>(&fixture(STYLES, sheet, THEME)).unwrap();
+    assert!(
+        book.sheet(0)
+            .unwrap()
+            .layout()
+            .is_none_or(|layout| layout.row_styles.is_empty())
+    );
+}
+
+#[test]
+fn overlapping_width_and_style_spans_round_trip_without_flattening() {
+    let mut book = Workbook::new();
+    let sheet = book.add_sheet("Data").unwrap();
+    let style = CellStyle {
+        number_format: Some("0.00".into()),
+        ..Default::default()
+    };
+    sheet
+        .set_layout(WorksheetLayout {
+            column_widths: vec![ColumnWidth::new(0, 3, 15.).unwrap()],
+            column_styles: vec![ColumnStyle {
+                first: 1,
+                last: 2,
+                style: style.clone(),
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+    sheet.set_value("B2", 12.).unwrap();
+    let bytes = write_xlsx_to_buffer(&book).unwrap();
+    let xml = part(&bytes, "xl/worksheets/sheet1.xml");
+    assert!(
+        xml.contains(r#"<col min="1" max="1" width="15" customWidth="1"/>"#),
+        "{xml}"
+    );
+    assert!(
+        xml.contains(r#"<col min="2" max="3" width="15" customWidth="1" style="1"/>"#),
+        "{xml}"
+    );
+    let reopened = read_workbook_bytes::<Workbook>(&bytes).unwrap();
+    let sheet = reopened.sheet(0).unwrap();
+    assert_eq!(
+        sheet.layout().unwrap().column_widths,
+        [ColumnWidth::new(0, 3, 15.).unwrap()]
+    );
+    assert_eq!(sheet.effective_style("B2").unwrap(), Some(&style));
+}
+
+#[test]
+fn range_styles_are_counted_in_clone_footprint() {
+    use poirot::model::clone_footprint::CloneFootprint;
+    let mut book = Workbook::new();
+    book.add_sheet("Data").unwrap();
+    let before = CloneFootprint::measure(&book).unwrap();
+    let style = CellStyle {
+        number_format: Some("0.000".into()),
+        ..Default::default()
+    };
+    book.sheet_mut(0)
+        .unwrap()
+        .set_layout(WorksheetLayout {
+            row_styles: [(2, style.clone())].into(),
+            column_styles: vec![ColumnStyle {
+                first: 1,
+                last: 1,
+                style,
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(
+        CloneFootprint::measure(&book).unwrap().text_bytes,
+        before.text_bytes + 10
+    );
+}
+
+#[test]
+fn style_origins_follow_edits_mutable_access_and_row_removal() {
+    use poirot::model::CellStyleOrigin;
+    let mut book = Workbook::new();
+    let column = CellStyle {
+        number_format: Some("0.0".into()),
+        ..Default::default()
+    };
+    let row = CellStyle {
+        number_format: Some("0.00".into()),
+        ..Default::default()
+    };
+    let explicit = CellStyle {
+        number_format: Some("0.000".into()),
+        ..Default::default()
+    };
+    let sheet = book.add_sheet("Data").unwrap();
+    sheet.set_value("B1", 1.).unwrap();
+    sheet.set_value("B2", 2.).unwrap();
+    sheet.set_style("B2", CellStyle::default()).unwrap();
+    sheet
+        .set_layout(WorksheetLayout {
+            row_styles: [(2, row.clone())].into(),
+            column_styles: vec![ColumnStyle {
+                first: 1,
+                last: 1,
+                style: column.clone(),
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(sheet.effective_style("B1").unwrap(), Some(&column));
+    assert_eq!(
+        sheet.effective_style("B2").unwrap(),
+        Some(&CellStyle::default())
+    );
+    let _ = sheet.get_mut("B1").unwrap().unwrap();
+    assert_eq!(sheet.effective_style("B1").unwrap(), Some(&column));
+    sheet.get_mut("B1").unwrap().unwrap().style = explicit.clone();
+    sheet.set_value("B3", 3.).unwrap();
+    sheet.row_mut(2).unwrap().get_mut(1).unwrap().unwrap().style = explicit.clone();
+    assert_eq!(sheet.effective_style("B1").unwrap(), Some(&explicit));
+    assert_eq!(sheet.effective_style("B3").unwrap(), Some(&explicit));
+    book.replace_cells([
+        (0, "B1".parse().unwrap(), Some(Cell::new(7.))),
+        (0, "B2".parse().unwrap(), None),
+    ])
+    .unwrap();
+    let sheet = book.sheet_mut(0).unwrap();
+    assert_eq!(
+        sheet.effective_style("B1").unwrap(),
+        Some(&CellStyle::default())
+    );
+    assert_eq!(sheet.effective_style("B2").unwrap(), Some(&column));
+    assert!(
+        !sheet
+            .layout()
+            .unwrap()
+            .cell_style_origins
+            .contains_key(&"B2".parse().unwrap())
+    );
+    assert!(sheet.remove_row(2).unwrap());
+    assert!(!sheet.layout().unwrap().row_styles.contains_key(&2));
+    assert!(
+        !sheet
+            .layout()
+            .unwrap()
+            .cell_style_origins
+            .keys()
+            .any(|at| at.row == 2)
+    );
+    assert_eq!(
+        sheet
+            .layout()
+            .unwrap()
+            .cell_style_origins
+            .get(&"B1".parse().unwrap()),
+        Some(&CellStyleOrigin::Explicit)
+    );
+    let reopened = read_workbook_bytes::<Workbook>(&write_xlsx_to_buffer(&book).unwrap()).unwrap();
+    let sheet = reopened.sheet(0).unwrap();
+    assert_eq!(
+        sheet.effective_style("B1").unwrap(),
+        Some(&CellStyle::default())
+    );
+    assert_eq!(sheet.effective_style("B2").unwrap(), Some(&column));
+    assert!(sheet.row(2).is_none());
+}
+
+#[test]
+fn spill_children_inherit_column_style_after_reopen() {
+    let mut book = Workbook::new();
+    let sheet = book.add_sheet("Data").unwrap();
+    let style = CellStyle {
+        number_format: Some("0.00".into()),
+        ..Default::default()
+    };
+    sheet
+        .set_layout(WorksheetLayout {
+            column_styles: vec![ColumnStyle {
+                first: 1,
+                last: 1,
+                style: style.clone(),
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+    sheet.set_formula("B1", "SEQUENCE(2)").unwrap();
+    book.recalculate().unwrap();
+    assert_eq!(
+        book.sheet(0).unwrap().effective_style("B2").unwrap(),
+        Some(&style)
+    );
+    let output = write_xlsx_to_buffer(&book).unwrap();
+    let reopened = read_workbook_bytes::<Workbook>(&output).unwrap();
+    assert_eq!(
+        reopened.sheet(0).unwrap().effective_style("B2").unwrap(),
+        Some(&style)
+    );
+}
+
+#[test]
+fn sparse_column_style_lookup_finds_spans_at_boundaries() {
+    let styles: Vec<_> = (0..1000)
+        .map(|index| ColumnStyle {
+            first: index * 2,
+            last: index * 2,
+            style: CellStyle {
+                number_format: Some(format!("0.{index}").into()),
+                ..Default::default()
+            },
+        })
+        .collect();
+    let layout = WorksheetLayout {
+        column_styles: styles,
+        ..Default::default()
+    };
+    layout.validate().unwrap();
+    for index in 0..1000 {
+        assert_eq!(
+            layout
+                .column_style(index * 2)
+                .unwrap()
+                .number_format
+                .as_deref(),
+            Some(format!("0.{index}").as_str())
+        );
+        assert!(layout.column_style(index * 2 + 1).is_none());
+    }
+}
+
+#[test]
+fn ordinary_cells_do_not_create_range_style_layout_on_reopen() {
+    let mut book = Workbook::new();
+    let sheet = book.add_sheet("Data").unwrap();
+    sheet.set_value("A1", 3.).unwrap();
+    sheet.set_value("B1", 4.).unwrap();
+    sheet
+        .set_style(
+            "B1",
+            CellStyle {
+                number_format: Some("0.00".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let reopened = read_workbook_bytes::<Workbook>(&write_xlsx_to_buffer(&book).unwrap()).unwrap();
+    assert!(reopened.sheet(0).unwrap().layout().is_none());
+}
+
+#[test]
+fn implicit_nonstandard_default_and_explicit_equal_xf_remain_distinct() {
+    let styles = r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="201" formatCode="0.000"/></numFmts><fonts count="1"><font/></fonts><fills count="1"><fill><patternFill patternType="none"/></fill></fills><borders count="1"><border/></borders><cellXfs count="2"><xf numFmtId="201"/><xf numFmtId="201"/></cellXfs></styleSheet>"#;
+    let sheet = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1"><v>1</v></c><c r="B1" s="1"><v>2</v></c></row></sheetData></worksheet>"#;
+    let mut book = read_workbook_bytes::<Workbook>(&fixture(styles, sheet, THEME)).unwrap();
+    let default_style = book.style_context.default_style().clone();
+    assert_ne!(default_style, CellStyle::default());
+    let row_style = CellStyle {
+        number_format: Some("0.00".into()),
+        ..Default::default()
+    };
+    let mut edited = book.sheet(0).unwrap().get("A1").unwrap().unwrap().clone();
+    edited.value = 7.0.into();
+    book.sheet_mut(0)
+        .unwrap()
+        .set("A1", edited.clone())
+        .unwrap();
+    edited.value = 8.0.into();
+    book.replace_cells([(0, "A1".parse().unwrap(), Some(edited))])
+        .unwrap();
+    book.sheet_mut(0)
+        .unwrap()
+        .set_layout(WorksheetLayout {
+            row_styles: [(0, row_style.clone())].into(),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(
+        book.sheet(0).unwrap().effective_style("A1").unwrap(),
+        Some(&row_style)
+    );
+    assert_eq!(
+        book.sheet(0).unwrap().effective_style("B1").unwrap(),
+        Some(&default_style)
+    );
+    let bytes = write_xlsx_to_buffer(&book).unwrap();
+    let xml = part(&bytes, "xl/worksheets/sheet1.xml");
+    assert!(xml.contains(r#"<c r="A1">"#), "{xml}");
+    assert!(xml.contains(r#"<c r="B1" s="0">"#), "{xml}");
+    let reopened = read_workbook_bytes::<Workbook>(&bytes).unwrap();
+    assert_eq!(
+        reopened.sheet(0).unwrap().effective_style("A1").unwrap(),
+        Some(&row_style)
+    );
+    assert_eq!(
+        reopened.sheet(0).unwrap().effective_style("B1").unwrap(),
+        Some(&default_style)
+    );
+}
+
+#[test]
+fn removing_last_explicit_style_clears_empty_layout() {
+    let mut book = Workbook::new();
+    let sheet = book.add_sheet("Data").unwrap();
+    sheet.set_value("A1", 4.).unwrap();
+    sheet.set_style("A1", CellStyle::default()).unwrap();
+    assert!(sheet.layout().is_some());
+    sheet.remove("A1").unwrap();
+    assert!(sheet.layout().is_none());
+    let restored = Workbook::restore_snapshot()
+        .from_bytes(&book.save_snapshot().to_buffer().unwrap())
+        .unwrap()
+        .into_evaluation(Default::default())
+        .unwrap()
+        .evaluation
+        .into_workbook();
+    assert_eq!(restored, book);
+}
+
+#[test]
+fn replacing_fixed_array_child_keeps_inherited_column_style() {
+    for batch in [false, true] {
+        let mut book = Workbook::new();
+        let sheet = book.add_sheet("Data").unwrap();
+        let style = CellStyle {
+            number_format: Some("0.00".into()),
+            ..Default::default()
+        };
+        sheet
+            .set_layout(WorksheetLayout {
+                column_styles: vec![ColumnStyle {
+                    first: 1,
+                    last: 1,
+                    style: style.clone(),
+                }],
+                ..Default::default()
+            })
+            .unwrap();
+        sheet.set_formula("B1", "{1;2}").unwrap();
+        sheet
+            .set_array_formula_extent(
+                "B1".parse().unwrap(),
+                "B2".parse().unwrap(),
+                "{1;2}",
+                poirot::model::ArrayFormulaKind::Fixed,
+            )
+            .unwrap();
+        sheet
+            .set_spill_cached_value(
+                "B2".parse().unwrap(),
+                "B1".parse().unwrap(),
+                "{1;2}",
+                2.0.into(),
+            )
+            .unwrap();
+        if batch {
+            book.replace_cells([(0, "B2".parse().unwrap(), Some(Cell::new(9.)))])
+                .unwrap();
+        } else {
+            book.sheet_mut(0).unwrap().set("B2", Cell::new(9.)).unwrap();
+        }
+        assert_eq!(
+            book.sheet(0).unwrap().effective_style("B2").unwrap(),
+            Some(&style)
+        );
+        let reopened =
+            read_workbook_bytes::<Workbook>(&write_xlsx_to_buffer(&book).unwrap()).unwrap();
+        assert_eq!(
+            reopened.sheet(0).unwrap().effective_style("B2").unwrap(),
+            Some(&style)
+        );
+    }
 }

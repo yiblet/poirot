@@ -1,7 +1,7 @@
 use super::sheet_source::SheetSource;
 use crate::{RowHeight, RowVisibility};
 
-/// Merge row presence and height-only rows without expanding the worksheet.
+/// Merge row presence, height and style records without expanding the worksheet.
 pub(crate) fn explicit_rows(
     sheet: &impl SheetSource,
 ) -> impl Iterator<Item = (u32, RowVisibility, Option<RowHeight>)> {
@@ -11,14 +11,17 @@ pub(crate) fn explicit_rows(
         .into_iter()
         .flat_map(|layout| layout.row_heights.iter())
         .peekable();
+    let mut styles = sheet
+        .layout()
+        .into_iter()
+        .flat_map(|layout| layout.row_styles.keys())
+        .peekable();
     std::iter::from_fn(move || {
         let row = rows.peek().map(|(row, _)| *row);
         let height_row = heights.peek().map(|(row, _)| **row);
-        let index = match (row, height_row) {
-            (Some(row), Some(height_row)) => row.min(height_row),
-            (Some(row), None) | (None, Some(row)) => row,
-            (None, None) => return None,
-        };
+        let style_row = styles.peek().map(|row| **row);
+        let index = [row, height_row, style_row].into_iter().flatten().min()?;
+        let _ = styles.next_if(|row| **row == index);
         let visibility = rows
             .next_if(|(row, _)| *row == index)
             .map(|(_, visibility)| visibility)

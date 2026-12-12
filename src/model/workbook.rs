@@ -522,6 +522,19 @@ impl Workbook {
             // SAFETY: Each index was checked against self.sheets.len() above. No sheets
             // are added or removed between validation and this lookup.
             let sheet = &mut self.sheets[index];
+            let replacement_origins: BTreeMap<_, _> = cells
+                .iter()
+                .filter_map(|(&address, cell)| {
+                    let cell = cell.as_ref()?;
+                    let origin = sheet.replacement_style_origin(address, cell).or_else(|| {
+                        sheet
+                            .layout()
+                            .and_then(|layout| layout.cell_style_origins.get(&address))
+                            .cloned()
+                    });
+                    origin.map(|origin| (address, origin))
+                })
+                .collect();
             let fixed_invalidated = sheet.fixed_spill_anchors_touched(&cells);
             for &anchor in cells.keys().chain(&fixed_invalidated) {
                 sheet.remove_spill_extent(anchor);
@@ -553,6 +566,7 @@ impl Workbook {
                         }
                         None => {
                             sheet.cells.remove(&child);
+                            sheet.clear_style_origin(child);
                         }
                     }
                 }
@@ -562,9 +576,13 @@ impl Workbook {
                     Some(cell) => {
                         sheet.rows.insert(address.row);
                         sheet.cells.insert(address, cell);
+                        if let Some(origin) = replacement_origins.get(&address) {
+                            sheet.record_style_origin(address, origin.clone());
+                        }
                     }
                     None => {
                         sheet.cells.remove(&address);
+                        sheet.clear_style_origin(address);
                     }
                 }
             }
