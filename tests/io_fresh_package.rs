@@ -1117,3 +1117,53 @@ fn editing_a_fixed_array_child_invalidates_the_extent_with_or_without_cached_val
         }
     }
 }
+
+#[test]
+fn enabled_iteration_is_reported_without_enabling_circular_calculation() {
+    use poirot::CellError;
+    use poirot::files::ImportDiagnosticKind;
+
+    // Locally authored OOXML: the fixed point of (x+1)/2 is 1. CT_CalcPr's
+    // iterate attribute is an XML boolean whose default is false (ECMA-376).
+    let mut source = Workbook::new();
+    source
+        .add_sheet("Data")
+        .unwrap()
+        .set_formula_with_cached_value("A1", "(A1+1)/2", 1.0.into())
+        .unwrap();
+    let original = parts(&source.save_xlsx().to_buffer().unwrap());
+    for (attribute, enabled) in [
+        ("iterate=\"1\"", true),
+        ("iterate=\"true\"", true),
+        ("iterate=\"0\"", false),
+        ("iterate=\"false\"", false),
+        ("", false),
+    ] {
+        let mut package = original.clone();
+        let xml = String::from_utf8(package["xl/workbook.xml"].clone()).unwrap();
+        package.insert(
+            "xl/workbook.xml".into(),
+            xml.replace("<calcPr ", &format!("<calcPr {attribute} "))
+                .into_bytes(),
+        );
+        let mut book = Workbook::from_bytes(&pack(package)).unwrap();
+        let warnings = &book.file_metadata.as_ref().unwrap().import_warnings;
+        assert_eq!(
+            warnings.iter().any(
+                |warning| warning.kind == ImportDiagnosticKind::RepresentationLoss
+                    && warning.detail.contains("iterative calculation")
+            ),
+            enabled,
+            "{attribute}: {warnings:?}"
+        );
+        assert_eq!(
+            book.sheet(0).unwrap().get(at("A1")).unwrap().unwrap().value,
+            CellValue::Number(1.)
+        );
+        book.recalculate().unwrap();
+        assert_eq!(
+            book.sheet(0).unwrap().get(at("A1")).unwrap().unwrap().value,
+            CellValue::Error(CellError::Ref)
+        );
+    }
+}

@@ -35,6 +35,18 @@ pub(crate) fn read_workbook_metadata(
                 };
                 reader.read_to_end(entry.name()).map_err(xml)?;
             }
+            "calcPr" => {
+                if matches!(
+                    attr(&entry, "iterate")?.as_deref().map(str::trim),
+                    Some("1" | "true")
+                ) {
+                    warnings.push(ImportDiagnostic {
+                        kind: ImportDiagnosticKind::RepresentationLoss,
+                        detail: "XLSX iterative calculation is enabled; Poirot does not preserve or perform iterative calculation".into(),
+                    });
+                }
+                reader.read_to_end(entry.name()).map_err(xml)?;
+            }
             "sheets" => children(reader, |reader, sheet| {
                 if sheet.local_name().as_ref() == "sheet" {
                     let visibility = sheet_visibility(&sheet)?;
@@ -89,9 +101,7 @@ fn read_defined_name(
         .map(|n| n.parse::<usize>().map_err(xml))
         .transpose()?;
     let formula = ns_text(reader, entry.name())?;
-    if matches!(name.as_str(), "_xlnm.Print_Area" | "_xlnm.Print_Titles")
-        || name.eq_ignore_ascii_case("_xlnm._FilterDatabase")
-    {
+    if name.eq_ignore_ascii_case("_xlnm._FilterDatabase") {
         return Ok(None);
     }
     let scope = if let Some(source_index) = scope {
