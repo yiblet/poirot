@@ -84,18 +84,20 @@ fn rename_rewrites_rules_and_keeps_opaque_list_literals() {
 
 #[test]
 fn malformed_affected_rule_aborts_atomically() {
-    let mut book = Workbook::new();
-    book.add_sheet("Data").unwrap();
-    book.add_sheet("Rules")
-        .unwrap()
-        .set_rules(WorksheetRules {
-            validations: vec![validation(Some("Data!A1+"), None)],
-            conditional_formats: vec![],
-        })
-        .unwrap();
-    let before = book.clone();
-    assert!(book.rename_sheet(0, "New").apply().is_err());
-    assert_eq!(book, before);
+    for formula in ["Data!A1+", "Data ! A1+"] {
+        let mut book = Workbook::new();
+        book.add_sheet("Data").unwrap();
+        book.add_sheet("Rules")
+            .unwrap()
+            .set_rules(WorksheetRules {
+                validations: vec![validation(Some(formula), None)],
+                conditional_formats: vec![],
+            })
+            .unwrap();
+        let before = book.clone();
+        assert!(book.rename_sheet(0, "New").apply().is_err());
+        assert_eq!(book, before);
+    }
 }
 
 #[test]
