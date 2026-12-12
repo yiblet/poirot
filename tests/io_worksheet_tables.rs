@@ -90,6 +90,27 @@ fn header_content_edits_are_rejected_without_changing_the_table_or_references() 
 }
 
 #[test]
+fn table_header_cannot_receive_a_spill_cache_child() {
+    use poirot::model::CellValue;
+
+    let bytes = rewrite_table(|xml| xml.replace(r#"ref="A1:B4""#, r#"ref="B1:C4""#));
+    let mut book = read_workbook_bytes::<Workbook>(&bytes).unwrap();
+    let sheet = book.sheet_mut(0).unwrap();
+    sheet.set_formula("A1", "SEQUENCE(1,2)").unwrap();
+    let before = sheet.clone();
+    assert!(matches!(
+        sheet.set_spill_cached_value(
+            "B1".parse().unwrap(),
+            "A1".parse().unwrap(),
+            "SEQUENCE(1,2)",
+            CellValue::Number(2.)
+        ),
+        Err(poirot_io::ModelError::TableHeaderEdit { .. })
+    ));
+    assert_eq!(*sheet, before);
+}
+
+#[test]
 fn tables_and_formula_text_round_trip_through_xlsx_and_source_snapshot() {
     let mut book = read_workbook_bytes::<Workbook>(FIXTURE).unwrap();
     let sheet = book.sheet(0).unwrap();
