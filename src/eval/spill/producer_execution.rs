@@ -134,15 +134,7 @@ impl<'s, 'a> ProducerExecution<'s, 'a> {
                     retained: true,
                 },
             );
-            if self.session.state.runtime.budget.profiling {
-                self.session.state.runtime.run_usage.external_cache_hits = self
-                    .session
-                    .state
-                    .runtime
-                    .run_usage
-                    .external_cache_hits
-                    .saturating_add(1);
-            }
+            self.session.state.runtime.record_external_result();
             if let Some(reads) = &mut self.session.reuse.overlay_reads {
                 reads.completed.insert(key);
             }
@@ -188,15 +180,7 @@ impl<'s, 'a> ProducerExecution<'s, 'a> {
         let previous = self.session.state.runtime.stack.consumer.replace(target);
         let demand = self.session.policies.root_demand();
         let previous_demand = std::mem::replace(&mut self.session.state.expression_demand, demand);
-        if self.session.state.runtime.budget.profiling {
-            self.session.state.runtime.run_usage.formula_executions = self
-                .session
-                .state
-                .runtime
-                .run_usage
-                .formula_executions
-                .saturating_add(1);
-        }
+        self.session.state.runtime.record_formula();
         let result = (|| {
             self.session
                 .state
@@ -457,15 +441,7 @@ impl<'s, 'a> ProducerExecution<'s, 'a> {
                 retained: true,
             },
         );
-        if self.session.state.runtime.budget.profiling {
-            self.session.state.runtime.run_usage.external_cache_hits = self
-                .session
-                .state
-                .runtime
-                .run_usage
-                .external_cache_hits
-                .saturating_add(1);
-        }
+        self.session.state.runtime.record_external_result();
         Ok(())
     }
 

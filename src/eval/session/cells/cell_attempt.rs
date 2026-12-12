@@ -404,14 +404,7 @@ impl CellAttempt {
                         session.policies.array_result_policy,
                     )?;
                     session.state.runtime.budget.text(formula.len())?;
-                    if session.state.runtime.budget.profiling {
-                        session.state.runtime.run_usage.formula_executions = session
-                            .state
-                            .runtime
-                            .run_usage
-                            .formula_executions
-                            .saturating_add(1);
-                    }
+                    session.state.runtime.record_formula();
                     let compiled;
                     let prepared = match session
                         .sources

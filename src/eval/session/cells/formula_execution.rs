@@ -128,44 +128,12 @@ impl<'s, 'a> FormulaExecution<'s, 'a> {
         target: EvaluationTarget,
         prepared: &PreparedFormula,
     ) -> EvalResult<CellValue> {
-        if self.session.sources.workbook.sheet(target.sheet).is_none()
-            || target.address.validate().is_err()
-        {
-            return Ok(Error(Ref));
-        }
-        let demand = self.session.policies.root_demand();
-        let previous_demand = std::mem::replace(&mut self.session.state.expression_demand, demand);
-        let previous = self.session.state.runtime.stack.consumer.replace(target);
-        self.session.state.runtime.budget.push_cell(target);
-        if self.session.state.runtime.budget.profiling {
-            self.session.state.runtime.run_usage.formula_executions = self
-                .session
-                .state
-                .runtime
-                .run_usage
-                .formula_executions
-                .saturating_add(1);
-        }
-        let result = (|| {
-            self.session
-                .state
-                .runtime
-                .budget
-                .text(prepared.source().len())?;
-            self.select_table_demand(target, prepared.may_use_table_context())?;
-            let value = self.prepared_expression(target.sheet, target.address, prepared)?;
-            let value = ResultProjection::new(self.session).finish_expression(
-                target.sheet,
-                target.address,
-                value,
-            )?;
-            Ok(value)
-        })();
-        self.session.state.runtime.budget.pop_cell();
-        self.session.state.runtime.stack.consumer = previous;
-        self.session.state.expression_demand = previous_demand;
-
-        result
+        self.root_at(target, |session| {
+            session.state.runtime.budget.text(prepared.source().len())?;
+            let mut execution = FormulaExecution::new(session);
+            execution.select_table_demand(target, prepared.may_use_table_context())?;
+            execution.prepared_expression(target.sheet, target.address, prepared)
+        })
     }
 
     /// Evaluate a worksheet formula and project its result for cell or spill admission.
@@ -215,37 +183,49 @@ impl<'s, 'a> FormulaExecution<'s, 'a> {
         }) {
             return Err(EvaluationError::StalePlan);
         }
+        self.root_at(target, |session| {
+            let program = formula.bytecode();
+            FormulaExecution::new(session)
+                .select_table_demand(target, program.typing.may_use_table_context())?;
+            Vm::new(session).run(target.sheet, target.address, program)
+        })
+    }
+
+    fn root_at(
+        &mut self,
+        target: EvaluationTarget,
+        evaluate: impl FnOnce(&mut Session<'a>) -> EvalResult<Value>,
+    ) -> EvalResult<CellValue> {
+        let demand = self.session.policies.root_demand();
+        let previous = std::mem::replace(&mut self.session.state.expression_demand, demand);
+        let result = self.at_target(target, evaluate);
+        self.session.state.expression_demand = previous;
+        result
+    }
+
+    /// Attribute an expression and its final projection to the supplied target.
+    pub(in crate::eval) fn at_target(
+        &mut self,
+        target: EvaluationTarget,
+        evaluate: impl FnOnce(&mut Session<'a>) -> EvalResult<Value>,
+    ) -> EvalResult<CellValue> {
         if self.session.sources.workbook.sheet(target.sheet).is_none()
             || target.address.validate().is_err()
         {
             return Ok(Error(Ref));
         }
-        let demand = self.session.policies.root_demand();
-        let previous_demand = std::mem::replace(&mut self.session.state.expression_demand, demand);
         let previous = self.session.state.runtime.stack.consumer.replace(target);
         self.session.state.runtime.budget.push_cell(target);
-        if self.session.state.runtime.budget.profiling {
-            self.session.state.runtime.run_usage.formula_executions = self
-                .session
-                .state
-                .runtime
-                .run_usage
-                .formula_executions
-                .saturating_add(1);
-        }
-        let result = (|| {
-            let program = formula.bytecode();
-            self.select_table_demand(target, program.typing.may_use_table_context())?;
-            let value = Vm::new(self.session).run(target.sheet, target.address, program)?;
+        self.session.state.runtime.record_formula();
+        let result = evaluate(self.session).and_then(|value| {
             ResultProjection::new(self.session).finish_expression(
                 target.sheet,
                 target.address,
                 value,
             )
-        })();
+        });
         self.session.state.runtime.budget.pop_cell();
         self.session.state.runtime.stack.consumer = previous;
-        self.session.state.expression_demand = previous_demand;
         result
     }
 }
