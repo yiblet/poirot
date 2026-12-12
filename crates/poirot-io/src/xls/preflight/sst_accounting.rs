@@ -3,6 +3,7 @@ use super::checks::{check, u32at};
 use super::preflight_error::PreflightError;
 use super::record::Record;
 use super::resource_budget::ResourceBudget;
+use crate::{BiffResource, BiffStructureError, ExcelText};
 
 /// Validated shared-string counts and sizes used to admit backend decoding.
 #[derive(Default)]
@@ -17,187 +18,299 @@ pub(super) struct SstAccounting {
 
 /// Budgeted cursor over SST continuation payloads and encoding boundaries.
 struct Segments<'a> {
-    parts: Vec<&'a [u8]>,
-    part: usize,
-    at: usize,
+    current: &'a [u8],
+    rest: std::slice::Iter<'a, Record<'a>>,
 }
 
 impl Segments<'_> {
     fn advance(&mut self) -> bool {
-        if self.part + 1 < self.parts.len() {
-            self.part += 1;
-            self.at = 0;
-            true
-        } else {
-            false
-        }
-    }
-
-    fn remaining(&self) -> usize {
-        self.parts
-            .get(self.part)
-            .map_or(0, |part| part.len().saturating_sub(self.at))
+        let Some(record) = self.rest.next() else {
+            return false;
+        };
+        self.current = record.data;
+        true
     }
 
     fn byte(&mut self) -> Result<u8, PreflightError> {
-        if self.remaining() == 0 && !self.advance() {
+        if self.current.is_empty() && !self.advance() {
             return Err(PreflightError::Malformed(
-                crate::BiffStructureError::TruncatedSharedString,
+                BiffStructureError::TruncatedSharedString,
             ));
         }
-        let b = *self
-            .parts
-            .get(self.part)
-            .ok_or(PreflightError::Malformed(
-                crate::BiffStructureError::MissingStringContinuation,
-            ))?
-            .get(self.at)
-            .ok_or(PreflightError::Malformed(
-                crate::BiffStructureError::EmptyStringContinuation,
-            ))?;
-        self.at += 1;
+        let (&b, rest) = self.current.split_first().ok_or(PreflightError::Malformed(
+            BiffStructureError::EmptyStringContinuation,
+        ))?;
+        self.current = rest;
         Ok(b)
     }
 
-    fn integer(&mut self, n: usize) -> Result<u32, PreflightError> {
-        let mut value = 0;
-        for i in 0..n {
-            value |= (self.byte()? as u32) << (8 * i);
+    fn bytes<const N: usize>(&mut self) -> Result<[u8; N], PreflightError> {
+        let mut bytes = [0; N];
+        for byte in &mut bytes {
+            *byte = self.byte()?;
         }
-        Ok(value)
+        Ok(bytes)
     }
 
-    fn skip(&mut self, mut n: usize) -> Result<(), PreflightError> {
-        while n > 0 {
-            if self.remaining() == 0 && !self.advance() {
+    // A continuation inside the character payload starts with a fresh encoding flag.
+    fn characters(
+        &mut self,
+        mut left: usize,
+        mut wide: bool,
+        mut units: Option<&mut Vec<u16>>,
+    ) -> Result<(), PreflightError> {
+        while left > 0 {
+            if self.current.is_empty() {
+                if !self.advance() {
+                    return Err(PreflightError::Malformed(
+                        BiffStructureError::TruncatedStringCharacters,
+                    ));
+                }
+                wide = self.byte()? & 1 != 0;
+            }
+            let width = if wide { 2 } else { 1 };
+            let take = left.min(self.current.len() / width);
+            if take == 0 {
                 return Err(PreflightError::Malformed(
-                    crate::BiffStructureError::TruncatedStringExtension,
+                    BiffStructureError::SplitUtf16CodeUnit,
                 ));
             }
-            let k = n.min(self.remaining());
-            self.at += k;
-            n -= k;
+            // SAFETY: take is at most current.len() / width, and width is 1 or 2.
+            let (data, rest) = self.current.split_at(take * width);
+            self.current = rest;
+            if let Some(units) = &mut units {
+                if wide {
+                    units.extend(
+                        data.as_chunks::<2>()
+                            .0
+                            .iter()
+                            .copied()
+                            .map(u16::from_le_bytes),
+                    );
+                } else {
+                    units.extend(data.iter().copied().map(u16::from));
+                }
+            }
+            left -= take;
         }
         Ok(())
     }
 
-    fn more(&self) -> bool {
-        self.remaining() > 0 || self.part + 1 < self.parts.len()
+    fn skip(&mut self, mut n: usize) -> Result<(), PreflightError> {
+        while n > 0 {
+            if self.current.is_empty() && !self.advance() {
+                return Err(PreflightError::Malformed(
+                    BiffStructureError::TruncatedStringExtension,
+                ));
+            }
+            let k = n.min(self.current.len());
+            // SAFETY: k is at most the length of current.
+            self.current = &self.current[k..];
+            n -= k;
+        }
+        Ok(())
     }
 }
 
-/// Inspect shared-string framing and resource claims without decoding the workbook.
-pub(super) fn sst(
+/// Decode the same record chain admitted by preflight, preserving UTF-16 units.
+pub(in crate::xls) fn decode_sst(
     rs: &[Record<'_>],
     budget: ResourceBudget,
-    mut plan: SstAccounting,
-) -> Result<SstAccounting, PreflightError> {
-    let mut sizes = std::mem::take(&mut plan.sizes);
-    sizes.clear();
-    let first = rs
-        .first()
-        .ok_or(PreflightError::Malformed(
-            crate::BiffStructureError::MissingSstRecord,
-        ))?
-        .data;
-    let unique = u32at(first, 4)? as usize;
-    check(
-        crate::BiffResource::SstUniqueStringClaim,
-        unique as u64,
-        budget.max_strings as u64,
-    )?;
-    check(
-        crate::BiffResource::SstContinuationRecords,
-        rs.len().saturating_sub(1) as u64,
-        budget.max_continuations as u64,
-    )?;
-    let mut parts = vec![first.get(8..).ok_or(PreflightError::Malformed(
-        crate::BiffStructureError::TruncatedSstCounts,
-    ))?];
-    parts.extend(rs.iter().skip(1).map(|r| r.data));
-    let mut cursor = Segments {
-        parts,
-        part: 0,
-        at: 0,
-    };
-    // Account for actual strings through the record chain, preserving the
-    // historical tolerance for inaccurate SST counts.
-    while cursor.more() {
-        if cursor.remaining() == 0 {
-            cursor.advance();
-            if cursor.remaining() == 0 {
-                continue;
-            }
-        }
-        let chars = cursor.integer(2)? as usize;
-        let flags = cursor.byte()?;
-        check(
-            crate::BiffResource::SharedStringCharacters,
-            chars as u64,
-            budget.max_string_chars as u64,
-        )?;
-        let runs = if flags & 8 != 0 {
-            cursor.integer(2)? as usize
+) -> Result<Vec<ExcelText>, PreflightError> {
+    let mut strings = Vec::new();
+    SstAccounting::default().scan(rs, budget, Some(&mut strings))?;
+    Ok(strings)
+}
+
+impl SstAccounting {
+    /// Inspect framing and resource claims, optionally collecting decoded strings.
+    pub(super) fn scan(
+        &mut self,
+        rs: &[Record<'_>],
+        budget: ResourceBudget,
+        mut output: Option<&mut Vec<ExcelText>>,
+    ) -> Result<(), PreflightError> {
+        self.sizes.clear();
+        let (missing, truncated) = if output.is_some() {
+            (
+                BiffStructureError::MissingSst,
+                BiffStructureError::TruncatedSstCounts,
+            )
         } else {
-            0
+            (
+                BiffStructureError::MissingSstRecord,
+                BiffStructureError::TruncatedInteger,
+            )
         };
-        let ext = if flags & 4 != 0 {
-            cursor.integer(4)? as usize
-        } else {
-            0
-        };
+        let (first, rest) = rs.split_first().ok_or(PreflightError::Malformed(missing))?;
+        let first = first.data;
+        let unique = u32at(first, 4).map_err(|_| PreflightError::Malformed(truncated))? as usize;
         check(
-            crate::BiffResource::StringExtensionBytes,
-            ext as u64,
-            budget.max_string_bytes as u64,
-        )?;
-        let mut wide = flags & 1 != 0;
-        let mut left = chars;
-        while left > 0 {
-            if cursor.remaining() == 0 {
-                if !cursor.advance() {
-                    return Err(PreflightError::Malformed(
-                        crate::BiffStructureError::TruncatedStringCharacters,
-                    ));
-                }
-                wide = cursor.byte()? & 1 != 0;
-            }
-            let width = if wide { 2 } else { 1 };
-            let take = left.min(cursor.remaining() / width);
-            if take == 0 {
-                return Err(PreflightError::Malformed(
-                    crate::BiffStructureError::SplitUtf16CodeUnit,
-                ));
-            }
-            cursor.skip(take * width)?;
-            left -= take;
-        }
-        cursor.skip(runs * 4)?;
-        cursor.skip(ext)?;
-        check(
-            crate::BiffResource::DecodedStrings,
-            (plan.strings + 1) as u64,
+            BiffResource::SstUniqueStringClaim,
+            unique as u64,
             budget.max_strings as u64,
         )?;
-        sizes.push(chars * 4);
-        plan.strings += 1;
-        plan.string_bytes =
-            plan.string_bytes
-                .checked_add(chars * 4)
+        check(
+            BiffResource::SstContinuationRecords,
+            rest.len() as u64,
+            budget.max_continuations as u64,
+        )?;
+        let mut cursor = Segments {
+            current: first.get(8..).ok_or(PreflightError::Malformed(
+                BiffStructureError::TruncatedSstCounts,
+            ))?,
+            rest: rest.iter(),
+        };
+        // Account for actual strings through the record chain, preserving the
+        // historical tolerance for inaccurate SST counts.
+        loop {
+            if cursor.current.is_empty() {
+                if !cursor.advance() {
+                    break;
+                }
+                if cursor.current.is_empty() {
+                    continue;
+                }
+            }
+            let chars = usize::from(u16::from_le_bytes(cursor.bytes()?));
+            let flags = cursor.byte()?;
+            check(
+                BiffResource::SharedStringCharacters,
+                chars as u64,
+                budget.max_string_chars as u64,
+            )?;
+            let runs = if flags & 8 != 0 {
+                usize::from(u16::from_le_bytes(cursor.bytes()?))
+            } else {
+                0
+            };
+            let ext = if flags & 4 != 0 {
+                u32::from_le_bytes(cursor.bytes()?) as usize
+            } else {
+                0
+            };
+            check(
+                BiffResource::StringExtensionBytes,
+                ext as u64,
+                budget.max_string_bytes as u64,
+            )?;
+            let mut units = output.as_ref().map(|_| Vec::with_capacity(chars));
+            cursor.characters(chars, flags & 1 != 0, units.as_mut())?;
+            cursor.skip(runs * 4)?;
+            cursor.skip(ext)?;
+            let bytes = chars * 4;
+            self.account(bytes, budget)?;
+            if let (Some(strings), Some(units)) = (&mut output, units) {
+                strings.push(ExcelText::from_units(units));
+            } else {
+                self.sizes.push(bytes);
+            }
+        }
+        Ok(())
+    }
+
+    fn account(&mut self, bytes: usize, budget: ResourceBudget) -> Result<(), PreflightError> {
+        self.strings = self.strings.saturating_add(1);
+        check(
+            BiffResource::DecodedStrings,
+            self.strings as u64,
+            budget.max_strings as u64,
+        )?;
+        self.string_bytes =
+            self.string_bytes
+                .checked_add(bytes)
                 .ok_or(PreflightError::Representation(
                     crate::BiffRepresentationError::DecodedStringBytesOverflow,
                 ))?;
         check(
-            crate::BiffResource::DecodedStrings,
-            plan.strings as u64,
-            budget.max_strings as u64,
-        )?;
-        check(
-            crate::BiffResource::DecodedStringBytes,
-            plan.string_bytes as u64,
+            BiffResource::DecodedStringBytes,
+            self.string_bytes as u64,
             budget.max_string_bytes as u64,
-        )?;
+        )
     }
-    plan.sizes = sizes;
-    Ok(plan)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeated_tables_replace_sizes_and_accumulate_limits() {
+        let record = Record {
+            id: 0xfc,
+            at: 0,
+            data: &[1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 65],
+        };
+        let mut plan = SstAccounting::default();
+        let budget = ResourceBudget {
+            max_string_bytes: 8,
+            ..ResourceBudget::default()
+        };
+        plan.scan(&[record], budget, None).unwrap();
+        plan.scan(&[record], budget, None).unwrap();
+        assert_eq!(plan.sizes, [4]);
+        assert_eq!((plan.strings, plan.string_bytes), (2, 8));
+        assert!(matches!(
+            plan.scan(&[record], budget, None),
+            Err(PreflightError::Resource {
+                resource: BiffResource::DecodedStringBytes,
+                requested: 12,
+                limit: 8
+            })
+        ));
+    }
+
+    #[test]
+    fn both_passes_reject_a_partial_wide_character() {
+        let record = Record {
+            id: 0xfc,
+            at: 0,
+            data: &[1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 65],
+        };
+        let budget = ResourceBudget::default();
+        for result in [
+            SstAccounting::default().scan(&[record], budget, None),
+            decode_sst(&[record], budget).map(drop),
+        ] {
+            assert!(matches!(
+                result,
+                Err(PreflightError::Malformed(
+                    BiffStructureError::SplitUtf16CodeUnit
+                ))
+            ));
+        }
+    }
+
+    #[test]
+    fn raw_sst_units_and_compression_switch_do_not_repair_surrogates() {
+        let first = [3, 0, 0, 0, 3, 0, 0, 0, 2, 0, 1, 0x3d, 0xd8];
+        let next = [1, 0, 0xde, 1, 0, 1, 0x3d, 0xd8, 1, 0, 0, 65];
+        let rs = [
+            Record {
+                id: 0xfc,
+                at: 0,
+                data: &first,
+            },
+            Record {
+                id: 0x3c,
+                at: 18,
+                data: &next,
+            },
+        ];
+        let strings = decode_sst(&rs, ResourceBudget::default()).unwrap();
+        assert_eq!(strings[0].units(), &[0xd83d, 0xde00]);
+        assert_eq!(strings[1].units(), &[0xd83d]);
+        assert_eq!(strings[2].units(), &[65]);
+        let budget = ResourceBudget {
+            max_string_chars: 1,
+            ..ResourceBudget::default()
+        };
+        assert!(matches!(
+            decode_sst(&rs, budget),
+            Err(PreflightError::Resource {
+                resource: BiffResource::SharedStringCharacters,
+                ..
+            })
+        ));
+    }
 }

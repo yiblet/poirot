@@ -10,7 +10,7 @@
 //! <https://github.com/tafia/calamine/tree/0a24c2a9f1e38c0932c1299e633270dc730db505/src>
 //! Calamine credit is in root LICENSES/ACKNOWLEDGEMENTS; terms in LICENSES/MIT.txt.
 //!
-//! Depends on: crate BIFF error categories and resource identities.
+//! Depends on: crate BIFF error categories and resource identities, ExcelText.
 mod admission;
 mod biff_plan;
 mod cfb;
@@ -31,4 +31,5 @@ pub(in crate::xls) use record::Record;
 #[cfg(test)]
 pub(in crate::xls) use records::records;
 pub use resource_budget::ResourceBudget;
+pub(in crate::xls) use sst_accounting::decode_sst;
 pub(in crate::xls) use substream::Substream;

@@ -2,10 +2,10 @@
 use crate::xls::cached_text::cached_text;
 use crate::xls::cells::scalar_values;
 use crate::xls::formula::{AddIns, ParsedFormula, formula_with_addins};
+use crate::xls::preflight::decode_sst;
 use crate::xls::preflight::{PreflightError, Record, ResourceBudget, Substream};
 use crate::xls::result::Result;
 use crate::xls::sheet_formula::SheetFormula;
-use crate::xls::sst::sst;
 use crate::xls::text::{take, text, units, word};
 use crate::{CellAddress, CellValue, ExcelText, NamedRange};
 use std::collections::BTreeMap;
@@ -182,7 +182,7 @@ pub(super) fn reconstruct(
             .position(|r| r.id != 0x3c)
             .map_or(rs.len(), |n| at + 1 + n);
         // SAFETY: names and name_tokens are pushed together locally; record cursors come from enumeration or checked binary search and are guarded by rs.len(). The four-byte conversion follows take(..., 4).
-        shared = sst(&rs[at..end], budget)?;
+        shared = decode_sst(&rs[at..end], budget)?;
     }
     let mut formulas = Vec::new();
     let mut caches = Vec::new();
