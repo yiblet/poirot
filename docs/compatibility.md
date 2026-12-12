@@ -263,6 +263,8 @@ XLSX import omits unreferenced fonts with unsupported indexed colors and reports
 the loss. A cell or named-style format that references such a font produces an
 `InvalidIndexedColor` error.
 
+XLSX row and column default styles are retained alongside explicit cell styles.
+
 Inspect `Workbook::file_metadata.import_warnings` for content that import changed
 or omitted. Some losses have no warning; check the table below before relying on
 an exported copy.
@@ -283,7 +285,8 @@ Native snapshots retain source and calculation state. Source schemas 8, 9 and
 12–14 restore with empty worksheet layout. Schema 8 retains its dynamic-array
 behavior. Schema 14 retains the table totals settings from earlier exports.
 Schemas 17 and 18 restore worksheet filters, merged ranges, and fixed-array geometry.
-Schema 19 also retains numeric custom filter comparisons.
+Schema 19 also retains numeric custom filter comparisons; schema 20 retains worksheet rules.
+Schema 21 retains row and column default styles and cell style provenance.
 Prepared data from a different source schema or engine revision is discarded, or refused under `RequireCompatible`. See
 [restoring native state](evaluation.md#restore-native-state).
 
@@ -309,7 +312,7 @@ encryption failures have a `BiffRepresentationError` source. Encrypted XLSX uses
 | Charts, drawings, macros, conditional formats, external links and other unmodeled parts | Omitted. Original XML and unknown attributes are not kept. | Warning: `XLSX charts, macros, drawings, ...` or `XLS charts, macros, drawings, rich styles, ...` |
 | Movable split panes and additional worksheet views (XLSX) | Keeps frozen panes from the primary view. | Warning when omitting a pane |
 | Column hiding, grouping and best fit (XLSX) | Keeps explicit widths. | Warning when omitting a column setting |
-| Gradient fills, diagonal borders, named styles and row/column style inheritance (XLSX) | Omitted or flattened into cell styles. | Warning: `Unsupported XLSX style records omitted ...` or `XLSX row/column style inheritance is omitted` |
+| Gradient fills, diagonal borders and named styles (XLSX) | Omitted or flattened into cell styles. | Warning: `Unsupported XLSX style records omitted ...` |
 | Rich text runs | Imported as plain text. | No separate warning |
 | Filtered-out rows (`RowVisibility::filtered_out`) | Saves write filtered-out rows as hidden. On XLSX import, hidden table data rows that fail a retained ASCII text or blank selection, or a numeric custom comparison, recover filtered-out status when the saved value proves the failure. Other hidden rows import as manually hidden. | No warning |
 

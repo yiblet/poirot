@@ -4,6 +4,7 @@ use super::cell_cache::CellCache;
 use super::cell_encoding::CellEncoding;
 use super::cell_formula::CellFormula;
 use crate::data::{CellRef, SheetSource, explicit_rows};
+use crate::ooxml::styles::StyleExport;
 use crate::ooxml::xml::{element, write_event};
 use crate::{CellAddress, IoError};
 use quick_xml::{
@@ -16,6 +17,7 @@ use std::io::Write;
 pub(super) fn write_cells<'a>(
     writer: &mut Writer<impl Write>,
     sheet: &'a impl SheetSource,
+    styles: &StyleExport<'_>,
     project: impl Fn(CellAddress, CellRef<'a>) -> Result<CellEncoding<'a>, IoError>,
 ) -> Result<(), IoError> {
     let mut rows = explicit_rows(sheet).peekable();
@@ -43,6 +45,16 @@ pub(super) fn write_cells<'a>(
         if let Some(height) = &height {
             start.push_attribute(("ht", height.as_str()));
             start.push_attribute(("customHeight", "1"));
+        }
+        let row_style = sheet
+            .layout()
+            .and_then(|layout| layout.row_styles.get(&index))
+            .map(|style| styles.explicit_id(style))
+            .transpose()?
+            .map(|id| id.to_string());
+        if let Some(style) = &row_style {
+            start.push_attribute(("s", style.as_str()));
+            start.push_attribute(("customFormat", "1"));
         }
         if visibility.manually_hidden || visibility.filtered_out {
             start.push_attribute(("hidden", "1"));
@@ -138,6 +150,7 @@ fn write_cache(writer: &mut Writer<impl Write>, cache: CellCache<'_>) -> Result<
 #[cfg(test)]
 mod tests {
     use super::{IoError, Writer, write_cells};
+    use crate::ooxml::styles::StyleExport;
     use crate::test_support::Worksheet;
 
     #[test]
@@ -146,7 +159,11 @@ mod tests {
             let mut source = Worksheet::new("Data").unwrap();
             source.rows.insert(row);
             let mut writer = Writer::new(Vec::new());
-            let result = write_cells(&mut writer, &source, |_, _| panic!("no valid cells"));
+            let context = crate::StyleContext::default();
+            let styles = StyleExport::new(&context).unwrap();
+            let result = write_cells(&mut writer, &source, &styles, |_, _| {
+                panic!("no valid cells")
+            });
             assert!(matches!(result, Err(IoError::Model(_))), "row={row}");
             assert!(writer.into_inner().is_empty());
         }

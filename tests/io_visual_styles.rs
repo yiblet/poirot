@@ -347,7 +347,7 @@ fn source_and_generated_xml_limits_refuse_styles_and_theme() {
     }
 }
 #[test]
-fn unsupported_styles_and_row_column_inheritance_warn_without_grid_expansion() {
+fn unsupported_styles_warn_while_range_styles_remain_sparse() {
     let styles = STYLES
         .replace(
             "<colors>",
@@ -365,14 +365,12 @@ fn unsupported_styles_and_row_column_inheritance_warn_without_grid_expansion() {
         read_workbook_bytes::<poirot::model::Workbook>(&fixture(&styles, &sheet, THEME)).unwrap();
     assert_eq!(book.sheet(0).unwrap().cells().len(), 5);
     let warnings = &book.file_metadata.as_ref().unwrap().import_warnings;
-    for text in [
-        "gradientFill",
-        "diagonal",
-        "start",
-        "cellStyles",
-        "extLst",
-        "row/column style inheritance",
-    ] {
+    assert!(
+        !warnings
+            .iter()
+            .any(|warning| warning.detail.contains("row/column style inheritance"))
+    );
+    for text in ["gradientFill", "diagonal", "start", "cellStyles", "extLst"] {
         assert!(warnings.iter().any(|w| w.detail.contains(text)), "{text}");
     }
 }
@@ -526,5 +524,182 @@ fn equal_components_with_distinct_source_ids_share_visuals() {
     assert_eq!(
         aligned.visual.as_ref().unwrap().alignment,
         Some(Alignment::default())
+    );
+}
+
+#[test]
+fn row_column_defaults_and_explicit_styles_survive_xlsx_edits() {
+    // Hand-authored OOXML: row s applies only with customFormat=1; a cell's
+    // explicit s overrides row and column defaults. See ISO 29500 row and col:
+    // https://c-rex.net/samples/ooxml/e1/Part4/OOXML_P4_DOCX_row_topic_ID0EIKD5.html
+    // https://webapp.docx4java.org/OnlineDemo/ecma376/SpreadsheetML/col.html
+    // Row-over-column precedence is also described in the Excel format guide:
+    // https://www.openoffice.org/sc/excelfileformat.pdf#page=89
+    let sheet = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cols><col min="2" max="2" width="12" customWidth="1" style="1"/></cols><sheetData><row r="3" s="2" customFormat="1"><c r="A3"><v>1</v></c><c r="B3" s="0"><v>2</v></c><c r="C3" s="1"><v>3</v></c></row></sheetData></worksheet>"#;
+    let mut book = read_workbook_bytes::<Workbook>(&fixture(STYLES, sheet, THEME)).unwrap();
+    let layout = book.sheet(0).unwrap().layout().unwrap();
+    assert_eq!(layout.column_styles.len(), 1);
+    assert_eq!(layout.column_styles[0].first, 1);
+    assert_eq!(layout.row_styles.len(), 1);
+    assert!(
+        layout.cell_style_origins.get(&"B3".parse().unwrap()) == Some(&CellStyleOrigin::Explicit)
+    );
+    assert_eq!(
+        layout.cell_style_origins.get(&"A3".parse().unwrap()),
+        Some(&CellStyleOrigin::Inherited)
+    );
+    let row_style = layout.row_styles[&2].clone();
+    let column_style = layout.column_styles[0].style.clone();
+    let default_style = book.style_context.default_style().clone();
+    let sheet = book.sheet_mut(0).unwrap();
+    sheet.set_value("B4", 7.).unwrap();
+    sheet.set_value("D3", 9.).unwrap();
+    sheet.set_style("E3", CellStyle::default()).unwrap();
+    sheet.set_value("B3", 20.).unwrap();
+    sheet.set_formula("E3", "2+3").unwrap();
+    sheet.remove("C3").unwrap();
+    sheet.set_value("C3", 33.).unwrap();
+    assert_eq!(sheet.effective_style("C3").unwrap(), Some(&row_style));
+    assert_eq!(sheet.effective_style("B4").unwrap(), Some(&column_style));
+    assert_eq!(sheet.effective_style("D3").unwrap(), Some(&row_style));
+    assert_eq!(sheet.effective_style("B3").unwrap(), Some(&default_style));
+    let snapshot = book.save_snapshot().to_buffer().unwrap();
+    let snapshot_book = Workbook::restore_snapshot()
+        .from_bytes(&snapshot)
+        .unwrap()
+        .into_evaluation(Default::default())
+        .unwrap()
+        .evaluation
+        .into_workbook();
+    assert_eq!(
+        snapshot_book.sheet(0).unwrap().layout(),
+        book.sheet(0).unwrap().layout()
+    );
+    assert_eq!(
+        snapshot_book
+            .sheet(0)
+            .unwrap()
+            .effective_style("B4")
+            .unwrap(),
+        Some(&column_style)
+    );
+    assert_eq!(
+        snapshot_book
+            .sheet(0)
+            .unwrap()
+            .effective_style("D3")
+            .unwrap(),
+        Some(&row_style)
+    );
+    let output = write_xlsx_to_buffer(&book).unwrap();
+    let xml = part(&output, "xl/worksheets/sheet1.xml");
+    assert!(
+        xml.contains(r#"<col min="2" max="2" width="12" customWidth="1" style="2"/>"#),
+        "{xml}"
+    );
+    assert!(
+        xml.contains(r#"<row r="3" s="1" customFormat="1">"#),
+        "{xml}"
+    );
+    assert!(xml.contains(r#"<c r="B3" s="0">"#), "{xml}");
+    assert!(xml.contains(r#"<c r="E3" s="0">"#), "{xml}");
+    assert!(xml.contains(r#"<c r="B4">"#), "{xml}");
+    assert!(xml.contains(r#"<c r="D3">"#), "{xml}");
+    let reopened = read_workbook_bytes::<Workbook>(&output).unwrap();
+    let layout = reopened.sheet(0).unwrap().layout().unwrap();
+    assert_eq!(layout.row_styles[&2], row_style);
+    assert_eq!(layout.column_styles[0].style, column_style);
+    for at in ["A3", "B4", "D3"] {
+        assert!(
+            layout.cell_style_origins.get(&at.parse().unwrap())
+                == Some(&CellStyleOrigin::Inherited),
+            "{at}"
+        );
+    }
+    for at in ["B3", "E3"] {
+        assert!(
+            layout.cell_style_origins.get(&at.parse().unwrap()) == Some(&CellStyleOrigin::Explicit),
+            "{at}"
+        );
+    }
+}
+
+#[test]
+fn inherited_styles_validate_indices_and_row_custom_format() {
+    for sheet in [
+        r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cols><col min="2" max="2" style="999"/></cols><sheetData/></worksheet>"#,
+        r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="3" s="999" customFormat="1"/></sheetData></worksheet>"#,
+    ] {
+        assert!(read_workbook_bytes::<Workbook>(&fixture(STYLES, sheet, THEME)).is_err());
+    }
+    let sheet = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="3" s="1" customFormat="0"><c r="A3"><v>1</v></c></row></sheetData></worksheet>"#;
+    let book = read_workbook_bytes::<Workbook>(&fixture(STYLES, sheet, THEME)).unwrap();
+    assert!(book.sheet(0).unwrap().layout().is_none());
+}
+
+#[test]
+fn overlapping_width_and_style_spans_round_trip_without_flattening() {
+    let mut book = Workbook::new();
+    let sheet = book.add_sheet("Data").unwrap();
+    let style = CellStyle {
+        number_format: Some("0.00".into()),
+        ..Default::default()
+    };
+    sheet
+        .set_layout(WorksheetLayout {
+            column_widths: vec![ColumnWidth::new(0, 3, 15.).unwrap()],
+            column_styles: vec![ColumnStyle {
+                first: 1,
+                last: 2,
+                style: style.clone(),
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+    sheet.set_value("B2", 12.).unwrap();
+    let bytes = write_xlsx_to_buffer(&book).unwrap();
+    let xml = part(&bytes, "xl/worksheets/sheet1.xml");
+    assert!(
+        xml.contains(r#"<col min="1" max="1" width="15" customWidth="1"/>"#),
+        "{xml}"
+    );
+    assert!(
+        xml.contains(r#"<col min="2" max="3" width="15" customWidth="1" style="1"/>"#),
+        "{xml}"
+    );
+    let reopened = read_workbook_bytes::<Workbook>(&bytes).unwrap();
+    let sheet = reopened.sheet(0).unwrap();
+    assert_eq!(
+        sheet.layout().unwrap().column_widths,
+        [ColumnWidth::new(0, 3, 15.).unwrap()]
+    );
+    assert_eq!(sheet.effective_style("B2").unwrap(), Some(&style));
+}
+
+#[test]
+fn range_styles_are_counted_in_clone_footprint() {
+    use poirot::model::clone_footprint::CloneFootprint;
+    let mut book = Workbook::new();
+    book.add_sheet("Data").unwrap();
+    let before = CloneFootprint::measure(&book).unwrap();
+    let style = CellStyle {
+        number_format: Some("0.000".into()),
+        ..Default::default()
+    };
+    book.sheet_mut(0)
+        .unwrap()
+        .set_layout(WorksheetLayout {
+            row_styles: [(2, style.clone())].into(),
+            column_styles: vec![ColumnStyle {
+                first: 1,
+                last: 1,
+                style,
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(
+        CloneFootprint::measure(&book).unwrap().text_bytes,
+        before.text_bytes + 10
     );
 }

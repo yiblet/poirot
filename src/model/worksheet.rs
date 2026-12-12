@@ -181,8 +181,42 @@ impl Worksheet {
     pub fn set_layout(&mut self, layout: WorksheetLayout) -> Result<(), ModelError> {
         layout.validate()?;
         self.rows.extend(layout.row_heights.keys().copied());
+        self.rows.extend(layout.row_styles.keys().copied());
         self.layout = (!layout.is_empty()).then(|| Arc::new(layout));
         Ok(())
+    }
+
+    /// Read the cell, row or column style at a coordinate; `None` selects the workbook default.
+    /// Explicit cell styles take precedence over row defaults, then column defaults.
+    pub fn effective_style<A>(&self, address: A) -> Result<Option<&CellStyle>, ModelError>
+    where
+        A: TryInto<CellAddress>,
+        A::Error: Into<ModelError>,
+    {
+        let address = address.try_into().map_err(Into::into)?;
+        address.validate()?;
+        let layout = self.layout();
+        let inherited = layout.is_some_and(|layout| {
+            layout.cell_style_origins.get(&address)
+                == Some(&crate::model::CellStyleOrigin::Inherited)
+        });
+        let cell = self.get_validated(address);
+        if !inherited && let Some(cell) = cell {
+            return Ok(Some(&cell.style));
+        }
+        if let Some(layout) = layout {
+            if let Some(style) = layout.row_styles.get(&address.row) {
+                return Ok(Some(style));
+            }
+            if let Some(span) = layout
+                .column_styles
+                .iter()
+                .find(|span| span.first <= address.col && address.col <= span.last)
+            {
+                return Ok(Some(&span.style));
+            }
+        }
+        Ok(cell.map(|cell| &cell.style))
     }
 
     /// Borrow the coordinate-ordered view of stored cells.
@@ -240,7 +274,9 @@ impl Worksheet {
         let address = address.try_into().map_err(Into::into)?;
         address.validate()?;
         self.validate_cell_replacement(address, Some(&cell))?;
-        self.set_imported(address, cell)
+        let previous = self.set_imported(address, cell)?;
+        self.record_style_origin(address, crate::model::CellStyleOrigin::Explicit);
+        Ok(previous)
     }
 
     /// Check authored replacement content before any cell or spill mutation.
@@ -277,6 +313,23 @@ impl Worksheet {
         Ok(self.store_validated(address, cell))
     }
 
+    /// Track whether an authored cell overrides an applicable range default.
+    fn record_style_origin(&mut self, address: CellAddress, origin: crate::model::CellStyleOrigin) {
+        if let Some(layout) = &mut self.layout {
+            let has_default = layout.row_styles.contains_key(&address.row)
+                || layout
+                    .column_styles
+                    .iter()
+                    .any(|span| span.first <= address.col && address.col <= span.last);
+            let origins = &mut Arc::make_mut(layout).cell_style_origins;
+            if has_default {
+                origins.insert(address, origin);
+            } else {
+                origins.remove(&address);
+            }
+        }
+    }
+
     /// Store an already validated authored cell through normal spill and row handling.
     fn store_validated(&mut self, address: CellAddress, cell: Cell) -> Option<Cell> {
         self.invalidate_cell_array(address);
@@ -307,6 +360,7 @@ impl Worksheet {
     {
         let address = address.try_into().map_err(Into::into)?;
         address.validate()?;
+        self.record_style_origin(address, crate::model::CellStyleOrigin::Explicit);
         if let Some(child) = self.spill_cache.get_mut(&address) {
             child.source.get_or_insert_with(Cell::default).style = style.clone();
         }
@@ -347,6 +401,7 @@ impl Worksheet {
         self.invalidate_cell_array(address);
         self.rows.insert(address.row);
         if self.get_validated(address).is_none() {
+            self.record_style_origin(address, crate::model::CellStyleOrigin::Inherited);
             self.cells.insert(address, Cell::default());
         }
         let cell = self
@@ -405,6 +460,7 @@ impl Worksheet {
         self.invalidate_cell_array(address);
         self.rows.insert(address.row);
         if self.get_validated(address).is_none() {
+            self.record_style_origin(address, crate::model::CellStyleOrigin::Inherited);
             self.cells.insert(address, Cell::default());
         }
         let cell = self
@@ -426,6 +482,9 @@ impl Worksheet {
         address.validate()?;
         self.reject_table_header_edit(address)?;
         self.invalidate_cell_array(address);
+        if let Some(layout) = &mut self.layout {
+            Arc::make_mut(layout).cell_style_origins.remove(&address);
+        }
         Ok(self.cells.remove(&address))
     }
 }

@@ -28,7 +28,6 @@ pub(in crate::ooxml) fn decode_worksheet(
     let mut reader = spreadsheet_reader(bytes, "worksheet")?;
     let mut formulas = SharedImport::default();
     let mut sheet = DecodedSheet::default();
-    let mut range_styles = false;
     let mut omitted_panes = false;
     let mut omitted_column_settings = false;
     let mut omitted_validation = false;
@@ -48,7 +47,32 @@ pub(in crate::ooxml) fn decode_worksheet(
             "sheetViews" => read_views(reader, &mut sheet.layout.frozen_panes, &mut omitted_panes)?,
             "cols" => children(reader, |reader, column| {
                 if column.local_name().as_ref() == "col" {
-                    range_styles |= attr(&column, "style")?.is_some();
+                    if let Some(raw) = attr(&column, "style")? {
+                        let first = attr(&column, "min")?
+                            .and_then(|v| v.parse::<u32>().ok())
+                            .and_then(|v| v.checked_sub(1))
+                            .ok_or(ModelError::InvalidZeroBasedColumn)?;
+                        let last = attr(&column, "max")?
+                            .and_then(|v| v.parse::<u32>().ok())
+                            .and_then(|v| v.checked_sub(1))
+                            .ok_or(ModelError::InvalidZeroBasedColumn)?;
+                        let index = raw.parse::<usize>().map_err(xml)?;
+                        let style = styles.resolve(Some(index))?;
+                        if let Some(previous) =
+                            sheet.layout.column_styles.last_mut().filter(|previous| {
+                                previous.last.checked_add(1) == Some(first)
+                                    && previous.style == style
+                            })
+                        {
+                            previous.last = last;
+                        } else {
+                            sheet.layout.column_styles.push(crate::ColumnStyle {
+                                first,
+                                last,
+                                style,
+                            });
+                        }
+                    }
                     for flag in ["hidden", "bestFit", "collapsed"] {
                         omitted_column_settings |=
                             matches!(attr(&column, flag)?.as_deref(), Some("1" | "true"));
@@ -56,7 +80,20 @@ pub(in crate::ooxml) fn decode_worksheet(
                     omitted_column_settings |=
                         attr(&column, "outlineLevel")?.is_some_and(|level| level != "0");
                     if let Some(width) = read_column(&column)? {
-                        sheet.layout.column_widths.push(width);
+                        if let Some(previous) =
+                            sheet.layout.column_widths.last_mut().filter(|previous| {
+                                previous.last().checked_add(1) == Some(width.first())
+                                    && previous.width() == width.width()
+                            })
+                        {
+                            *previous = crate::ColumnWidth::new(
+                                previous.first(),
+                                width.last(),
+                                width.width(),
+                            )?;
+                        } else {
+                            sheet.layout.column_widths.push(width);
+                        }
                     }
                 }
                 reader.read_to_end(column.name()).map_err(xml)?;
@@ -124,7 +161,12 @@ pub(in crate::ooxml) fn decode_worksheet(
                     return Ok(());
                 }
                 let row = RowAttributes::read(&entry, next_row)?;
-                range_styles |= row.styled;
+                if let Some(index) = row.style {
+                    sheet
+                        .layout
+                        .row_styles
+                        .insert(row.number, styles.resolve(Some(index))?);
+                }
                 if let Some(height) = row.height {
                     sheet.layout.row_heights.insert(row.number, height);
                 }
@@ -138,6 +180,25 @@ pub(in crate::ooxml) fn decode_worksheet(
                     }
                     let attributes = CellAttributes::read(&entry, row.number, next_col)?;
                     let address = attributes.address;
+                    let has_default = sheet.layout.row_styles.contains_key(&address.row)
+                        || sheet
+                            .layout
+                            .column_styles
+                            .iter()
+                            .any(|span| span.first <= address.col && address.col <= span.last);
+                    if has_default {
+                        if attributes.style.is_some() {
+                            sheet
+                                .layout
+                                .cell_style_origins
+                                .insert(address, crate::CellStyleOrigin::Explicit);
+                        } else {
+                            sheet
+                                .layout
+                                .cell_style_origins
+                                .insert(address, crate::CellStyleOrigin::Inherited);
+                        }
+                    }
                     next_col = address.col.saturating_add(1);
                     let cell = read_cell(reader, attributes, shared, styles, |formula, source| {
                         match attr(formula, "t")?.as_deref() {
@@ -187,12 +248,6 @@ pub(in crate::ooxml) fn decode_worksheet(
         warnings.push(ImportDiagnostic {
             kind: ImportDiagnosticKind::RepresentationLoss,
             detail: "XLSX column hiding, grouping and best-fit settings are omitted".into(),
-        });
-    }
-    if range_styles {
-        warnings.push(ImportDiagnostic {
-            kind: ImportDiagnosticKind::RepresentationLoss,
-            detail: "XLSX row/column style inheritance is omitted".into(),
         });
     }
     Ok(sheet)

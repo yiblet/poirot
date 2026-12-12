@@ -127,6 +127,15 @@ impl CloneFootprint {
             result.rows = result.rows.checked_add(sheet.rows.len())?;
             result.row_visibility = result.row_visibility.checked_add(sheet.visibility.len())?;
             result.text_bytes = result.text_bytes.checked_add(sheet.name.len())?;
+            if let Some(layout) = sheet.layout() {
+                for style in layout
+                    .row_styles
+                    .values()
+                    .chain(layout.column_styles.iter().map(|span| &span.style))
+                {
+                    result.text_bytes = result.text_bytes.checked_add(style.text_bytes()?)?;
+                }
+            }
             if let Some(filter) = sheet.auto_filter() {
                 for filters in filter
                     .columns

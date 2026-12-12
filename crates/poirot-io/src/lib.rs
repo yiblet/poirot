@@ -68,7 +68,7 @@
 //! identity rather than promising resolved RGB values.
 //!
 //! XLSX retains frozen panes in the primary view, explicit row heights and
-//! column widths, and merged ranges. Sinks receive these as
+//! column widths, row and column default styles, and merged ranges. Sinks receive these as
 //! `WorkbookRecord::Layout`. Sources return them from `SheetSource::layout`.
 //! Worksheet-level filters are represented by `WorkbookRecord::AutoFilter` and
 //! `SheetSource::auto_filter`.
@@ -76,7 +76,7 @@
 //! `SheetSource::rules`.
 //!
 //! Charts, drawings, macros, conditional formatting, gradient fills, diagonal borders,
-//! row/column style inheritance and unknown formula attributes are not preserved.
+//! and unknown formula attributes are not preserved.
 //! Layout rendering is outside this crate's scope. BIFF8 XLS import supports
 //! sparse records, names, formula tokens and exact strings, but does not recover number
 //! formats or visual styles; unsupported formula token families retain saved values
@@ -95,6 +95,7 @@
 //! reads BIFF8 XLS. See the package's `LICENSES` directory for upstream notices
 //! and provenance.
 
+mod column_style;
 mod column_width;
 mod conditional_format;
 mod conditional_rule;
@@ -177,6 +178,7 @@ pub mod address;
 mod calculated_column_formula;
 /// File cell records and formula normalization.
 pub mod cell;
+mod cell_style_origin;
 /// File provenance and import diagnostics.
 pub mod file_metadata;
 /// Checked workbook identifier comparison.
@@ -207,6 +209,7 @@ mod worksheet_table;
 pub use address::{CellAddress, MAX_COLUMNS, MAX_ROWS};
 pub use calculated_column_formula::CalculatedColumnFormula;
 pub use cell::{Cell, CellStyle, SharedFormula, SharedFormulaId};
+pub use cell_style_origin::CellStyleOrigin;
 pub use file_metadata::{FileFormat, FileMetadata, ImportDiagnostic, ImportDiagnosticKind};
 pub use numeric_bits::{IeeeNumberBits, IeeeNumberClass};
 pub use numeric_fidelity::{
@@ -237,6 +240,7 @@ pub use worksheet_auto_filter::WorksheetAutoFilter;
 pub use worksheet_records::{SheetPresentation, SheetVisibility};
 pub use worksheet_table::WorksheetTable;
 
+pub use column_style::ColumnStyle;
 pub use column_width::ColumnWidth;
 pub use conditional_format::ConditionalFormat;
 pub use conditional_rule::ConditionalRule;

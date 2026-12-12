@@ -1,6 +1,7 @@
 use crate::ooxml::xml::{attr, children, empty, write_event, xml};
 use crate::{
-    CellAddress, ColumnWidth, FrozenPaneState, FrozenPanes, IoError, MergedRange, ModelError,
+    CellAddress, ColumnStyle, ColumnWidth, FrozenPaneState, FrozenPanes, IoError, MergedRange,
+    ModelError,
 };
 use quick_xml::{
     NsReader, Writer,
@@ -156,29 +157,66 @@ pub(super) fn write_views(
     write_event(writer, Event::End(BytesEnd::new("sheetViews")))
 }
 
-/// Write explicit column-width spans before sheetData.
+/// Write disjoint spans combining independently stored widths and default styles.
 pub(super) fn write_columns(
     writer: &mut Writer<impl Write>,
-    columns: &[ColumnWidth],
+    widths: &[ColumnWidth],
+    styles: &[ColumnStyle],
+    style_export: &crate::ooxml::styles::StyleExport<'_>,
 ) -> Result<(), IoError> {
-    if columns.is_empty() {
+    if widths.is_empty() && styles.is_empty() {
         return Ok(());
     }
+    let mut boundaries = std::collections::BTreeSet::new();
+    for width in widths {
+        boundaries.insert(width.first());
+        boundaries.insert(width.last().saturating_add(1));
+    }
+    for style in styles {
+        boundaries.insert(style.first);
+        boundaries.insert(style.last.saturating_add(1));
+    }
+    let mut endpoints = boundaries.into_iter();
+    let Some(mut first) = endpoints.next() else {
+        return Ok(());
+    };
+    let mut width_iter = widths.iter().peekable();
+    let mut style_iter = styles.iter().peekable();
     write_event(writer, Event::Start(BytesStart::new("cols")))?;
-    for &column in columns {
-        let min = column.first().saturating_add(1).to_string();
-        let max = column.last().saturating_add(1).to_string();
-        let width = column.width().to_string();
-        empty(
-            writer,
-            "col",
-            &[
-                ("min", &min),
-                ("max", &max),
-                ("width", &width),
-                ("customWidth", "1"),
-            ],
-        )?;
+    for end in endpoints {
+        while width_iter.peek().is_some_and(|width| width.last() < first) {
+            let _ = width_iter.next();
+        }
+        while style_iter.peek().is_some_and(|style| style.last < first) {
+            let _ = style_iter.next();
+        }
+        let width = width_iter
+            .peek()
+            .filter(|width| width.first() <= first && first <= width.last());
+        let style = style_iter
+            .peek()
+            .filter(|style| style.first <= first && first <= style.last);
+        if width.is_some() || style.is_some() {
+            let min = first.saturating_add(1).to_string();
+            let max = end.to_string();
+            let width_value = width.map(|width| width.width().to_string());
+            let style_value = style
+                .map(|style| style_export.explicit_id(&style.style))
+                .transpose()?
+                .map(|id| id.to_string());
+            let mut node = BytesStart::new("col");
+            node.push_attribute(("min", min.as_str()));
+            node.push_attribute(("max", max.as_str()));
+            if let Some(width) = &width_value {
+                node.push_attribute(("width", width.as_str()));
+                node.push_attribute(("customWidth", "1"));
+            }
+            if let Some(style) = &style_value {
+                node.push_attribute(("style", style.as_str()));
+            }
+            write_event(writer, Event::Empty(node))?;
+        }
+        first = end;
     }
     write_event(writer, Event::End(BytesEnd::new("cols")))
 }

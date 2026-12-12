@@ -2,19 +2,21 @@
 
 use super::Snapshot;
 use super::legacy_snapshot::LegacySnapshot;
-use crate::model::{SavedSpillExtent, WorksheetLayout};
+use super::legacy_worksheet_layout::LegacyWorksheetLayout;
+use crate::model::SavedSpillExtent;
 use serde::Deserialize;
 
 /// Decode source schema 10, which stored layout and array kinds without tables.
 #[derive(Deserialize)]
 #[cfg_attr(test, derive(serde::Serialize))]
 #[serde(transparent)]
-pub(crate) struct SnapshotV10(LegacySnapshot<SavedSpillExtent, (), Option<WorksheetLayout>>);
+pub(crate) struct SnapshotV10(LegacySnapshot<SavedSpillExtent, (), Option<LegacyWorksheetLayout>>);
 
 impl SnapshotV10 {
     /// Preserve the layout and array kinds in the combined source schema.
     pub(crate) fn upgrade(self) -> Snapshot<'static> {
-        self.0.upgrade_with(|()| Vec::new(), |layout| layout)
+        self.0
+            .upgrade_with(|()| Vec::new(), |layout| layout.map(Into::into))
     }
 }
 
@@ -33,7 +35,7 @@ mod tests {
                 name: "Data".into(),
                 presentation: Default::default(),
                 tables: (),
-                layout: Some(layout.clone()),
+                layout: Some(layout.clone().into()),
                 rows: Vec::new(),
                 visibility: Vec::new(),
                 cells: Vec::new(),

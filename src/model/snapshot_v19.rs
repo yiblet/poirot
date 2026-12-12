@@ -1,10 +1,10 @@
 //! Restore source schema 19 before worksheet rules.
 
+use super::legacy_worksheet_layout::LegacyWorksheetLayout;
 use super::{Sheet, Snapshot, SnapshotCell};
 use crate::model::{
     Cell, CellAddress, CellStyle, DateSystem, FileMetadata, NamedRange, RowVisibility,
-    SavedSpillExtent, SheetPresentation, StyleContext, WorksheetAutoFilter, WorksheetLayout,
-    WorksheetTable,
+    SavedSpillExtent, SheetPresentation, StyleContext, WorksheetAutoFilter, WorksheetTable,
 };
 use serde::Deserialize;
 use std::borrow::Cow;
@@ -29,7 +29,7 @@ struct SheetV19 {
     presentation: SheetPresentation,
     auto_filter: Option<WorksheetAutoFilter>,
     tables: Vec<WorksheetTable>,
-    layout: Option<WorksheetLayout>,
+    layout: Option<LegacyWorksheetLayout>,
     rows: Vec<u32>,
     visibility: Vec<(u32, RowVisibility)>,
     cells: Vec<SnapshotCell<'static>>,
@@ -49,7 +49,7 @@ impl SnapshotV19 {
                     presentation: sheet.presentation,
                     auto_filter: sheet.auto_filter.map(Cow::Owned),
                     tables: Cow::Owned(sheet.tables),
-                    layout: sheet.layout.map(Cow::Owned),
+                    layout: sheet.layout.map(|layout| Cow::Owned(layout.into())),
                     rows: sheet.rows,
                     visibility: sheet.visibility,
                     cells: sheet.cells,

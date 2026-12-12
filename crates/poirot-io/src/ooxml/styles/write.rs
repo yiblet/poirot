@@ -44,6 +44,14 @@ impl<'a> StyleExport<'a> {
     }
     /// Register worksheet styles in source order before serialization.
     pub(crate) fn register_sheet(&mut self, sheet: &'a impl SheetSource) -> Result<(), IoError> {
+        if let Some(layout) = sheet.layout() {
+            for style in layout.row_styles.values() {
+                self.register(style)?;
+            }
+            for span in &layout.column_styles {
+                self.register(&span.style)?;
+            }
+        }
         for (_, cell) in sheet.cells() {
             if let Some(style) = cell.style {
                 self.register(style)?;
@@ -92,6 +100,17 @@ impl<'a> StyleExport<'a> {
             .get(&key)
             .or_else(|| self.ids.get(style))
             .map(|&id| NonZeroUsize::new(id))
+            .ok_or(IoError::Read(
+                crate::WorkbookReadError::UnregisteredExportStyle,
+            ))
+    }
+    /// Resolve any registered style, retaining XF zero when explicitly selected.
+    pub(crate) fn explicit_id(&self, style: &CellStyle) -> Result<usize, IoError> {
+        let key = identity(style);
+        self.identities
+            .get(&key)
+            .or_else(|| self.ids.get(style))
+            .copied()
             .ok_or(IoError::Read(
                 crate::WorkbookReadError::UnregisteredExportStyle,
             ))

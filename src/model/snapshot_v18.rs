@@ -2,10 +2,11 @@
 
 use super::legacy_table_v18::LegacyTableV18;
 use super::legacy_worksheet_filter::LegacyWorksheetFilter;
+use super::legacy_worksheet_layout::LegacyWorksheetLayout;
 use super::{Sheet, Snapshot, SnapshotCell};
 use crate::model::{
     Cell, CellAddress, CellStyle, DateSystem, FileMetadata, NamedRange, RowVisibility,
-    SavedSpillExtent, SheetPresentation, StyleContext, WorksheetLayout,
+    SavedSpillExtent, SheetPresentation, StyleContext,
 };
 use serde::Deserialize;
 use std::borrow::Cow;
@@ -29,7 +30,7 @@ struct SheetV18 {
     presentation: SheetPresentation,
     auto_filter: Option<LegacyWorksheetFilter>,
     tables: Vec<LegacyTableV18>,
-    layout: Option<WorksheetLayout>,
+    layout: Option<LegacyWorksheetLayout>,
     rows: Vec<u32>,
     visibility: Vec<(u32, RowVisibility)>,
     cells: Vec<SnapshotCell<'static>>,
@@ -48,7 +49,7 @@ impl SnapshotV18 {
                     presentation: sheet.presentation,
                     auto_filter: sheet.auto_filter.map(|filter| Cow::Owned(filter.into())),
                     tables: Cow::Owned(sheet.tables.into_iter().map(Into::into).collect()),
-                    layout: sheet.layout.map(Cow::Owned),
+                    layout: sheet.layout.map(|layout| Cow::Owned(layout.into())),
                     rules: None,
                     rows: sheet.rows,
                     visibility: sheet.visibility,

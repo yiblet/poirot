@@ -122,6 +122,9 @@ pub enum ModelError {
         /// Requested width in character-width units.
         width: f64,
     },
+    /// Column style ranges overlap or are out of order.
+    #[error("column styles must be ordered without overlap")]
+    UnorderedColumnStyles,
     /// Column-width ranges overlap or are out of order.
     #[error("column widths must be ordered without overlap")]
     UnorderedColumnWidths,

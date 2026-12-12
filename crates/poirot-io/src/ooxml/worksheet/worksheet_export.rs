@@ -112,10 +112,15 @@ impl<'a, S: SheetSource> WorksheetExport<'a, S> {
         )?;
         empty(&mut writer, "sheetFormatPr", &[("defaultRowHeight", "15")])?;
         if let Some(layout) = layout {
-            write_columns(&mut writer, &layout.column_widths)?;
+            write_columns(
+                &mut writer,
+                &layout.column_widths,
+                &layout.column_styles,
+                styles,
+            )?;
         }
         write_event(&mut writer, Event::Start(BytesStart::new("sheetData")))?;
-        write_cells(&mut writer, self.sheet, |address, cell| {
+        write_cells(&mut writer, self.sheet, styles, |address, cell| {
             self.project_cell(address, cell, styles)
         })?;
         write_event(&mut writer, Event::End(BytesEnd::new("sheetData")))?;
@@ -144,7 +149,31 @@ impl<'a, S: SheetSource> WorksheetExport<'a, S> {
         styles: &StyleExport<'_>,
     ) -> Result<CellEncoding<'s>, IoError> {
         address.validate()?;
-        let style_id = styles.cell_id(cell.style)?;
+        let layout = self.sheet.layout();
+        let explicit = layout.is_some_and(|layout| {
+            layout.cell_style_origins.get(&address) == Some(&crate::CellStyleOrigin::Explicit)
+        });
+        let inherited = layout.is_some_and(|layout| {
+            layout.cell_style_origins.get(&address) == Some(&crate::CellStyleOrigin::Inherited)
+        });
+        let resolved_style = styles.cell_id(cell.style)?.map(|id| id.get());
+        let style_id = if explicit {
+            Some(
+                cell.style
+                    .map(|style| styles.explicit_id(style))
+                    .transpose()?
+                    .unwrap_or(0),
+            )
+        } else if inherited
+            && (resolved_style.is_none()
+                || cell
+                    .style
+                    .is_some_and(|style| *style == crate::CellStyle::default()))
+        {
+            None
+        } else {
+            resolved_style
+        };
         let last = self.spills.get(&address).copied();
         let dynamic_metadata =
             last.is_some() && self.sheet.saved_array_kind(address) != Some(SavedArrayKind::Fixed);
