@@ -38,7 +38,7 @@ zip = { version = "9.8.2", default-features = false, features = ["deflate"] }
 rayon = "1.12.0"
 roxmltree = "0.21.2"
 clap = { version = "4.6.10", features = ["derive"] }
-serde = { version = "1.0.229", features = ["derive", "rc"] }
+serde = { version = "1.0.230", features = ["derive", "rc"] }
 
 [package]
 name = "poirot"
