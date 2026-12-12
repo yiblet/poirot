@@ -890,6 +890,15 @@ fn implicit_nonstandard_default_and_explicit_equal_xf_remain_distinct() {
         number_format: Some("0.00".into()),
         ..Default::default()
     };
+    let mut edited = book.sheet(0).unwrap().get("A1").unwrap().unwrap().clone();
+    edited.value = 7.0.into();
+    book.sheet_mut(0)
+        .unwrap()
+        .set("A1", edited.clone())
+        .unwrap();
+    edited.value = 8.0.into();
+    book.replace_cells([(0, "A1".parse().unwrap(), Some(edited))])
+        .unwrap();
     book.sheet_mut(0)
         .unwrap()
         .set_layout(WorksheetLayout {

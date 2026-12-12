@@ -345,6 +345,7 @@ impl Worksheet {
         let keep = self
             .layout()
             .is_some_and(|layout| layout.range_style(address).is_some())
+            || matches!(&origin, crate::model::CellStyleOrigin::Inherited(style) if *style != CellStyle::default())
             || matches!(origin, crate::model::CellStyleOrigin::Explicit)
                 && self
                     .get_validated(address)
