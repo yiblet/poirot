@@ -38,6 +38,9 @@ const SOURCE_SCHEMA_WITH_TABLE_TOTALS: u16 = 14;
 /// Master source revision with standalone merge and worksheet AutoFilter records.
 const SOURCE_SCHEMA_WITH_WORKSHEET_FILTER: u16 = 17;
 
+/// Source schema before numeric custom filter criteria.
+const SOURCE_SCHEMA_BEFORE_CUSTOM_FILTERS: u16 = 18;
+
 pub(super) const HEADER: usize = 40;
 
 /// Bytes of the CRC-32 that ends a prepared section, identifying the source section it was
@@ -194,6 +197,9 @@ pub fn decode(
         SOURCE_SCHEMA_WITH_TABLE_TOTALS => {
             deserialize::<crate::model::snapshot::SnapshotV14>(encoded_source, &budget)?.upgrade()
         }
+        SOURCE_SCHEMA_BEFORE_CUSTOM_FILTERS => {
+            deserialize::<crate::model::snapshot::SnapshotV18>(encoded_source, &budget)?.upgrade()
+        }
         SOURCE_SCHEMA_WITH_WORKSHEET_FILTER => {
             deserialize::<crate::model::snapshot::SnapshotV17>(encoded_source, &budget)?.upgrade()
         }
@@ -297,6 +303,7 @@ pub(super) fn sections(bytes: &[u8], max: usize) -> Result<(&[u8], &[u8], u64), 
             | SOURCE_SCHEMA_WITH_EXTENDED_TABLES
             | SOURCE_SCHEMA_WITH_TABLE_TOTALS
             | SOURCE_SCHEMA_WITH_WORKSHEET_FILTER
+            | SOURCE_SCHEMA_BEFORE_CUSTOM_FILTERS
     ) {
         return Err(invalid(crate::eval::artifact::snapshot_envelope_error::SnapshotEnvelopeError::UnsupportedSourceSchema));
     }

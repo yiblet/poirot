@@ -2,20 +2,23 @@
 
 use super::Snapshot;
 use super::legacy_snapshot::LegacySnapshot;
+use super::legacy_table_v18::LegacyTableV18;
 use super::snapshot_v8::SpillExtentV8;
-use crate::model::WorksheetTable;
 use serde::Deserialize;
 
 /// Decode source schema 14 with table totals and implicit dynamic array kinds.
 #[derive(Deserialize)]
 #[cfg_attr(test, derive(serde::Serialize))]
 #[serde(transparent)]
-pub(crate) struct SnapshotV14(LegacySnapshot<SpillExtentV8, Vec<WorksheetTable>>);
+pub(crate) struct SnapshotV14(LegacySnapshot<SpillExtentV8, Vec<LegacyTableV18>>);
 
 impl SnapshotV14 {
     /// Preserve table definitions and upgrade the array extents.
     pub(crate) fn upgrade(self) -> Snapshot<'static> {
-        self.0.upgrade_with(|tables| tables, |()| None)
+        self.0.upgrade_with(
+            |tables| tables.into_iter().map(Into::into).collect(),
+            |()| None,
+        )
     }
 }
 
@@ -38,7 +41,7 @@ mod tests {
             text: "SUM(Sales[Amount])".into(),
             array: Some(false),
         });
-        let source = SnapshotV14(table_source(table.clone(), ()));
+        let source = SnapshotV14(table_source(table.clone().into(), ()));
         let restored = restore_legacy(14, &source);
         let sheet = restored.sheet(0).unwrap();
         assert_eq!(sheet.tables(), [table]);

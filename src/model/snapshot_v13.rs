@@ -61,7 +61,7 @@ mod tests {
                 calculated_formula: Some(formula.clone()),
             }],
             style: Some(style.clone()),
-            auto_filter: Some(auto_filter.clone()),
+            auto_filter: Some(auto_filter.clone().into()),
         };
         let source = SnapshotV13(table_source(table, ()));
         let restored = restore_legacy(13, &source);

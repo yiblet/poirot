@@ -19,6 +19,8 @@
 //! assert_eq!(cell.value, CellValue::Number(5.));
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
+#[path = "legacy_filter_column.rs"]
+mod legacy_filter_column;
 #[path = "legacy_sheet.rs"]
 mod legacy_sheet;
 #[path = "legacy_snapshot.rs"]
@@ -29,8 +31,14 @@ mod legacy_table;
 mod legacy_table_column;
 #[path = "legacy_table_column_v13.rs"]
 mod legacy_table_column_v13;
+#[path = "legacy_table_filter.rs"]
+mod legacy_table_filter;
 #[path = "legacy_table_v13.rs"]
 mod legacy_table_v13;
+#[path = "legacy_table_v18.rs"]
+mod legacy_table_v18;
+#[path = "legacy_worksheet_filter.rs"]
+mod legacy_worksheet_filter;
 #[path = "snapshot_v10.rs"]
 mod snapshot_v10;
 #[path = "snapshot_v12.rs"]
@@ -41,6 +49,8 @@ mod snapshot_v13;
 mod snapshot_v14;
 #[path = "snapshot_v17.rs"]
 mod snapshot_v17;
+#[path = "snapshot_v18.rs"]
+mod snapshot_v18;
 #[path = "snapshot_v8.rs"]
 mod snapshot_v8;
 #[path = "snapshot_v9.rs"]
@@ -52,6 +62,7 @@ pub(crate) use snapshot_v12::SnapshotV12;
 pub(crate) use snapshot_v13::SnapshotV13;
 pub(crate) use snapshot_v14::SnapshotV14;
 pub(crate) use snapshot_v17::SnapshotV17;
+pub(crate) use snapshot_v18::SnapshotV18;
 
 use crate::model::snapshot_collection::SnapshotCollection;
 use crate::model::{
@@ -67,7 +78,7 @@ use std::sync::Arc;
 /// Source snapshot wire revision, checked by the public artifact envelope before decoding.
 /// Bump whenever the serialized source layout changes; provide an explicit migration or
 /// reject older revisions. Prepared engine compatibility is versioned separately.
-pub const SCHEMA_VERSION: u16 = 18;
+pub const SCHEMA_VERSION: u16 = 19;
 
 /// Borrowed-or-owned Serde transport for source state, separate from runtime workbook types.
 /// See the [module example](crate::model::snapshot) for capturing an owned copy before editing the source.

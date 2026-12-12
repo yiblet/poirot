@@ -5,8 +5,9 @@ use crate::ooxml::xml::{attr, ns_text, xml};
 use crate::spreadsheet_string::decode_attribute;
 use crate::{
     CalculatedColumnFormula, CellAddress, ImportDiagnostic, ImportDiagnosticKind, IoError,
-    ModelError, TableAutoFilter, TableColumn, TableFilterColumn, TableFilterValues, TableStyleInfo,
-    TotalsRowFormula, TotalsRowFunction, WorksheetTable, XmlCodecError,
+    ModelError, TableAutoFilter, TableColumn, TableCustomFilter, TableCustomFilters,
+    TableFilterColumn, TableFilterOperator, TableFilterValues, TableStyleInfo, TotalsRowFormula,
+    TotalsRowFunction, WorksheetTable, XmlCodecError,
 };
 use quick_xml::{
     NsReader,
@@ -363,6 +364,7 @@ fn read_filter_column(
         hidden_button: flag(root, "hiddenButton", path)?,
         show_button: flag(root, "showButton", path)?,
         filters: None,
+        custom_filters: None,
     };
     let mut seen_filters = false;
     let mut lost = false;
@@ -377,6 +379,14 @@ fn read_filter_column(
                 column.filters = read_filter_values(reader, &element, path)?;
                 lost |= column.filters.is_none();
             }
+            Event::Start(element) if is_main(reader, &element, "customFilters") => {
+                if seen_filters {
+                    return Err(invalid(path).into());
+                }
+                seen_filters = true;
+                column.custom_filters = read_custom_filters(reader, &element, path)?;
+                lost |= column.custom_filters.is_none();
+            }
             Event::Start(element) => {
                 lost = true;
                 reader.read_to_end(element.name()).map_err(xml)?;
@@ -385,8 +395,55 @@ fn read_filter_column(
                 if lost {
                     *omitted = true;
                     column.filters = None;
+                    column.custom_filters = None;
                 }
                 return Ok(column);
+            }
+            Event::Eof => return Err(invalid(path).into()),
+            _ => {}
+        }
+    }
+}
+
+/// Read numeric comparisons only; omit the entire criterion when any part is unsupported.
+fn read_custom_filters(
+    reader: &mut NsReader<&[u8]>,
+    root: &BytesStart<'_>,
+    path: &str,
+) -> Result<Option<TableCustomFilters>, IoError> {
+    let mut custom = TableCustomFilters {
+        and: flag(root, "and", path)?,
+        filters: Vec::new(),
+    };
+    let mut lost = unmodeled_attributes(root, &["and"])?;
+    loop {
+        match reader.read_event().map_err(xml)? {
+            Event::Start(element) if is_main(reader, &element, "customFilter") => {
+                let operator = match attr(&element, "operator")?.as_deref() {
+                    None => None,
+                    Some("equal") => Some(TableFilterOperator::Equal),
+                    Some("notEqual") => Some(TableFilterOperator::NotEqual),
+                    Some("lessThan") => Some(TableFilterOperator::LessThan),
+                    Some("lessThanOrEqual") => Some(TableFilterOperator::LessThanOrEqual),
+                    Some("greaterThan") => Some(TableFilterOperator::GreaterThan),
+                    Some("greaterThanOrEqual") => Some(TableFilterOperator::GreaterThanOrEqual),
+                    Some(_) => {
+                        lost = true;
+                        None
+                    }
+                };
+                let value = escaped_attr(&element, "val", path)?.ok_or_else(|| invalid(path))?;
+                lost |= !value.parse::<f64>().is_ok_and(f64::is_finite);
+                lost |= unmodeled_attributes(&element, &["operator", "val"])?;
+                lost |= filter_has_content(reader, element.name(), path)?;
+                custom.filters.push(TableCustomFilter { operator, value });
+            }
+            Event::Start(element) => {
+                lost = true;
+                reader.read_to_end(element.name()).map_err(xml)?;
+            }
+            Event::End(_) => {
+                return Ok((!lost && (1..=2).contains(&custom.filters.len())).then_some(custom));
             }
             Event::Eof => return Err(invalid(path).into()),
             _ => {}

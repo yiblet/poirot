@@ -2406,3 +2406,165 @@ fn unrelated_scalar_formulas_skip_table_context_lookups() {
         assert_eq!(usage.namespace_entries, 0, "{formula}");
     }
 }
+
+#[test]
+fn numeric_custom_table_filters_survive_xlsx_and_snapshots_and_recover_subtotals() {
+    use poirot::model::{CellValue, RowVisibility, TableFilterOperator};
+
+    // Original SpreadsheetML; comparison and AND/OR semantics follow ECMA-376
+    // customFilters and Microsoft's SUBTOTAL documentation:
+    // https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.spreadsheet.customfilters
+    // https://support.microsoft.com/en-us/excel/functions/subtotal-function
+    for (and, hidden_rows, totals) in [
+        (true, [true, false, true], [15., 15.]),
+        (false, [false, true, false], [30., 30.]),
+    ] {
+        let filters = if and {
+            r#"<customFilters and="1"><customFilter operator="greaterThan" val="10"/><customFilter operator="lessThan" val="20"/></customFilters>"#
+        } else {
+            r#"<customFilters and="0"><customFilter operator="lessThanOrEqual" val="10"/><customFilter operator="greaterThanOrEqual" val="20"/></customFilters>"#
+        };
+        let table = rewrite_table(|xml| {
+            xml.replace("<tableColumns", &format!(r#"<autoFilter ref="A1:B4"><filterColumn colId="0">{filters}</filterColumn></autoFilter><tableColumns"#)).replace(r#"ref="A1:B4""#, r#"ref="A1:B5""#)
+        });
+        let input = rewrite_package_parts(&table, |name, xml| {
+            if name != "xl/worksheets/sheet1.xml" {
+                return None;
+            }
+            let start = xml.find("<sheetData>").unwrap();
+            let end = xml.find("</sheetData>").unwrap();
+            let rows = format!(
+                r#"<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Amount</t></is></c><c r="B1" t="inlineStr"><is><t>Twice</t></is></c><c r="D1"><f>SUBTOTAL(9,Sales[Amount])</f></c></row><row r="2" hidden="{}"><c r="A2"><v>5</v></c><c r="D2"><f>SUBTOTAL(109,Sales[Amount])</f></c></row><row r="3" hidden="{}"><c r="A3"><v>15</v></c></row><row r="4" hidden="{}"><c r="A4"><v>25</v></c></row><row r="5"/></sheetData>"#,
+                u8::from(hidden_rows[0]),
+                u8::from(hidden_rows[1]),
+                u8::from(hidden_rows[2])
+            );
+            Some(format!(
+                "{}{rows}{}",
+                &xml[..start],
+                &xml[end + "</sheetData>".len()..]
+            ))
+        });
+        let mut book = read_workbook_bytes::<Workbook>(&input).unwrap();
+        let custom = book.sheet(0).unwrap().tables()[0]
+            .auto_filter
+            .as_ref()
+            .unwrap()
+            .columns[0]
+            .custom_filters
+            .as_ref()
+            .unwrap();
+        assert_eq!(custom.and, Some(and));
+        assert_eq!(custom.filters.len(), 2);
+        assert_eq!(
+            custom.filters[0].operator,
+            Some(if and {
+                TableFilterOperator::GreaterThan
+            } else {
+                TableFilterOperator::LessThanOrEqual
+            })
+        );
+        let saved_tables = book.sheet(0).unwrap().tables().to_vec();
+        for pass in 0..3 {
+            assert_eq!(book.sheet(0).unwrap().tables(), saved_tables);
+            for (index, hidden) in hidden_rows.iter().enumerate() {
+                assert_eq!(
+                    book.sheet(0).unwrap().row_visibility(index as u32 + 1),
+                    RowVisibility {
+                        manually_hidden: false,
+                        filtered_out: *hidden
+                    }
+                );
+            }
+            book.recalculate().unwrap();
+            for (address, expected) in ["D1", "D2"].into_iter().zip(totals) {
+                assert_eq!(
+                    book.stored_cell("Data", address).unwrap().unwrap().value,
+                    CellValue::Number(expected)
+                );
+            }
+            book = if pass == 0 {
+                let bytes = write_xlsx_to_buffer(&book).unwrap();
+                let mut package = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
+                let mut xml = String::new();
+                package
+                    .by_name("xl/tables/table1.xml")
+                    .unwrap()
+                    .read_to_string(&mut xml)
+                    .unwrap();
+                assert!(xml.contains(filters), "{xml}");
+                read_workbook_bytes::<Workbook>(&bytes).unwrap()
+            } else {
+                Workbook::restore_snapshot()
+                    .from_bytes(&book.save_snapshot().to_buffer().unwrap())
+                    .unwrap()
+                    .into_evaluation(Default::default())
+                    .unwrap()
+                    .evaluation
+                    .into_workbook()
+            };
+        }
+    }
+}
+
+#[test]
+fn unsupported_custom_filters_warn_without_preserving_partial_criteria() {
+    for filters in [
+        r#"<customFilters><customFilter operator="equal" val="text*"/></customFilters>"#,
+        r#"<customFilters><customFilter operator="mystery" val="10"/></customFilters>"#,
+        r#"<customFilters><customFilter val="1"/><customFilter val="2"/><customFilter val="3"/></customFilters>"#,
+        r#"<customFilters><customFilter val="1" extra="x"/></customFilters>"#,
+    ] {
+        let input = rewrite_table(|xml| {
+            xml.replace("<tableColumns", &format!(r#"<autoFilter ref="A1:B3"><filterColumn colId="0">{filters}</filterColumn></autoFilter><tableColumns"#))
+        });
+        let book = read_workbook_bytes::<Workbook>(&input).unwrap();
+        assert!(
+            book.sheet(0).unwrap().tables()[0]
+                .auto_filter
+                .as_ref()
+                .unwrap()
+                .columns[0]
+                .custom_filters
+                .is_none()
+        );
+        assert!(
+            book.file_metadata
+                .unwrap()
+                .import_warnings
+                .iter()
+                .any(|warning| warning.kind == poirot_io::ImportDiagnosticKind::RepresentationLoss)
+        );
+    }
+}
+
+#[test]
+fn custom_filter_recovery_leaves_unprovable_hidden_rows_manual() {
+    use poirot::model::RowVisibility;
+    let table = rewrite_table(|xml| {
+        xml.replace("<tableColumns", r#"<autoFilter ref="A1:B5"><filterColumn colId="0"><customFilters><customFilter operator="greaterThan" val="10"/></customFilters></filterColumn></autoFilter><tableColumns"#).replace(r#"ref="A1:B4""#, r#"ref="A1:B6""#)
+    });
+    let input = rewrite_package_parts(&table, |name, xml| {
+        if name != "xl/worksheets/sheet1.xml" {
+            return None;
+        }
+        let start = xml.find("<sheetData>").unwrap();
+        let end = xml.find("</sheetData>").unwrap();
+        let rows = r#"<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Amount</t></is></c><c r="B1" t="inlineStr"><is><t>Twice</t></is></c></row><row r="2" hidden="1"><c r="A2"><v>15</v></c></row><row r="3" hidden="1"><c r="A3" t="inlineStr"><is><t>5</t></is></c></row><row r="4" hidden="1"><c r="A4"><f>5</f></c></row><row r="5" hidden="1"/><row r="6" hidden="1"><c r="A6"><v>5</v></c></row></sheetData>"#;
+        Some(format!(
+            "{}{rows}{}",
+            &xml[..start],
+            &xml[end + "</sheetData>".len()..]
+        ))
+    });
+    let book = read_workbook_bytes::<Workbook>(&input).unwrap();
+    for row in 1..=5 {
+        assert_eq!(
+            book.sheet(0).unwrap().row_visibility(row),
+            RowVisibility {
+                manually_hidden: true,
+                filtered_out: false
+            }
+        );
+    }
+}
