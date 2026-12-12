@@ -154,12 +154,9 @@ impl RowMut<'_> {
             col: column,
         })
     }
-    /// Mutably borrow an existing cell in this row.
-    pub fn get_mut(&mut self, column: u32) -> Option<&mut Cell> {
-        self.sheet.get_mut_validated(CellAddress {
-            row: self.index,
-            col: column,
-        })
+    /// Mutably borrow an existing cell, rejecting invalid columns and table headers.
+    pub fn get_mut(&mut self, column: u32) -> Result<Option<&mut Cell>, ModelError> {
+        self.sheet.get_mut(CellAddress::new(self.index, column)?)
     }
     /// Validate the column and replace the row's authored cell.
     pub fn set(&mut self, column: u32, cell: Cell) -> Result<Option<Cell>, ModelError> {

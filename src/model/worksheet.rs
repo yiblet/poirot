@@ -224,14 +224,27 @@ impl Worksheet {
     {
         let address = address.try_into().map_err(Into::into)?;
         address.validate()?;
-        if self.get_validated(address).is_none_or(|old| {
-            old.value != cell.value
-                || old.formula != cell.formula
-                || old.shared_formula != cell.shared_formula
-        }) {
+        self.validate_cell_replacement(address, Some(&cell))?;
+        self.set_imported(address, cell)
+    }
+
+    /// Check authored replacement content before any cell or spill mutation.
+    pub(super) fn validate_cell_replacement(
+        &self,
+        address: CellAddress,
+        cell: Option<&Cell>,
+    ) -> Result<(), ModelError> {
+        if cell
+            .zip(self.get_validated(address))
+            .is_none_or(|(new, old)| {
+                old.value != new.value
+                    || old.formula != new.formula
+                    || old.shared_formula != new.shared_formula
+            })
+        {
             self.reject_table_header_edit(address)?;
         }
-        self.set_imported(address, cell)
+        Ok(())
     }
 
     /// Store a file cell without imposing authored table-header restrictions.
@@ -657,6 +670,7 @@ impl Worksheet {
         }
     }
     /// Validate formula ownership and save a derived child without losing authored metadata.
+    /// Table headers cannot receive a derived child.
     pub fn set_spill_cached_value(
         &mut self,
         address: CellAddress,
@@ -666,6 +680,7 @@ impl Worksheet {
     ) -> Result<(), ModelError> {
         address.validate()?;
         owner.validate()?;
+        self.reject_table_header_edit(address)?;
         if address == owner
             || address.row < owner.row
             || address.col < owner.col

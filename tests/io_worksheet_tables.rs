@@ -46,11 +46,17 @@ fn header_content_edits_are_rejected_without_changing_the_table_or_references() 
         Err(poirot_io::ModelError::TableHeaderEdit { .. })
     ));
     assert!(matches!(
+        sheet.row_mut(0).unwrap().get_mut(0),
+        Err(poirot_io::ModelError::TableHeaderEdit { .. })
+    ));
+    assert!(sheet.row_mut(1).unwrap().get_mut(0).unwrap().is_some());
+    assert!(sheet.row_mut(0).unwrap().get_mut(u32::MAX).is_err());
+    assert!(matches!(
         sheet.remove_row(0),
         Err(poirot_io::ModelError::TableHeaderEdit { .. })
     ));
     assert_eq!(sheet.get("A1").unwrap(), Some(&original));
-    assert_eq!(sheet.tables(), [table.clone()]);
+    assert_eq!(sheet.tables(), std::slice::from_ref(&table));
     assert_eq!(sheet.get("D1").unwrap().unwrap().formula, formula);
     sheet.set_value("A1", original.value.clone()).unwrap();
     let style = CellStyle {
@@ -59,6 +65,16 @@ fn header_content_edits_are_rejected_without_changing_the_table_or_references() 
     };
     sheet.set_style("A1", style.clone()).unwrap();
     sheet.set_formula("E1", "SUM(Sales[Amount])").unwrap();
+
+    let before = book.clone();
+    assert!(matches!(
+        book.replace_cells([
+            (0, "E2".parse().unwrap(), Some(Cell::new(99))),
+            (0, "A1".parse().unwrap(), Some(Cell::new("Revenue")))
+        ]),
+        Err(poirot_io::ModelError::TableHeaderEdit { .. })
+    ));
+    assert_eq!(book, before);
 
     let bytes = write_xlsx_to_buffer(&book).unwrap();
     let reopened = read_workbook_bytes::<Workbook>(&bytes).unwrap();
