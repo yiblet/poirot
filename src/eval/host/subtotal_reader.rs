@@ -18,7 +18,7 @@ enum TotalFilter {
     /// SUBTOTAL always excludes nested subtotals and filtered rows.
     Subtotal { exclude_hidden: bool },
     /// AGGREGATE can exclude both nested SUBTOTAL and AGGREGATE calls;
-    /// filtered rows are always excluded and hidden rows are optional.
+    /// filtered and manually hidden rows follow the same option.
     Aggregate {
         exclude_hidden: bool,
         exclude_nested: bool,
@@ -164,7 +164,9 @@ impl<'h, 'call, 'workbook> SubtotalReader<'h, 'call, 'workbook> {
                 .sheet(sheet)
                 .ok_or(Ref)?
                 .row_visibility(address.row);
-            if visibility.filtered_out || (exclude_hidden && visibility.manually_hidden) {
+            if (visibility.filtered_out && (!aggregate || exclude_hidden))
+                || (exclude_hidden && visibility.manually_hidden)
+            {
                 return Ok(None);
             }
             let cell = crate::eval::inputs::EffectiveWorkbook::new(

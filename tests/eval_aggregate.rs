@@ -138,16 +138,15 @@ fn exclusions() -> Workbook {
 #[test]
 fn all_options_control_errors_hidden_rows_and_nested_totals_independently() {
     let workbook = exclusions();
-    // Filtered rows follow Poirot's existing SUBTOTAL convention for every
-    // option; this aspect has not been verified against live Excel.
+    // Even options include filtered and manually hidden rows; odd options omit both.
     for (option, expected) in [
         (0, CellValue::Error(CellError::NA)),
         (1, CellValue::Error(CellError::NA)),
-        (2, CellValue::Number(5.)),
+        (2, CellValue::Number(10.)),
         (3, CellValue::Number(2.)),
         (4, CellValue::Error(CellError::NA)),
         (5, CellValue::Error(CellError::NA)),
-        (6, CellValue::Number(23.)),
+        (6, CellValue::Number(28.)),
         (7, CellValue::Number(20.)),
     ] {
         let formula = format!("AGGREGATE(9,{option},A1:A6)");
@@ -155,7 +154,7 @@ fn all_options_control_errors_hidden_rows_and_nested_totals_independently() {
     }
     assert_eq!(
         value(&workbook, "AGGREGATE(9,,A1:A5)"),
-        CellValue::Number(5.)
+        CellValue::Number(10.)
     );
     assert_eq!(
         value(&workbook, "AGGREGATE(14,3,A1:A5,1)"),
@@ -403,7 +402,7 @@ fn incremental_edits_reclassify_nested_formulas_and_row_changes_invalidate_plans
     ));
     assert_eq!(
         value(&workbook, "AGGREGATE(9,4,A1:A4)"),
-        CellValue::Number(14.)
+        CellValue::Number(16.)
     );
 }
 
@@ -448,14 +447,15 @@ fn array_ranks_lift_over_one_sample_and_keep_per_member_errors() {
 }
 
 #[test]
-fn table_visibility_option_controls_and_uncertain_filtered_rows() {
+fn table_visibility_options_and_calculated_arrays() {
     use std::io::{Cursor, Read, Write};
 
     // Local MIT-licensed structured-reference fixture, adjusted to five data rows.
     // Microsoft documents the option table and that a calculated array loses
     // hidden-row metadata: https://support.microsoft.com/en-us/excel/functions/aggregate-function
-    // Published sources disagree about even options and filtered rows; those
-    // numerical results are observations, not assertions of Excel compatibility.
+    // Excel table-reference experiment (no build recorded):
+    // https://andrewmoss.me/how-does-excel-handle-unfiltered-and-hidden-rows/
+    // https://trumpexcel.com/excel-functions/aggregate/
     let bytes = include_bytes!("assets/structured-references.xlsx");
     let mut source = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
     let mut target = zip::ZipWriter::new(Cursor::new(Vec::new()));
@@ -527,23 +527,87 @@ fn table_visibility_option_controls_and_uncertain_filtered_rows() {
             );
         } else {
             assert_eq!(values[2], CellValue::Number(16.));
-            if matches!(option, 3 | 7) {
-                assert_eq!(values[0], CellValue::Number(6.));
-                assert_eq!(values[1], CellValue::Number(4.));
-            }
+            let expected = if option % 2 == 0 {
+                (30., 16.)
+            } else {
+                (6., 4.)
+            };
+            assert_eq!(
+                (values[0].clone(), values[1].clone()),
+                (expected.0.into(), expected.1.into())
+            );
         }
     }
-    // The following is a Poirot regression control, not an Excel oracle: with
-    // conflicting published accounts, filtered-row agreement remains unverified.
+    // Clearing the visible error reveals all eight visibility results.
     book.sheet_mut(0).unwrap().set_value("A6", 0.).unwrap();
+    assert_eq!(value(&book, "SUBTOTAL(9,Sales[Amount])"), 14.0.into());
+    assert_eq!(value(&book, "SUBTOTAL(109,Sales[Amount])"), 6.0.into());
     for option in 0..=7 {
         let sum = value(&book, &format!("AGGREGATE(9,{option},Sales[Amount])"));
         let largest = value(&book, &format!("AGGREGATE(14,{option},Sales[Amount],1)"));
-        let expected = if option % 2 == 0 { (14., 8.) } else { (6., 4.) };
+        let expected = if option % 2 == 0 {
+            (30., 16.)
+        } else {
+            (6., 4.)
+        };
         assert_eq!((sum, largest), (expected.0.into(), expected.1.into()));
+        assert_eq!(
+            value(&book, &format!("AGGREGATE(9,{option},A2:A6)")),
+            expected.0.into()
+        );
         assert_eq!(
             value(&book, &format!("AGGREGATE(14,{option},Sales[Amount]+0,1)")),
             16.0.into()
         );
+    }
+    // A filtered error participates in even options unless errors are ignored.
+    book.sheet_mut(0)
+        .unwrap()
+        .set_value("A5", CellValue::Error(CellError::NA))
+        .unwrap();
+    book.sheet_mut(0)
+        .unwrap()
+        .set_row_visibility(3, RowVisibility::default())
+        .unwrap();
+    for option in 0..=7 {
+        let expected = if matches!(option, 0 | 4) {
+            CellValue::Error(CellError::NA)
+        } else {
+            CellValue::Number(14.)
+        };
+        assert_eq!(
+            value(&book, &format!("AGGREGATE(9,{option},A2:A6)")),
+            expected
+        );
+    }
+    book.sheet_mut(0).unwrap().set_value("A5", 16.).unwrap();
+    // Isolate each kind of hidden row to distinguish their effects.
+    for (manual, filtered, expected_odd) in [(true, false, 22.), (false, true, 14.)] {
+        let sheet = book.sheet_mut(0).unwrap();
+        sheet
+            .set_row_visibility(
+                3,
+                RowVisibility {
+                    manually_hidden: manual,
+                    filtered_out: false,
+                },
+            )
+            .unwrap();
+        sheet
+            .set_row_visibility(
+                4,
+                RowVisibility {
+                    manually_hidden: false,
+                    filtered_out: filtered,
+                },
+            )
+            .unwrap();
+        for option in 0..=7 {
+            let expected = if option % 2 == 0 { 30. } else { expected_odd };
+            assert_eq!(
+                value(&book, &format!("AGGREGATE(9,{option},Sales[Amount])")),
+                CellValue::Number(expected)
+            );
+        }
     }
 }
