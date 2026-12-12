@@ -4,9 +4,9 @@ Poirot reads, edits, calculates and writes XLSX workbooks, and reads BIFF8 XLS
 files (Excel 97–2003). It targets modern Excel, including dynamic arrays, with
 partial compatibility.
 
-Current evaluator compatibility work covers missing worksheet functions and
-structured table references. Iterative circular calculation and external
-workbook links are compatibility non-goals.
+Current evaluator compatibility work covers [missing worksheet functions](#remaining-function-gaps)
+and [structured table references](#formula-evaluation). Iterative circular calculation
+and external workbook links are [compatibility non-goals](#compatibility-non-goals).
 
 Function availability, calculation results and file preservation need separate
 checks. A supported function may have unsupported inputs or behavior, and saving
@@ -106,8 +106,6 @@ authored source remains portable.
 | Explicit `@` and scalar array results | `@A1:A3` selects the cell in the formula's row. `ArrayResultPolicy::ScalarIntersection` returns a scalar final result while preserving intermediate arrays. | [Array policy](../src/eval/config/array_result_policy.rs) |
 | Shared formulas | Imported shared formulas become independent, complete formula strings. Replacing the original anchor does not change its former followers. | [Shared-formula tests](https://github.com/yiblet/poirot/blob/master/tests/shared_formula_lifecycle.rs) |
 | Legacy Ctrl+Shift+Enter arrays | XLSX preserves the source, declared rectangle, and saved results. Default calculation clips results to that rectangle and fills unused cells with `#N/A`. `TrustSaved` restores complete saved fixed arrays under `DynamicSpill`. | [File-loss table](#known-incompatibilities) |
-| External workbooks | Linked workbooks are not loaded or calculated. | [Reference failure tests](https://github.com/yiblet/poirot/blob/master/tests/eval_reference_host_contracts.rs) |
-| Iterative circular calculation | Unsupported. Recursive cell reads can produce `#REF!`; circular spill dependencies can stop evaluation. | [Cell execution](../src/eval/session/cells/cell_attempt.rs) |
 | Custom functions | Applications can register functions without replacing builtins. | [Custom functions](../README.md#calculate-the-way-your-application-needs) |
 | Excel application features | Excel add-ins, VBA, application automation, PivotTable calculation and what-if data tables are unsupported. | — |
 
@@ -129,8 +127,10 @@ and reuses its result for repeated reads within that cycle.
 - **Iterative circular calculation.** Poirot does not iterate circular formulas
   using Excel's iteration settings. Recursive cell reads can produce `#REF!`,
   and circular spill dependencies can stop evaluation.
+  [Cell execution](../src/eval/session/cells/cell_attempt.rs)
 - **External workbook links.** Poirot does not load linked workbooks or
   calculate references to them.
+  [Reference failure tests](https://github.com/yiblet/poirot/blob/master/tests/eval_reference_host_contracts.rs)
 
 ## Calculation settings
 
