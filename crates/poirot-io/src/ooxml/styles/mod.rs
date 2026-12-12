@@ -2,7 +2,9 @@
 //! Depends on: modeled styles and shared XML primitives.
 
 mod codec;
+mod component_ids;
 mod imported_styles;
+mod metadata_xml;
 mod read;
 mod write;
 
