@@ -41,6 +41,12 @@ pub(crate) fn charge_filter_columns(
 ) -> Result<(), IoError> {
     for column in columns {
         charge(std::mem::size_of::<crate::TableFilterColumn>())?;
+        if let Some(custom) = &column.custom_filters {
+            for filter in &custom.filters {
+                charge(std::mem::size_of::<crate::TableCustomFilter>())?;
+                charge(filter.value.len())?;
+            }
+        }
         if let Some(criteria) = &column.filters {
             for value in &criteria.values {
                 charge(std::mem::size_of::<String>())?;

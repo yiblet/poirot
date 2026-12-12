@@ -85,8 +85,12 @@ impl<'a, S: SheetSource> WorksheetExport<'a, S> {
         write_event(&mut writer, Event::Start(root))?;
 
         let filter = self.sheet.auto_filter();
-        let filter_active = filter
-            .is_some_and(|filter| filter.columns.iter().any(|column| column.filters.is_some()));
+        let filter_active = filter.is_some_and(|filter| {
+            filter
+                .columns
+                .iter()
+                .any(|column| column.filters.is_some() || column.custom_filters.is_some())
+        });
         let mut properties = BytesStart::new("sheetPr");
         if filter_active {
             properties.push_attribute(("filterMode", "1"));

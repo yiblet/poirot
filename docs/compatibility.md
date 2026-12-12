@@ -221,7 +221,7 @@ them to rendered colors.
 XLSX import and export preserve table identity, bounds, column captions, and
 header and totals row presence. They also retain table style names and display
 flags, calculated-column formula definitions, per-column totals functions, labels and
-custom formulas, and table AutoFilter controls with value-list and blank criteria.
+custom formulas, and table AutoFilter controls with value-list, blank, and numeric custom comparison criteria.
 Cell formulas are stored separately. Poirot uses supported table filters to infer
 why saved rows are hidden. Editing a cell leaves saved row visibility as authored.
 Custom table-style
@@ -231,7 +231,7 @@ this preservation scope. A worksheet containing tables cannot be duplicated.
 An empty or absent internal table name uses its display name. An XLSX save
 rejects table display names that match a workbook or sheet-local defined name
 under Poirot's identifier comparison policy.
-Worksheet-level AutoFilter ranges, controls, and value-list and blank criteria
+Worksheet-level AutoFilter ranges, controls, value-list, blank, and numeric custom criteria
 round-trip separately from table filters. Poirot saves the source rows’ visibility
 and does not apply worksheet-level criteria to recalculate which rows are hidden.
 
@@ -272,7 +272,8 @@ failure types.
 Native snapshots retain source and calculation state. Source schemas 8, 9 and
 12–14 restore with empty worksheet layout. Schema 8 retains its dynamic-array
 behavior. Schema 14 retains the table totals settings from earlier exports.
-Schema 17 restores worksheet filters, merged ranges, and fixed-array geometry.
+Schemas 17 and 18 restore worksheet filters, merged ranges, and fixed-array geometry.
+Schema 19 also retains numeric custom filter comparisons.
 Prepared data from a different source schema or engine revision is discarded, or refused under `RequireCompatible`. See
 [restoring native state](evaluation.md#restore-native-state).
 
@@ -300,7 +301,7 @@ encryption failures have a `BiffRepresentationError` source. Encrypted XLSX uses
 | Column hiding, grouping and best fit (XLSX) | Keeps explicit widths. | Warning when omitting a column setting |
 | Gradient fills, diagonal borders, named styles and row/column style inheritance (XLSX) | Omitted or flattened into cell styles. | Warning: `Unsupported XLSX style records omitted ...` or `XLSX row/column style inheritance is omitted` |
 | Rich text runs | Imported as plain text. | No separate warning |
-| Filtered-out rows (`RowVisibility::filtered_out`) | Saves write filtered-out rows as hidden. On XLSX import, hidden table data rows that fail a retained ASCII text or blank selection recover filtered-out status. Other hidden rows import as manually hidden. | No warning |
+| Filtered-out rows (`RowVisibility::filtered_out`) | Saves write filtered-out rows as hidden. On XLSX import, hidden table data rows that fail a retained ASCII text or blank selection, or a numeric custom comparison, recover filtered-out status when the saved value proves the failure. Other hidden rows import as manually hidden. | No warning |
 
 ## Checking your workbook
 

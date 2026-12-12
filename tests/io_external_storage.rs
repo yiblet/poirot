@@ -91,6 +91,7 @@ fn foreign_cells_roundtrip_into_a_configured_sink() {
         last: "A3".parse().unwrap(),
         columns: vec![TableFilterColumn {
             index: 0,
+            custom_filters: None,
             hidden_button: None,
             show_button: None,
             filters: Some(TableFilterValues {
