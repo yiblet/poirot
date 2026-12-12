@@ -19,7 +19,6 @@ mod preflight;
 mod reconstruction;
 mod result;
 mod sheet_formula;
-mod sst;
 mod text;
 mod xls_workbook;
 

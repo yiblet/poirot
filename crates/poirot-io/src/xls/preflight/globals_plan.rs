@@ -3,7 +3,7 @@ use super::checks::{u16at, u32at};
 use super::preflight_error::PreflightError;
 use super::record::Record;
 use super::resource_budget::ResourceBudget;
-use super::sst_accounting::{SstAccounting, sst};
+use super::sst_accounting::SstAccounting;
 
 /// Checked sheet positions and shared-string accounting recovered from BIFF globals.
 pub(super) struct GlobalsPlan {
@@ -112,7 +112,7 @@ pub(super) fn globals(
                 end += 1;
             }
             // SAFETY: Record cursors are bounded by rs.len(); minimum-length checks admit r.data[3], and cce <= data.len() is checked before taking its suffix.
-            accounting = sst(&rs[i..end], budget, accounting)?;
+            accounting.scan(&rs[i..end], budget, None)?;
             i = end;
             continue;
         }
