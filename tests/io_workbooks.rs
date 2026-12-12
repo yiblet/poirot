@@ -730,20 +730,21 @@ fn neighboring_xlsx_merges_survive_and_overlapping_ranges_are_rejected() {
     let imported = read_workbook_bytes::<Workbook>(input).unwrap();
     let output = write_xlsx_to_buffer(&imported).unwrap();
     let reopened = read_workbook_bytes::<Workbook>(&output).unwrap();
-    assert_eq!(
-        reopened
-            .sheet(0)
-            .unwrap()
-            .merged_ranges()
-            .iter()
-            .map(|range| (range.first().to_string(), range.last().to_string()))
-            .collect::<Vec<_>>(),
-        [
-            ("B2".into(), "C2".into()),
-            ("D2".into(), "E2".into()),
-            ("F2".into(), "G2".into()),
-        ]
-    );
+    for book in [&imported, &reopened] {
+        assert_eq!(
+            book.sheet(0)
+                .unwrap()
+                .merged_ranges()
+                .iter()
+                .map(|range| (range.first().to_string(), range.last().to_string()))
+                .collect::<Vec<_>>(),
+            [
+                ("B2".into(), "C2".into()),
+                ("D2".into(), "E2".into()),
+                ("F2".into(), "G2".into()),
+            ]
+        );
+    }
     for at in ["B2", "D2", "F2"] {
         assert_eq!(cell(&imported, at), cell(&reopened, at));
     }

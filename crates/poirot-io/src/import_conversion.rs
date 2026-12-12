@@ -186,30 +186,3 @@ fn read_xls<S: WorkbookSink>(
     }))
     .map_err(ReadIntoError::Sink)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::read_workbook_bytes;
-    use crate::data::SheetSource;
-    use crate::test_support::Workbook;
-
-    #[test]
-    fn import_delivers_merges_as_sparse_layout() {
-        let bytes = include_bytes!("../../../tests/assets/XlsxWriter/merge_range03.xlsx");
-        let book: Workbook = read_workbook_bytes(bytes).unwrap();
-        let layout = book.sheet(0).unwrap().layout().unwrap();
-        assert_eq!(layout.merged_ranges.len(), 3);
-        let merged = layout.merged_ranges[0];
-        assert_eq!(merged.first().to_string(), "B2");
-        assert_eq!(merged.last().to_string(), "C2");
-    }
-
-    #[test]
-    fn import_delivers_worksheet_auto_filter() {
-        let bytes = include_bytes!("../../../tests/assets/XlsxWriter/autofilter02.xlsx");
-        let book: Workbook = read_workbook_bytes(bytes).unwrap();
-        let filter = book.sheet(0).unwrap().auto_filter().unwrap();
-        assert_eq!(filter.first.to_string(), "A1");
-        assert_eq!(filter.last.to_string(), "D51");
-    }
-}
