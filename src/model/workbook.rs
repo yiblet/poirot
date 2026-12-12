@@ -485,6 +485,7 @@ impl Workbook {
     ///
     /// `None` removes a cell. Repeated coordinates use the last replacement.
     /// All addresses, sheets and formulas are validated before any mutation.
+    /// Changing or removing table header content is rejected.
     /// Conflicting spill results are cleared as they are for individual cell edits.
     pub fn replace_cells(
         &mut self,
@@ -505,6 +506,15 @@ impl Workbook {
                 cell.validate_shared_formula()?;
             }
             prepared.entry(sheet).or_default().insert(address, cell);
+        }
+        for (&index, cells) in &prepared {
+            let sheet = self
+                .sheets
+                .get(index)
+                .ok_or(io::ModelError::InvalidWorksheetIndex { index })?;
+            for (&address, cell) in cells {
+                sheet.validate_cell_replacement(address, cell.as_ref())?;
+            }
         }
         // All fallible work precedes publication. Inspect saved spill children
         // once per changed sheet, rather than once per replacement.
@@ -613,7 +623,7 @@ impl Workbook {
                 address.validate()?;
                 let cell = self
                     .change_sheet(sheet)?
-                    .get_mut(address)?
+                    .get_mut_validated(address)
                     .ok_or(ModelError::MissingCachedValueTarget { sheet, address })?;
                 if cell.formula.as_deref() != Some(expected_formula.as_str()) {
                     return Err(ModelError::CachedValueFormulaChanged { sheet, address });
@@ -638,7 +648,7 @@ impl Workbook {
                 }
                 worksheet.set_array_formula_extent(anchor, last, &expected_formula, kind)?;
                 let cell = worksheet
-                    .get_mut(anchor)?
+                    .get_mut_validated(anchor)
                     .ok_or(ModelError::MissingSpillAnchor { sheet, anchor })?;
                 cell.value = value;
             }

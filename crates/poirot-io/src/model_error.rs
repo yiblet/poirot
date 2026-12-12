@@ -1,6 +1,14 @@
 /// Invalid file-model values that cannot be represented faithfully.
 #[derive(Clone, Debug, thiserror::Error)]
 pub enum ModelError {
+    /// A table header cannot be edited independently of its column and references.
+    #[error("cannot edit table header {address} in {table:?}; column renaming is not supported")]
+    TableHeaderEdit {
+        /// Header coordinate.
+        address: crate::CellAddress,
+        /// Owning table name.
+        table: String,
+    },
     /// Invalid table identity or geometry.
     #[error("invalid or conflicting worksheet table {name:?}")]
     InvalidWorksheetTable {

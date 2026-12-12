@@ -122,8 +122,10 @@ impl Worksheet {
     ///
     /// Destinations may be absent or styled blanks. An insert placeholder becomes
     /// the first new data row. A filter must end at the table bottom or just above
-    /// the insert placeholder. Tables with totals rows or array-style column
-    /// definitions are rejected. Zero additional rows leave the worksheet unchanged.
+    /// the insert placeholder. Totals move below the new rows; formulas with
+    /// cell references and array-style column definitions are rejected. Address-based
+    /// references elsewhere continue to refer to their original coordinates.
+    /// Zero additional rows leave the worksheet unchanged.
     /// Create a new evaluation after editing the worksheet's table layout.
     pub fn grow_table_rows(
         &mut self,
@@ -196,6 +198,7 @@ impl Worksheet {
     ///
     /// Direct edits bypass formula normalization, shared-provenance detachment,
     /// and spill cleanup. Use [`Self::set_value`] or [`Self::set_formula`] when replacing cell contents.
+    /// Table headers cannot be mutably borrowed; use [`Self::set_style`] for their formatting.
     pub fn get_mut<A>(&mut self, address: A) -> Result<Option<&mut Cell>, ModelError>
     where
         A: TryInto<CellAddress>,
@@ -203,6 +206,7 @@ impl Worksheet {
     {
         let address = address.try_into().map_err(Into::into)?;
         address.validate()?;
+        self.reject_table_header_edit(address)?;
         Ok(self.get_mut_validated(address))
     }
     /// Mutably borrow storage using a typed coordinate, without conversion or bounds validation.
@@ -212,12 +216,43 @@ impl Worksheet {
     /// Replace a cell, returning the previous cell if one was stored.
     ///
     /// Validates the address and formula, then clears any conflicting spill results.
+    /// Changing table header content is rejected because column renaming is unsupported.
     pub fn set<A>(&mut self, address: A, cell: Cell) -> Result<Option<Cell>, ModelError>
     where
         A: TryInto<CellAddress>,
         A::Error: Into<ModelError>,
     {
         let address = address.try_into().map_err(Into::into)?;
+        address.validate()?;
+        self.validate_cell_replacement(address, Some(&cell))?;
+        self.set_imported(address, cell)
+    }
+
+    /// Check authored replacement content before any cell or spill mutation.
+    pub(super) fn validate_cell_replacement(
+        &self,
+        address: CellAddress,
+        cell: Option<&Cell>,
+    ) -> Result<(), ModelError> {
+        if cell
+            .zip(self.get_validated(address))
+            .is_none_or(|(new, old)| {
+                old.value != new.value
+                    || old.formula != new.formula
+                    || old.shared_formula != new.shared_formula
+            })
+        {
+            self.reject_table_header_edit(address)?;
+        }
+        Ok(())
+    }
+
+    /// Store a file cell without imposing authored table-header restrictions.
+    pub(crate) fn set_imported(
+        &mut self,
+        address: CellAddress,
+        cell: Cell,
+    ) -> Result<Option<Cell>, ModelError> {
         address.validate()?;
         let mut cell = cell;
         if let Some(f) = cell.formula.take() {
@@ -232,6 +267,22 @@ impl Worksheet {
         self.invalidate_cell_array(address);
         self.rows.insert(address.row);
         self.cells.insert(address, cell)
+    }
+
+    /// Reject content edits that would separate a table caption from its header.
+    pub(super) fn reject_table_header_edit(&self, address: CellAddress) -> Result<(), ModelError> {
+        if let Some(table) = self.tables.iter().find(|table| {
+            table.header_row
+                && address.row == table.first.row
+                && address.col >= table.first.col
+                && address.col <= table.last.col
+        }) {
+            return Err(ModelError::TableHeaderEdit {
+                address,
+                table: table.display_name.clone(),
+            });
+        }
+        Ok(())
     }
     /// Change display style while preserving authored content and saved spill ownership.
     pub fn set_style<A>(&mut self, address: A, style: CellStyle) -> Result<(), ModelError>
@@ -259,6 +310,7 @@ impl Worksheet {
         Ok(())
     }
     /// Store a literal value and clear any formula at this address, retaining its style.
+    /// Changing a table header is rejected because column renaming is unsupported.
     pub fn set_value<A>(
         &mut self,
         address: A,
@@ -270,6 +322,13 @@ impl Worksheet {
     {
         let address = address.try_into().map_err(Into::into)?;
         address.validate()?;
+        let value = value.into();
+        if self.get_validated(address).is_none_or(|cell| {
+            cell.value != value || cell.formula.is_some() || cell.shared_formula.is_some()
+        }) && !self.header_matches_caption(address, &value)
+        {
+            self.reject_table_header_edit(address)?;
+        }
         self.invalidate_cell_array(address);
         self.rows.insert(address.row);
         if self.get_validated(address).is_none() {
@@ -279,10 +338,24 @@ impl Worksheet {
             .cells
             .get_mut(&address)
             .ok_or(ModelError::CellInsertionMissing { address })?;
-        cell.value = value.into();
+        cell.value = value;
         cell.formula = None;
         cell.shared_formula = None;
         Ok(())
+    }
+    /// Allow restoring the exact stored table caption to its header cell.
+    fn header_matches_caption(&self, address: CellAddress, value: &CellValue) -> bool {
+        self.tables
+            .iter()
+            .find_map(|table| {
+                if !table.header_row || address.row != table.first.row {
+                    return None;
+                }
+                let offset = address.col.checked_sub(table.first.col)?;
+                let column = table.columns.get(offset as usize)?;
+                Some(value == &CellValue::Text(column.name.clone()))
+            })
+            .unwrap_or(false)
     }
     /// Store a formula and clear its saved result, preserving the cell's style.
     /// A leading `=` is optional. This does not evaluate the formula.
@@ -299,6 +372,7 @@ impl Worksheet {
     }
     /// Store a formula with an explicitly supplied saved result, preserving its style.
     /// The saved result is not checked against the formula or used to skip evaluation.
+    /// Formulas cannot be assigned to table headers.
     pub fn set_formula_with_cached_value<A>(
         &mut self,
         address: A,
@@ -312,6 +386,7 @@ impl Worksheet {
         let address = address.try_into().map_err(Into::into)?;
         address.validate()?;
         let formula = normalize_formula(formula.into())?;
+        self.reject_table_header_edit(address)?;
         self.invalidate_cell_array(address);
         self.rows.insert(address.row);
         if self.get_validated(address).is_none() {
@@ -326,7 +401,7 @@ impl Worksheet {
         cell.value = cached;
         Ok(())
     }
-    /// Remove a stored cell and its derived spill cache, rejecting invalid coordinates.
+    /// Remove a stored cell and its derived spill cache, rejecting invalid coordinates and table headers.
     pub fn remove<A>(&mut self, address: A) -> Result<Option<Cell>, ModelError>
     where
         A: TryInto<CellAddress>,
@@ -334,6 +409,7 @@ impl Worksheet {
     {
         let address = address.try_into().map_err(Into::into)?;
         address.validate()?;
+        self.reject_table_header_edit(address)?;
         self.invalidate_cell_array(address);
         Ok(self.cells.remove(&address))
     }
@@ -594,6 +670,7 @@ impl Worksheet {
         }
     }
     /// Validate formula ownership and save a derived child without losing authored metadata.
+    /// Table headers cannot receive a derived child.
     pub fn set_spill_cached_value(
         &mut self,
         address: CellAddress,
@@ -603,6 +680,7 @@ impl Worksheet {
     ) -> Result<(), ModelError> {
         address.validate()?;
         owner.validate()?;
+        self.reject_table_header_edit(address)?;
         if address == owner
             || address.row < owner.row
             || address.col < owner.col

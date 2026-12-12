@@ -409,7 +409,7 @@ impl<'a> Snapshot<'a> {
                     Value::Error(e) => CellValue::Error(e),
                 };
                 if sheet
-                    .set(
+                    .set_imported(
                         a,
                         Cell {
                             value,
