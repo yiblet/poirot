@@ -98,8 +98,9 @@ pub use file_metadata::{FileFormat, FileMetadata, ImportDiagnostic, ImportDiagno
 pub use poirot_functions::scalar::DateSystem;
 pub use poirot_io::{
     CalculatedColumnFormula, SheetPresentation, SheetVisibility, TableAutoFilter, TableColumn,
-    TableFilterColumn, TableFilterValues, TableStyleInfo, TotalsRowFormula, TotalsRowFunction,
-    WorksheetAutoFilter, WorksheetTable,
+    TableCustomFilter, TableCustomFilters, TableFilterColumn, TableFilterOperator,
+    TableFilterValues, TableStyleInfo, TotalsRowFormula, TotalsRowFunction, WorksheetAutoFilter,
+    WorksheetTable,
 };
 pub use poirot_io::{Cell, CellStyle, SharedFormula, SharedFormulaId};
 pub use poirot_io::{

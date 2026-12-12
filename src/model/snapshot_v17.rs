@@ -1,10 +1,11 @@
 //! Source schema 17 migration from the filter and fixed-array support on master.
 
+use super::legacy_table_v18::LegacyTableV18;
+use super::legacy_worksheet_filter::LegacyWorksheetFilter;
 use super::{Sheet, Snapshot, SnapshotCell};
 use crate::model::{
     Cell, CellAddress, CellStyle, DateSystem, FileMetadata, MergedRange, NamedRange, RowVisibility,
-    SavedArrayKind, SavedSpillExtent, SheetPresentation, StyleContext, WorksheetAutoFilter,
-    WorksheetLayout, WorksheetTable,
+    SavedArrayKind, SavedSpillExtent, SheetPresentation, StyleContext, WorksheetLayout,
 };
 use serde::Deserialize;
 use std::borrow::Cow;
@@ -28,8 +29,8 @@ struct SheetV17 {
     name: String,
     presentation: SheetPresentation,
     merged_ranges: Vec<MergedRange>,
-    auto_filter: Option<WorksheetAutoFilter>,
-    tables: Vec<WorksheetTable>,
+    auto_filter: Option<LegacyWorksheetFilter>,
+    tables: Vec<LegacyTableV18>,
     rows: Vec<u32>,
     visibility: Vec<(u32, RowVisibility)>,
     cells: Vec<SnapshotCell<'static>>,
@@ -70,8 +71,8 @@ impl SnapshotV17 {
                             ..WorksheetLayout::default()
                         },
                     )),
-                    auto_filter: sheet.auto_filter.map(Cow::Owned),
-                    tables: Cow::Owned(sheet.tables),
+                    auto_filter: sheet.auto_filter.map(|filter| Cow::Owned(filter.into())),
+                    tables: Cow::Owned(sheet.tables.into_iter().map(Into::into).collect()),
                     rows: sheet.rows,
                     visibility: sheet.visibility,
                     cells: sheet.cells,
@@ -130,7 +131,7 @@ mod tests {
                 name: "Data".into(),
                 presentation: Default::default(),
                 merged_ranges: vec![merged],
-                auto_filter: Some(filter.clone()),
+                auto_filter: Some(filter.clone().into()),
                 tables: vec![],
                 rows: vec![1],
                 visibility: vec![],

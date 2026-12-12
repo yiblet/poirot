@@ -3,7 +3,9 @@
 use crate::ooxml::formula::stored_formula;
 use crate::ooxml::xml::{MAIN_NS, write_event, xml_writer};
 use crate::spreadsheet_string::encode_attribute;
-use crate::{CellAddress, IoError, TableFilterColumn, TotalsRowFunction, WorksheetTable};
+use crate::{
+    CellAddress, IoError, TableFilterColumn, TableFilterOperator, TotalsRowFunction, WorksheetTable,
+};
 use quick_xml::{
     Writer,
     events::{BytesEnd, BytesStart, BytesText, Event},
@@ -179,6 +181,29 @@ pub(in crate::ooxml) fn write_filter<W: Write>(
                 write_event(writer, Event::Empty(selected))?;
             }
             write_event(writer, Event::End(BytesEnd::new("filters")))?;
+            write_event(writer, Event::End(BytesEnd::new("filterColumn")))?;
+        } else if let Some(custom) = &column.custom_filters {
+            write_event(writer, Event::Start(node))?;
+            let mut filters = BytesStart::new("customFilters");
+            push_flag(&mut filters, "and", custom.and);
+            write_event(writer, Event::Start(filters))?;
+            for filter in &custom.filters {
+                let mut criterion = BytesStart::new("customFilter");
+                if let Some(operator) = filter.operator {
+                    let name = match operator {
+                        TableFilterOperator::Equal => "equal",
+                        TableFilterOperator::NotEqual => "notEqual",
+                        TableFilterOperator::LessThan => "lessThan",
+                        TableFilterOperator::LessThanOrEqual => "lessThanOrEqual",
+                        TableFilterOperator::GreaterThan => "greaterThan",
+                        TableFilterOperator::GreaterThanOrEqual => "greaterThanOrEqual",
+                    };
+                    criterion.push_attribute(("operator", name));
+                }
+                criterion.push_attribute(("val", encode_attribute(&filter.value)));
+                write_event(writer, Event::Empty(criterion))?;
+            }
+            write_event(writer, Event::End(BytesEnd::new("customFilters")))?;
             write_event(writer, Event::End(BytesEnd::new("filterColumn")))?;
         } else {
             write_event(writer, Event::Empty(node))?;

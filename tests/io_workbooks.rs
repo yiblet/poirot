@@ -97,6 +97,7 @@ fn xlsx_round_trips_scoped_formulas_table_filter_style_and_saved_array_together(
             range: Some(range),
             columns: vec![TableFilterColumn {
                 index: 1,
+                custom_filters: None,
                 hidden_button: None,
                 show_button: None,
                 filters: Some(TableFilterValues {
@@ -887,6 +888,7 @@ fn worksheet_auto_filter_rejects_out_of_range_column_offsets() {
         last: address("B3"),
         columns: vec![TableFilterColumn {
             index: 1,
+            custom_filters: None,
             hidden_button: Some(true),
             show_button: Some(false),
             filters: None,
@@ -913,6 +915,7 @@ fn worksheet_filter_criteria_count_toward_export_limit() {
         last: address("A2"),
         columns: vec![TableFilterColumn {
             index: 0,
+            custom_filters: None,
             hidden_button: None,
             show_button: None,
             filters: Some(TableFilterValues {
