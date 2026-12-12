@@ -178,8 +178,28 @@ impl Worksheet {
     }
 
     /// Replace sparse layout. Rows with explicit heights acquire row presence.
-    pub fn set_layout(&mut self, layout: WorksheetLayout) -> Result<(), ModelError> {
+    pub fn set_layout(&mut self, mut layout: WorksheetLayout) -> Result<(), ModelError> {
         layout.validate()?;
+        // Retain known explicit assignments and classify previously unmarked cells.
+        if let Some(previous) = &self.layout {
+            for (&address, origin) in &previous.cell_style_origins {
+                layout
+                    .cell_style_origins
+                    .entry(address)
+                    .or_insert_with(|| origin.clone());
+            }
+        }
+        for (&address, cell) in self.cells() {
+            if layout.range_style(address).is_some() {
+                layout.cell_style_origins.entry(address).or_insert_with(|| {
+                    if cell.style == CellStyle::default() {
+                        crate::model::CellStyleOrigin::Inherited(cell.style.clone())
+                    } else {
+                        crate::model::CellStyleOrigin::Explicit
+                    }
+                });
+            }
+        }
         self.rows.extend(layout.row_heights.keys().copied());
         self.rows.extend(layout.row_styles.keys().copied());
         self.layout = (!layout.is_empty()).then(|| Arc::new(layout));
@@ -196,25 +216,21 @@ impl Worksheet {
         let address = address.try_into().map_err(Into::into)?;
         address.validate()?;
         let layout = self.layout();
-        let inherited = layout.is_some_and(|layout| {
-            layout.cell_style_origins.get(&address)
-                == Some(&crate::model::CellStyleOrigin::Inherited)
-        });
         let cell = self.get_validated(address);
+        let inherited = match (
+            layout.and_then(|layout| layout.cell_style_origins.get(&address)),
+            cell,
+        ) {
+            (Some(crate::model::CellStyleOrigin::Inherited(original)), Some(cell)) => {
+                original == &cell.style
+            }
+            _ => false,
+        };
         if !inherited && let Some(cell) = cell {
             return Ok(Some(&cell.style));
         }
-        if let Some(layout) = layout {
-            if let Some(style) = layout.row_styles.get(&address.row) {
-                return Ok(Some(style));
-            }
-            if let Some(span) = layout
-                .column_styles
-                .iter()
-                .find(|span| span.first <= address.col && address.col <= span.last)
-            {
-                return Ok(Some(&span.style));
-            }
+        if let Some(style) = layout.and_then(|layout| layout.range_style(address)) {
+            return Ok(Some(style));
         }
         Ok(cell.map(|cell| &cell.style))
     }
@@ -314,19 +330,30 @@ impl Worksheet {
     }
 
     /// Track whether an authored cell overrides an applicable range default.
-    fn record_style_origin(&mut self, address: CellAddress, origin: crate::model::CellStyleOrigin) {
+    pub(super) fn record_style_origin(
+        &mut self,
+        address: CellAddress,
+        origin: crate::model::CellStyleOrigin,
+    ) {
+        if matches!(origin, crate::model::CellStyleOrigin::Explicit) && self.layout.is_none() {
+            self.layout = Some(Arc::new(WorksheetLayout::default()));
+        }
         if let Some(layout) = &mut self.layout {
-            let has_default = layout.row_styles.contains_key(&address.row)
-                || layout
-                    .column_styles
-                    .iter()
-                    .any(|span| span.first <= address.col && address.col <= span.last);
+            let keep = matches!(origin, crate::model::CellStyleOrigin::Explicit)
+                || layout.range_style(address).is_some();
             let origins = &mut Arc::make_mut(layout).cell_style_origins;
-            if has_default {
+            if keep {
                 origins.insert(address, origin);
             } else {
                 origins.remove(&address);
             }
+        }
+    }
+
+    /// Drop provenance when a cell is removed.
+    pub(super) fn clear_style_origin(&mut self, address: CellAddress) {
+        if let Some(layout) = &mut self.layout {
+            Arc::make_mut(layout).cell_style_origins.remove(&address);
         }
     }
 
@@ -401,7 +428,10 @@ impl Worksheet {
         self.invalidate_cell_array(address);
         self.rows.insert(address.row);
         if self.get_validated(address).is_none() {
-            self.record_style_origin(address, crate::model::CellStyleOrigin::Inherited);
+            self.record_style_origin(
+                address,
+                crate::model::CellStyleOrigin::Inherited(CellStyle::default()),
+            );
             self.cells.insert(address, Cell::default());
         }
         let cell = self
@@ -460,7 +490,10 @@ impl Worksheet {
         self.invalidate_cell_array(address);
         self.rows.insert(address.row);
         if self.get_validated(address).is_none() {
-            self.record_style_origin(address, crate::model::CellStyleOrigin::Inherited);
+            self.record_style_origin(
+                address,
+                crate::model::CellStyleOrigin::Inherited(CellStyle::default()),
+            );
             self.cells.insert(address, Cell::default());
         }
         let cell = self
@@ -739,6 +772,7 @@ impl Worksheet {
                 }
                 None => {
                     self.cells.remove(&child);
+                    self.clear_style_origin(child);
                 }
             }
         }
@@ -831,6 +865,15 @@ impl Worksheet {
         cell: Cell,
         source: Option<Cell>,
     ) {
+        if self.layout().is_some_and(|layout| {
+            layout.range_style(address).is_some()
+                && !layout.cell_style_origins.contains_key(&address)
+        }) {
+            self.record_style_origin(
+                address,
+                crate::model::CellStyleOrigin::Inherited(cell.style.clone()),
+            );
+        }
         self.rows.insert(address.row);
         self.cells.insert(address, cell);
         self.spill_cache

@@ -128,6 +128,7 @@ mod io_lossless_text;
 mod io_numeric_fidelity;
 mod io_opc;
 mod io_qualified_names;
+mod io_rule_editing;
 mod io_shared_formulas;
 mod io_sheet_spans;
 mod io_spill_caches;

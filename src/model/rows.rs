@@ -72,13 +72,13 @@ impl Worksheet {
             self.reject_table_header_edit(table.first)?;
         }
         self.visibility.remove(&index);
-        if let Some(layout) = self
-            .layout
-            .as_mut()
-            .filter(|layout| layout.row_heights.contains_key(&index))
-        {
+        if let Some(layout) = &mut self.layout {
             let layout = std::sync::Arc::make_mut(layout);
             layout.row_heights.remove(&index);
+            layout.row_styles.remove(&index);
+            layout
+                .cell_style_origins
+                .retain(|address, _| address.row != index);
             if layout.is_empty() {
                 self.layout = None;
             }

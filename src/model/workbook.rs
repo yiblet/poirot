@@ -553,6 +553,7 @@ impl Workbook {
                         }
                         None => {
                             sheet.cells.remove(&child);
+                            sheet.clear_style_origin(child);
                         }
                     }
                 }
@@ -560,11 +561,13 @@ impl Workbook {
             for (address, cell) in cells {
                 match cell {
                     Some(cell) => {
+                        sheet.record_style_origin(address, crate::model::CellStyleOrigin::Explicit);
                         sheet.rows.insert(address.row);
                         sheet.cells.insert(address, cell);
                     }
                     None => {
                         sheet.cells.remove(&address);
+                        sheet.clear_style_origin(address);
                     }
                 }
             }
@@ -760,6 +763,16 @@ impl Workbook {
             .clone_from(&plan.name);
         for edit in &plan.replacements {
             match edit.source {
+                FormulaSource::ValidationFirst { .. }
+                | FormulaSource::ValidationSecond { .. }
+                | FormulaSource::ConditionalRule { .. } => {
+                    let target = edit.source.rule_formula_mut(self).ok_or_else(|| {
+                        ModelError::InvalidFormulaReplacement {
+                            target: edit.source.clone(),
+                        }
+                    })?;
+                    target.clone_from(&edit.replacement);
+                }
                 FormulaSource::Cell { sheet, address } => {
                     let cell = self
                         .sheets

@@ -36,6 +36,25 @@ impl WorksheetLayout {
             && self.cell_style_origins.is_empty()
     }
 
+    /// Find the applicable column default in the validated, ordered spans.
+    pub fn column_style(&self, column: u32) -> Option<&CellStyle> {
+        let index = self
+            .column_styles
+            .partition_point(|span| span.first <= column)
+            .checked_sub(1)?;
+        self.column_styles
+            .get(index)
+            .filter(|span| column <= span.last)
+            .map(|span| &span.style)
+    }
+
+    /// Read the row or column default, with the row taking precedence.
+    pub fn range_style(&self, address: CellAddress) -> Option<&CellStyle> {
+        self.row_styles
+            .get(&address.row)
+            .or_else(|| self.column_style(address.col))
+    }
+
     /// Validate the layout independently of cell contents.
     pub fn validate(&self) -> Result<(), ModelError> {
         if let Some(panes) = self.frozen_panes {

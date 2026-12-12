@@ -1,6 +1,9 @@
 /// Allocation refusal while constructing workbook data.
 #[derive(Debug, thiserror::Error)]
 pub enum AllocationError {
+    /// Worksheet rule storage could not be reserved.
+    #[error("worksheet rule allocation refused")]
+    WorksheetRules(#[source] std::collections::TryReserveError),
     /// File buffer allocation was refused by the operating system.
     #[error("workbook file buffer allocation refused")]
     FileBuffer {

@@ -128,6 +128,11 @@ impl CloneFootprint {
             result.row_visibility = result.row_visibility.checked_add(sheet.visibility.len())?;
             result.text_bytes = result.text_bytes.checked_add(sheet.name.len())?;
             if let Some(layout) = sheet.layout() {
+                for origin in layout.cell_style_origins.values() {
+                    if let crate::model::CellStyleOrigin::Inherited(style) = origin {
+                        result.text_bytes = result.text_bytes.checked_add(style.text_bytes()?)?;
+                    }
+                }
                 for style in layout
                     .row_styles
                     .values()
@@ -144,6 +149,28 @@ impl CloneFootprint {
                 {
                     for value in &filters.values {
                         result.text_bytes = result.text_bytes.checked_add(value.len())?;
+                    }
+                }
+            }
+            if let Some(rules) = sheet.rules() {
+                for validation in &rules.validations {
+                    for text in [
+                        &validation.prompt_title,
+                        &validation.prompt,
+                        &validation.error_title,
+                        &validation.error,
+                        &validation.formula1,
+                        &validation.formula2,
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        result.text_bytes = result.text_bytes.checked_add(text.len())?;
+                    }
+                }
+                for format in &rules.conditional_formats {
+                    for rule in &format.rules {
+                        result.text_bytes = result.text_bytes.checked_add(rule.formula.len())?;
                     }
                 }
             }

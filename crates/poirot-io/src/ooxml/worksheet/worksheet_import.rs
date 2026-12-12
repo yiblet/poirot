@@ -31,6 +31,7 @@ pub(in crate::ooxml) fn decode_worksheet(
     let mut omitted_panes = false;
     let mut omitted_column_settings = false;
     let mut omitted_validation = false;
+    let mut omitted_conditional = false;
     let mut saw_validation = false;
     let mut next_row = 0;
     let mut saw_sheet_data = false;
@@ -140,11 +141,19 @@ pub(in crate::ooxml) fn decode_worksheet(
                     super::validation::read(reader, &e, &mut omitted_validation)?;
             }
             "conditionalFormatting" => {
-                warnings.push(ImportDiagnostic {
-                    kind: ImportDiagnosticKind::RepresentationLoss,
-                    detail: "XLSX conditional formatting is omitted".into(),
-                });
-                reader.read_to_end(e.name()).map_err(xml)?;
+                if let Some(format) = super::conditional::read(reader, &e, styles)? {
+                    sheet
+                        .rules
+                        .conditional_formats
+                        .try_reserve(1)
+                        .map_err(|source| {
+                            IoError::Allocation(crate::AllocationError::WorksheetRules(source))
+                        })?;
+                    // SAFETY: The successful reservation covers this format.
+                    sheet.rules.conditional_formats.push(format);
+                } else {
+                    omitted_conditional = true;
+                }
             }
             "tableParts" => {
                 if sheet.table_ids.is_some() {
@@ -180,25 +189,8 @@ pub(in crate::ooxml) fn decode_worksheet(
                     }
                     let attributes = CellAttributes::read(&entry, row.number, next_col)?;
                     let address = attributes.address;
-                    let has_default = sheet.layout.row_styles.contains_key(&address.row)
-                        || sheet
-                            .layout
-                            .column_styles
-                            .iter()
-                            .any(|span| span.first <= address.col && address.col <= span.last);
-                    if has_default {
-                        if attributes.style.is_some() {
-                            sheet
-                                .layout
-                                .cell_style_origins
-                                .insert(address, crate::CellStyleOrigin::Explicit);
-                        } else {
-                            sheet
-                                .layout
-                                .cell_style_origins
-                                .insert(address, crate::CellStyleOrigin::Inherited);
-                        }
-                    }
+                    let style_index = attributes.style;
+                    let explicit = style_index.is_some();
                     next_col = address.col.saturating_add(1);
                     let cell = read_cell(reader, attributes, shared, styles, |formula, source| {
                         match attr(formula, "t")?.as_deref() {
@@ -214,6 +206,14 @@ pub(in crate::ooxml) fn decode_worksheet(
                         }
                         Ok(Some(normalize_formula(source)?))
                     })?;
+                    if style_index == Some(0) || sheet.layout.range_style(address).is_some() {
+                        let origin = if explicit {
+                            crate::CellStyleOrigin::Explicit
+                        } else {
+                            crate::CellStyleOrigin::Inherited(cell.style.clone())
+                        };
+                        sheet.layout.cell_style_origins.insert(address, origin);
+                    }
                     sheet.cells.insert(address, cell);
                     Ok(())
                 })
@@ -230,6 +230,7 @@ pub(in crate::ooxml) fn decode_worksheet(
     crate::xml_epilog::validate(&mut reader, XmlCodecError::UnexpectedWorksheetDocumentTail)?;
     formulas.finish(&mut sheet.cells)?;
     sheet.layout.validate()?;
+    sheet.rules.validate()?;
     sheet.presentation = presentation;
     if omitted_panes {
         warnings.push(ImportDiagnostic {
@@ -242,6 +243,12 @@ pub(in crate::ooxml) fn decode_worksheet(
         warnings.push(ImportDiagnostic {
             kind: ImportDiagnosticKind::RepresentationLoss,
             detail: "Unsupported XLSX data validation is omitted".into(),
+        });
+    }
+    if omitted_conditional {
+        warnings.push(ImportDiagnostic {
+            kind: ImportDiagnosticKind::RepresentationLoss,
+            detail: "Unsupported XLSX conditional formatting is omitted".into(),
         });
     }
     if omitted_column_settings {

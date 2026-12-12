@@ -4,8 +4,8 @@ use crate::IoError;
 use crate::data::SheetSource;
 use crate::ooxml::xml::write_event;
 use crate::{
-    Alignment, Borders, CellStyle, ColorSource, FontStyle, PatternFill, PatternType, StyleColor,
-    StyleContext, TextRotation, VisualStyle,
+    Alignment, Borders, CellStyle, ColorSource, DifferentialFill, FontStyle, PatternFill,
+    PatternType, StyleColor, StyleContext, TextRotation, VisualStyle,
 };
 use quick_xml::{
     Writer,
@@ -30,6 +30,8 @@ pub(crate) struct StyleExport<'a> {
     styles: Vec<&'a CellStyle>,
     ids: HashMap<&'a CellStyle, usize>,
     identities: HashMap<StyleIdentity<'a>, usize>,
+    differentials: Vec<&'a DifferentialFill>,
+    differential_ids: HashMap<&'a DifferentialFill, usize>,
 }
 impl<'a> StyleExport<'a> {
     /// Reserve cell-XF zero for the workbook default, including unstored cells.
@@ -38,6 +40,8 @@ impl<'a> StyleExport<'a> {
             styles: vec![],
             ids: HashMap::new(),
             identities: HashMap::new(),
+            differentials: Vec::new(),
+            differential_ids: HashMap::new(),
         };
         out.register(context.default_style())?;
         Ok(out)
@@ -57,7 +61,39 @@ impl<'a> StyleExport<'a> {
                 self.register(style)?;
             }
         }
+        if let Some(rules) = sheet.rules() {
+            for fill in rules
+                .conditional_formats
+                .iter()
+                .flat_map(|format| &format.rules)
+                .filter_map(|rule| rule.fill.as_ref())
+            {
+                if self.differential_ids.contains_key(fill) {
+                    continue;
+                }
+                self.differentials.try_reserve(1).map_err(|source| {
+                    IoError::Allocation(crate::AllocationError::ExportStyles(source))
+                })?;
+                self.differential_ids.try_reserve(1).map_err(|source| {
+                    IoError::Allocation(crate::AllocationError::ExportStyles(source))
+                })?;
+                // SAFETY: The successful reservations cover one entry in each collection.
+                self.differential_ids.insert(fill, self.differentials.len());
+                // SAFETY: The successful reservation covers this additional entry.
+                self.differentials.push(fill);
+            }
+        }
         Ok(())
+    }
+
+    /// Resolve a registered differential fill's stylesheet index.
+    pub(crate) fn differential_id(&self, fill: &DifferentialFill) -> Result<usize, IoError> {
+        self.differential_ids
+            .get(fill)
+            .copied()
+            .ok_or(IoError::Read(
+                crate::WorkbookReadError::UnregisteredExportStyle,
+            ))
     }
 
     /// Intern one source style, retaining the first ID for equivalent styles.
@@ -266,6 +302,19 @@ impl<'a> StyleExport<'a> {
             ],
         )?;
         end(&mut w, "cellStyles")?;
+        if !self.differentials.is_empty() {
+            start(
+                &mut w,
+                "dxfs",
+                &[("count", self.differentials.len().to_string())],
+            )?;
+            for fill in &self.differentials {
+                start(&mut w, "dxf", &[])?;
+                differential_fill(&mut w, fill)?;
+                end(&mut w, "dxf")?;
+            }
+            end(&mut w, "dxfs")?;
+        }
         if !context.indexed_palette().is_empty() {
             start(&mut w, "colors", &[])?;
             start(&mut w, "indexedColors", &[])?;
@@ -400,6 +449,24 @@ fn fill<W: Write>(w: &mut Writer<W>, f: Option<&PatternFill>) -> Result<(), IoEr
         if let Some(v) = f.background {
             color(w, "bgColor", v)?;
         }
+    }
+    end(w, "patternFill")?;
+    end(w, "fill")
+}
+
+/// Write only the explicitly present conditional-format fill properties.
+fn differential_fill<W: Write>(w: &mut Writer<W>, fill: &DifferentialFill) -> Result<(), IoError> {
+    start(w, "fill", &[])?;
+    let attrs = fill
+        .pattern
+        .map(|pattern| vec![("patternType", pattern.token().into())])
+        .unwrap_or_default();
+    start(w, "patternFill", &attrs)?;
+    if let Some(value) = fill.foreground {
+        color(w, "fgColor", value)?;
+    }
+    if let Some(value) = fill.background {
+        color(w, "bgColor", value)?;
     }
     end(w, "patternFill")?;
     end(w, "fill")

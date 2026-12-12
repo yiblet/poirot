@@ -135,6 +135,7 @@ impl<'a, S: SheetSource> WorksheetExport<'a, S> {
             write_merges(&mut writer, &layout.merged_ranges)?;
         }
         if let Some(rules) = self.sheet.rules() {
+            super::conditional::write(&mut writer, &rules.conditional_formats, styles)?;
             super::validation::write(&mut writer, &rules.validations)?;
         }
         crate::ooxml::package::write_table_parts(&mut writer, self.sheet.tables())?;
@@ -150,13 +151,14 @@ impl<'a, S: SheetSource> WorksheetExport<'a, S> {
     ) -> Result<CellEncoding<'s>, IoError> {
         address.validate()?;
         let layout = self.sheet.layout();
-        let explicit = layout.is_some_and(|layout| {
-            layout.cell_style_origins.get(&address) == Some(&crate::CellStyleOrigin::Explicit)
-        });
-        let inherited = layout.is_some_and(|layout| {
-            layout.cell_style_origins.get(&address) == Some(&crate::CellStyleOrigin::Inherited)
-        });
-        let resolved_style = styles.cell_id(cell.style)?.map(|id| id.get());
+        let origin = layout.and_then(|layout| layout.cell_style_origins.get(&address));
+        let inherited = match (origin, cell.style) {
+            (Some(crate::CellStyleOrigin::Inherited(original)), Some(style)) => original == style,
+            (Some(crate::CellStyleOrigin::Inherited(_)), None) => false,
+            _ => false,
+        };
+        let explicit = matches!(origin, Some(crate::CellStyleOrigin::Explicit))
+            || matches!(origin, Some(crate::CellStyleOrigin::Inherited(_))) && !inherited;
         let style_id = if explicit {
             Some(
                 cell.style
@@ -164,15 +166,10 @@ impl<'a, S: SheetSource> WorksheetExport<'a, S> {
                     .transpose()?
                     .unwrap_or(0),
             )
-        } else if inherited
-            && (resolved_style.is_none()
-                || cell
-                    .style
-                    .is_some_and(|style| *style == crate::CellStyle::default()))
-        {
+        } else if inherited {
             None
         } else {
-            resolved_style
+            styles.cell_id(cell.style)?.map(|id| id.get())
         };
         let last = self.spills.get(&address).copied();
         let dynamic_metadata =

@@ -144,8 +144,22 @@ pub fn plan_xlsx_export<W: WorkbookSource>(
     for sheet in workbook.sheets() {
         if let Some(rules) = sheet.rules() {
             rules.validate()?;
-            if !rules.conditional_formats.is_empty() {
-                return Err(crate::ModelError::InvalidWorksheetRule.into());
+            for format in &rules.conditional_formats {
+                charge(std::mem::size_of::<crate::ConditionalFormat>())?;
+                charge(
+                    format
+                        .ranges
+                        .len()
+                        .checked_mul(std::mem::size_of::<crate::WorksheetRange>())
+                        .ok_or(IoError::Limit(
+                            crate::ExportLimitError::ExportSourceSizeOverflow,
+                        ))?,
+                )?;
+                for rule in &format.rules {
+                    charge(std::mem::size_of::<crate::ConditionalRule>())?;
+                    charge(rule.formula.len())?;
+                    crate::ooxml::formula::stored_formula(&rule.formula)?;
+                }
             }
             for rule in &rules.validations {
                 charge(std::mem::size_of::<crate::DataValidation>())?;
@@ -169,6 +183,9 @@ pub fn plan_xlsx_export<W: WorkbookSource>(
                 .flatten()
                 {
                     charge(text.len())?;
+                }
+                for formula in [&rule.formula1, &rule.formula2].into_iter().flatten() {
+                    crate::ooxml::formula::stored_formula(formula)?;
                 }
             }
         }
@@ -207,8 +224,18 @@ pub fn plan_xlsx_export<W: WorkbookSource>(
                         .ok_or(IoError::Limit(crate::ExportLimitError::StyleSizeOverflow))?,
                 )?;
             }
-            for _ in &layout.cell_style_origins {
-                charge(std::mem::size_of::<crate::CellAddress>())?;
+            for origin in layout.cell_style_origins.values() {
+                charge(
+                    std::mem::size_of::<crate::CellAddress>()
+                        + std::mem::size_of::<crate::CellStyleOrigin>(),
+                )?;
+                if let crate::CellStyleOrigin::Inherited(style) = origin {
+                    charge(
+                        style
+                            .text_bytes()
+                            .ok_or(IoError::Limit(crate::ExportLimitError::StyleSizeOverflow))?,
+                    )?;
+                }
             }
         }
         let mut rows = crate::data::explicit_rows(sheet).peekable();

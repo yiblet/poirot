@@ -238,7 +238,12 @@ and does not apply worksheet-level criteria to recalculate which rows are hidden
 XLSX input validation rules retain their ranges, supported comparisons, formulas,
 and alert settings. Poirot does not enforce validation while editing cells.
 Unsupported validation features are omitted with an import diagnostic.
-Sheet renames do not rewrite validation formulas.
+XLSX formula-based conditional formats retain their ranges, priorities, stop
+flags and differential fills. Poirot preserves these rules without rendering or
+evaluating them. Unsupported rule types and differential components are omitted
+with an import diagnostic.
+Sheet renames rewrite supported validation and conditional-format formulas.
+Unrelated literal list text is preserved.
 
 Use `Worksheet::grow_table_rows` to append data rows to an imported table. The
 edit preserves styled blanks, fills ordinary calculated columns using the first
@@ -264,6 +269,8 @@ the loss. A cell or named-style format that references such a font produces an
 `InvalidIndexedColor` error.
 
 XLSX row and column default styles are retained alongside explicit cell styles.
+`Worksheet::effective_style` resolves cell, row and column precedence; use
+`Worksheet::set_style` to make an explicit assignment, including General.
 
 Inspect `Workbook::file_metadata.import_warnings` for content that import changed
 or omitted. Some losses have no warning; check the table below before relying on
@@ -309,7 +316,7 @@ encryption failures have a `BiffRepresentationError` source. Encrypted XLSX uses
 | XLSX worksheet dimensions | Reads cell coordinates from the required `sheetData` element. The optional `dimension` hint is ignored. | `WorkbookReadError::MissingWorksheetData` when `sheetData` is absent |
 | Shared formulas | Resolves each worksheet-local group from its master cell's actual position and imports independent formulas. A present `ref` identifies the master even if its range is empty, stale or malformed. Saves write independent formulas unless you supply shared provenance. | A missing or duplicate master is a read error. Relative references that leave the grid become `#REF!`. |
 | XML characters in XLSX exports | Validates cell formulas and defined-name captions and formulas before writing. Cell values retain Excel's UTF-16 escape support. | An invalid XML character in a cell formula or defined name returns `IoError::Unsupported`. |
-| Charts, drawings, macros, conditional formats, external links and other unmodeled parts | Omitted. Original XML and unknown attributes are not kept. | Warning: `XLSX charts, macros, drawings, ...` or `XLS charts, macros, drawings, rich styles, ...` |
+| Charts, drawings, macros, external links and other unmodeled parts | Omitted. Original XML and unknown attributes are not kept. | Warning: `XLSX charts, macros, drawings, ...` or `XLS charts, macros, drawings, rich styles, ...` |
 | Movable split panes and additional worksheet views (XLSX) | Keeps frozen panes from the primary view. | Warning when omitting a pane |
 | Column hiding, grouping and best fit (XLSX) | Keeps explicit widths. | Warning when omitting a column setting |
 | Gradient fills, diagonal borders and named styles (XLSX) | Omitted or flattened into cell styles. | Warning: `Unsupported XLSX style records omitted ...` |
