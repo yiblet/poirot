@@ -220,6 +220,11 @@ fn rule_may_reference(text: &str, old: &str) -> bool {
         } else if quoted {
             outside.push(' ');
         } else {
+            if ch == '!' {
+                while outside.chars().next_back().is_some_and(char::is_whitespace) {
+                    outside.pop();
+                }
+            }
             outside.push(ch);
         }
     }
