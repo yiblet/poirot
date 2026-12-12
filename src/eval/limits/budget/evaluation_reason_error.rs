@@ -13,14 +13,9 @@ pub enum EvaluationReasonError {
     /// CELL requires unmodeled file, protection or display metadata.
     #[error("CELL requires unmodeled file, protection or display metadata")]
     CellUnmodeledMetadata,
-    /// PIVOTBY cannot explicitly output field headers.
-    #[error(
-        "PIVOTBY field-header publication is not supported; use automatic mode or field_headers 0 or 1"
-    )]
-    PivotFieldHeaderPublication,
-    /// PIVOTBY currently supports one reducer.
-    #[error("PIVOTBY currently supports one reducer")]
-    PivotMultipleReducers,
+    /// PIVOTBY cannot yet pair reducer vectors with multiple value columns.
+    #[error("PIVOTBY reducer vectors with multiple value columns are unsupported")]
+    PivotMultipleMeasuresAndReducers,
     /// The selected byte-text language requires unverified DBCS semantics.
     #[error("DBCS byte text is outside the verified non-DBCS contract")]
     DbcsByteText,
@@ -465,8 +460,7 @@ impl EvaluationReasonError {
             | Self::BahtMagnitudeOutsideVerifiedDomain
             | Self::CellCustomNumberFormat
             | Self::CellUnmodeledMetadata
-            | Self::PivotFieldHeaderPublication
-            | Self::PivotMultipleReducers
+            | Self::PivotMultipleMeasuresAndReducers
             | Self::CellSelectedUiReference
             | Self::DbcsByteText
             | Self::Xml(..)

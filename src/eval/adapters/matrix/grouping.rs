@@ -80,7 +80,7 @@ pub(super) fn generated_text(
     )))
 }
 
-fn ordinal_label(
+pub(super) fn ordinal_label(
     host: &mut CallHost<'_, '_>,
     prefix: &str,
     ordinal: usize,
@@ -451,19 +451,23 @@ fn groupby(host: &mut CallHost<'_, '_>, address: CellAddress) -> FunctionResult<
             && sorts.iter().any(|sort| sort.unsigned_abs() > fields as u64)
     });
     if callable {
+        let vertical = aggregators.columns == 1 && aggregators.rows > 1;
         let rows = groups
             .iter()
             .filter(|group| group.visible(fields, total_depth))
             .count()
-            .checked_add(usize::from(headers.show))
+            .checked_mul(aggregators.rows)
+            .and_then(|n| n.checked_add(usize::from(headers.show)))
             .ok_or_else(|| host.size_overflow())?;
-        if rows > crate::model::MAX_ROWS as usize
-            || sortable_columns > crate::model::MAX_COLUMNS as usize
-        {
+        let columns = fields
+            .checked_add(usize::from(vertical))
+            .and_then(|n| n.checked_add(if vertical { value_columns } else { reductions }))
+            .ok_or_else(|| host.size_overflow())?;
+        if rows > crate::model::MAX_ROWS as usize || columns > crate::model::MAX_COLUMNS as usize {
             return Err(CellError::Num.into());
         }
         host.check_values_capacity(
-            rows.checked_mul(sortable_columns)
+            rows.checked_mul(columns)
                 .ok_or_else(|| host.size_overflow())?,
         )?;
     }

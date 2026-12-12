@@ -1,19 +1,18 @@
 //! PIVOTBY connects workbook reads to independent grouping and reduction kernels.
-//! Supports multiple value columns and one reducer, with field_headers 0/1 or
-//! automatic detection. Field-header output and reducer vectors report
-//! UnsupportedCapability.
+//! Supports multiple value columns and single-measure reducer vectors.
 //! Reducer names come from the shared BuiltinAggregator::from_name mapping;
 //! unrecognized names retain the shared resolver's #NAME? outcome.
 //! Contract: <https://support.microsoft.com/en-us/excel/functions/pivotby-function>
 use super::grouping::{
     aggregate_group, append, callback_column, callback_scalar, generated_text, normalized, option,
-    ratio, reserve,
+    ordinal_label, ratio, reserve,
 };
 use super::pivot_axis::PivotAxis;
 use super::selection::compare;
 use crate::eval::adapters::elementwise::{WholeCollection, controls::IntegerControl, matrices};
 use crate::eval::host::{
-    Aggregators, CallHost, GroupReducer, OperandKind, OperandReader, ScalarOperand,
+    Aggregators, ArgumentCoercion, CallHost, GroupReducer, OperandKind, OperandReader,
+    ScalarOperand,
 };
 use crate::eval::limits::{CapabilityId, EvalResult};
 use crate::eval::session::Session;
@@ -36,23 +35,24 @@ impl<'h, 'call, 'workbook> PivotExecutor<'h, 'call, 'workbook> {
     }
 
     /// Decide whether the input starts with headers.
-    fn consumes_header(&mut self, rows: usize) -> FunctionResult<bool> {
+    fn header_mode(&mut self, rows: usize) -> FunctionResult<(bool, bool)> {
         match option(self.host, 4)? {
-            Some(0) => Ok(false),
-            Some(1) => Ok(true),
-            Some(2 | 3) => Err(self.host.unsupported(
-                CapabilityId::FunctionAdapter,
-                crate::eval::limits::EvaluationReasonError::PivotFieldHeaderPublication,
-            )),
+            Some(0) => Ok((false, false)),
+            Some(1) => Ok((true, false)),
+            Some(2) => Ok((false, true)),
+            Some(3) => Ok((true, true)),
             None => {
                 // Automatic mode consumes detected headers, but only publishes the axis keys.
                 let first = OperandReader::new(self.host).read_cell(2, 0, 0)?.value;
-                Ok(rows > 1
-                    && first.text_ref().is_some()
-                    && matches!(
-                        OperandReader::new(self.host).read_cell(2, 1, 0)?.value,
-                        CellValue::Number(_)
-                    ))
+                Ok((
+                    rows > 1
+                        && first.text_ref().is_some()
+                        && matches!(
+                            OperandReader::new(self.host).read_cell(2, 1, 0)?.value,
+                            CellValue::Number(_)
+                        ),
+                    false,
+                ))
             }
             _ => Err(CellError::Value.into()),
         }
@@ -385,21 +385,68 @@ impl<'h, 'call, 'workbook> PivotExecutor<'h, 'call, 'workbook> {
         )
     }
 
+    /// Read a source field name or generate its role-specific ordinal label.
+    fn field_label(
+        &mut self,
+        argument: usize,
+        field: usize,
+        consume: bool,
+        prefix: &str,
+    ) -> FunctionResult<CellValue> {
+        if consume {
+            Ok(normalized(
+                OperandReader::new(self.host)
+                    .read_cell(argument, 0, field)?
+                    .value,
+            ))
+        } else {
+            ordinal_label(self.host, prefix, field.saturating_add(1))
+        }
+    }
+
+    /// Join column field names for the top header row.
+    fn column_field_label(&mut self, fields: usize, consume: bool) -> FunctionResult<CellValue> {
+        let mut labels = reserve(self.host, fields)?;
+        for field in 0..fields {
+            let label = self.field_label(1, field, consume, "Column Field")?;
+            let units = ArgumentCoercion::new(self.host).coerce_text_units(&label)?;
+            append(&mut labels, units)?;
+        }
+        let mut parts = reserve(self.host, fields.saturating_mul(2))?;
+        for (index, label) in labels.iter().enumerate() {
+            if index > 0 {
+                append(&mut parts, crate::model::TextRef::Utf8(", "))?;
+            }
+            append(&mut parts, crate::model::TextRef::Utf16(label))?;
+        }
+        generated_text(self.host, &parts)
+    }
+
     /// Calculate publication dimensions from the visible groups and axis labels.
     fn output_shape(
         &mut self,
         rows: &PivotAxis,
         columns: &PivotAxis,
-        row_count: usize,
-        column_count: usize,
+        visible: (usize, usize),
         measures: usize,
+        show_headers: bool,
+        aggregators: &Aggregators,
     ) -> FunctionResult<(usize, usize, usize)> {
-        let output_rows = row_count
-            .checked_add(columns.keys.cols())
+        let vertical = aggregators.rows > 1;
+        let horizontal = aggregators.columns > 1;
+        let output_rows = visible
+            .0
+            .checked_mul(aggregators.rows)
+            .and_then(|n| n.checked_add(columns.keys.cols()))
+            .and_then(|n| n.checked_add(usize::from(horizontal)))
+            .and_then(|n| n.checked_add(if show_headers { 2 } else { 0 }))
             .ok_or_else(|| self.host.size_overflow())?;
-        let output_columns = column_count
+        let output_columns = visible
+            .1
             .checked_mul(measures)
-            .and_then(|columns| columns.checked_add(rows.keys.cols()))
+            .and_then(|n| n.checked_mul(aggregators.columns))
+            .and_then(|n| n.checked_add(rows.keys.cols()))
+            .and_then(|n| n.checked_add(usize::from(vertical)))
             .ok_or_else(|| self.host.size_overflow())?;
         if output_rows > crate::model::MAX_ROWS as usize
             || output_columns > crate::model::MAX_COLUMNS as usize
@@ -426,12 +473,22 @@ impl<'h, 'call, 'workbook> PivotExecutor<'h, 'call, 'workbook> {
             return Err(CellError::Value.into());
         }
         let aggregators = Aggregators::resolve(self.host, 3, true)?;
-        if aggregators.members.len() != 1 {
+        if aggregators.members.len() > 1 && value_shape.columns != 1 {
             return Err(self.host.unsupported(
                 CapabilityId::FunctionAdapter,
-                crate::eval::limits::EvaluationReasonError::PivotMultipleReducers,
+                crate::eval::limits::EvaluationReasonError::PivotMultipleMeasuresAndReducers,
             ));
         }
+        let vertical = aggregators.rows > 1;
+        let horizontal = aggregators.columns > 1;
+        let prefix_columns = row_shape
+            .columns
+            .checked_add(usize::from(vertical))
+            .ok_or_else(|| self.host.size_overflow())?;
+        let measures_per_group = value_shape
+            .columns
+            .checked_mul(aggregators.columns)
+            .ok_or_else(|| self.host.size_overflow())?;
         let operation = aggregators.members.first().ok_or(CellError::Value)?;
         let relative = match option(self.host, 10)?.unwrap_or(0) {
             0 => PivotRelativeTo::Column,
@@ -441,7 +498,7 @@ impl<'h, 'call, 'workbook> PivotExecutor<'h, 'call, 'workbook> {
             4 => PivotRelativeTo::ParentRow,
             _ => return Err(CellError::Value.into()),
         };
-        let consume = self.consumes_header(row_shape.rows)?;
+        let (consume, show_headers) = self.header_mode(row_shape.rows)?;
         let included = WholeCollection::at(9).selected_rows(
             self.host,
             row_shape.rows,
@@ -473,9 +530,13 @@ impl<'h, 'call, 'workbook> PivotExecutor<'h, 'call, 'workbook> {
         let (output_rows, output_cols, count) = self.output_shape(
             &rows,
             &columns,
-            visible(&rows, row_controls.0),
-            visible(&columns, col_controls.0),
+            (
+                visible(&rows, row_controls.0),
+                visible(&columns, col_controls.0),
+            ),
             measures,
+            show_headers,
+            &aggregators,
         )?;
         self.host.check_values_capacity(count)?;
 
@@ -535,12 +596,24 @@ impl<'h, 'call, 'workbook> PivotExecutor<'h, 'call, 'workbook> {
         let col_subtotals = subtotals_in(&columns, &col_layout);
 
         let mut output = reserve(self.host, count)?;
+        if show_headers {
+            for _ in 0..prefix_columns {
+                append(&mut output, generated_text(self.host, &[])?)?;
+            }
+            append(
+                &mut output,
+                self.column_field_label(columns.keys.cols(), consume)?,
+            )?;
+            for _ in prefix_columns.saturating_add(1)..output_cols {
+                append(&mut output, generated_text(self.host, &[])?)?;
+            }
+        }
         for field in 0..columns.keys.cols() {
-            for _ in 0..rows.keys.cols() {
+            for _ in 0..prefix_columns {
                 append(&mut output, generated_text(self.host, &[])?)?;
             }
             for &column in &col_layout {
-                for _ in 0..measures {
+                for _ in 0..measures_per_group {
                     append(
                         &mut output,
                         self.label(&columns, column, field, col_subtotals)?,
@@ -548,52 +621,106 @@ impl<'h, 'call, 'workbook> PivotExecutor<'h, 'call, 'workbook> {
                 }
             }
         }
-        for &row in &row_layout {
-            for field in 0..rows.keys.cols() {
-                append(&mut output, self.label(&rows, row, field, row_subtotals)?)?;
+        if horizontal {
+            for _ in 0..prefix_columns {
+                append(&mut output, generated_text(self.host, &[])?)?;
             }
-            for &column in &col_layout {
-                let column_group = columns.groups.get(column).ok_or(CellError::Value)?;
-                for measure in 0..measures {
-                    // Excel leaves column subtotal and grand-total cells empty for multiple measures.
-                    let value = if measures > 1 && column_group.depth < columns.keys.cols() {
-                        generated_text(self.host, &[])?
-                    } else {
-                        let cached = match (row, column) {
-                            (row, 0) if row != 0 => {
-                                row_sort_values.as_ref().and_then(|(sorted, values)| {
-                                    if measure == *sorted {
-                                        values.get(row)
-                                    } else {
-                                        None
-                                    }
-                                })
-                            }
-                            (0, column) if column != 0 => {
-                                col_sort_values.as_ref().and_then(|(sorted, values)| {
-                                    if measure == *sorted {
-                                        values.get(column)
-                                    } else {
-                                        None
-                                    }
-                                })
-                            }
-                            _ => None,
-                        };
-                        if let Some(cached) = cached {
-                            self.host.copy_cell_value(cached)?
+            for _ in &col_layout {
+                for reducer in &aggregators.members {
+                    append(
+                        &mut output,
+                        generated_text(self.host, &[crate::model::TextRef::Utf8(reducer.name())])?,
+                    )?;
+                }
+            }
+        }
+        if show_headers {
+            for field in 0..rows.keys.cols() {
+                append(
+                    &mut output,
+                    self.field_label(0, field, consume, "Row Field")?,
+                )?;
+            }
+            if vertical {
+                append(&mut output, generated_text(self.host, &[])?)?;
+            }
+            for _ in &col_layout {
+                for field in 0..measures_per_group {
+                    append(
+                        &mut output,
+                        self.field_label(2, if horizontal { 0 } else { field }, consume, "Value")?,
+                    )?;
+                }
+            }
+        }
+        for &row in &row_layout {
+            for reducer_row in 0..aggregators.rows {
+                for field in 0..rows.keys.cols() {
+                    append(&mut output, self.label(&rows, row, field, row_subtotals)?)?;
+                }
+                if vertical {
+                    let reducer = aggregators
+                        .members
+                        .get(reducer_row)
+                        .ok_or(CellError::Value)?;
+                    append(
+                        &mut output,
+                        generated_text(self.host, &[crate::model::TextRef::Utf8(reducer.name())])?,
+                    )?;
+                }
+                for &column in &col_layout {
+                    let column_group = columns.groups.get(column).ok_or(CellError::Value)?;
+                    for measure in 0..measures {
+                        for reducer_index in if horizontal {
+                            0..aggregators.members.len()
                         } else {
-                            self.cell(
-                                (&rows, &columns),
-                                &values,
-                                (row, column),
-                                measure,
-                                operation,
-                                relative,
-                            )?
+                            reducer_row..reducer_row.saturating_add(1)
+                        } {
+                            let reducer = aggregators
+                                .members
+                                .get(reducer_index)
+                                .ok_or(CellError::Value)?;
+                            let value = if measures > 1 && column_group.depth < columns.keys.cols()
+                            {
+                                generated_text(self.host, &[])?
+                            } else {
+                                let cached = if reducer_index == 0 {
+                                    match (row, column) {
+                                        (row, 0) if row != 0 => {
+                                            row_sort_values.as_ref().and_then(|(sorted, values)| {
+                                                (measure == *sorted)
+                                                    .then(|| values.get(row))
+                                                    .flatten()
+                                            })
+                                        }
+                                        (0, column) if column != 0 => {
+                                            col_sort_values.as_ref().and_then(|(sorted, values)| {
+                                                (measure == *sorted)
+                                                    .then(|| values.get(column))
+                                                    .flatten()
+                                            })
+                                        }
+                                        _ => None,
+                                    }
+                                } else {
+                                    None
+                                };
+                                if let Some(cached) = cached {
+                                    self.host.copy_cell_value(cached)?
+                                } else {
+                                    self.cell(
+                                        (&rows, &columns),
+                                        &values,
+                                        (row, column),
+                                        measure,
+                                        reducer,
+                                        relative,
+                                    )?
+                                }
+                            };
+                            append(&mut output, value)?;
                         }
-                    };
-                    append(&mut output, value)?;
+                    }
                 }
             }
         }

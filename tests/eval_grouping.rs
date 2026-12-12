@@ -630,3 +630,126 @@ fn groupby_sorts_custom_aggregates_with_stable_ties() {
         );
     }
 }
+
+#[test]
+fn groupby_named_custom_reducer_vectors_preserve_orientation_and_totals() {
+    // Microsoft documents lambda vectors and says their orientation controls layout.
+    // https://support.microsoft.com/en-us/excel/functions/groupby-function
+    let mut book = Workbook::new();
+    book.add_sheet("S").unwrap();
+    book.define_name("TotalFn", "LAMBDA(x,SUM(x))", None)
+        .unwrap();
+    book.define_name("RangeFn", "LAMBDA(x,MAX(x)-MIN(x))", None)
+        .unwrap();
+    for (vector, expected) in [
+        (
+            "HSTACK(TotalFn,RangeFn)",
+            vec![
+                (1, 2, 10.),
+                (1, 3, 4.),
+                (2, 2, 11.),
+                (2, 3, 0.),
+                (3, 2, 21.),
+                (3, 3, 8.),
+            ],
+        ),
+        (
+            "VSTACK(TotalFn,RangeFn)",
+            vec![
+                (1, 3, 10.),
+                (2, 3, 4.),
+                (3, 3, 11.),
+                (4, 3, 0.),
+                (5, 3, 21.),
+                (6, 3, 8.),
+            ],
+        ),
+    ] {
+        let call = format!(r#"GROUPBY({{"A";"A";"B"}},{{3;7;11}},{vector},0,1)"#);
+        for (row, col, value) in expected {
+            assert_eq!(
+                result(&book, &format!("INDEX({call},{row},{col})")),
+                value.into(),
+                "{call} ({row},{col})"
+            );
+        }
+    }
+    assert_eq!(
+        result(&book, "GROUPBY(1,2,HSTACK(TotalFn,Missing),0,0)"),
+        CellValue::Error(CellError::Name)
+    );
+    book.define_name("BadArity", "LAMBDA(x,y,x)", None).unwrap();
+    assert_eq!(
+        result(&book, "GROUPBY(1,2,HSTACK(TotalFn,BadArity),0,0)"),
+        CellValue::Error(CellError::Value)
+    );
+}
+
+#[test]
+fn callback_vectors_sort_once_and_reject_output_before_invocation() {
+    use poirot::eval::functions::{extensions::*, registry::Arity};
+
+    let mut book = Workbook::new();
+    book.add_sheet("S").unwrap();
+    book.define_name("FirstFn", "LAMBDA(x,COUNT_CALL()+SUM(x))", None)
+        .unwrap();
+    book.define_name("SecondFn", "LAMBDA(x,COUNT_CALL()+SUM(x))", None)
+        .unwrap();
+    let mut registry = ExtensionRegistry::new();
+    registry
+        .register(
+            ExtensionNamespace::UserDefined,
+            "COUNT_CALL",
+            "group-vector-effects",
+            ExtensionContract {
+                arity: Arity {
+                    minimum: 0,
+                    maximum: 0,
+                },
+                evaluation: ExtensionEvaluationStrategy::Eager,
+                capabilities: ExtensionCapabilities {
+                    references: false,
+                    arrays: false,
+                    context: false,
+                },
+                cacheability: ExtensionCacheability::Volatile,
+            },
+            |_: &mut dyn ExtensionHost| Ok(ExtensionOutput::Scalar(1.0.into())),
+        )
+        .unwrap();
+    let source = "GROUPBY(SEQUENCE(12),SEQUENCE(12),HSTACK(FirstFn,SecondFn),0,0,-2)";
+    let run = |budgets| {
+        run_formula_with_extensions(
+            &book,
+            0,
+            target("Z100").address,
+            source,
+            ExtensionExecution {
+                registry: &registry,
+                context: Default::default(),
+                budgets,
+            },
+        )
+    };
+    // Twelve groups times three output columns need 36 cells. A lower budget
+    // permits each 12-cell input but must reject before any reducer is invoked.
+    let failed = run(EvaluationBudgets {
+        materialized_values: 30,
+        ..Default::default()
+    });
+    assert!(matches!(
+        failed.outcome,
+        EvaluationOutcome::Aborted {
+            failure: EvaluationError::Budget(_),
+            ..
+        }
+    ));
+    assert!(failed.trace.invocations.is_empty());
+    let completed = run(Default::default());
+    assert!(matches!(
+        completed.outcome,
+        EvaluationOutcome::Complete { .. }
+    ));
+    // Two callbacks for each of the twelve groups, reused for sorting/publication.
+    assert_eq!(completed.trace.invocations.len(), 24);
+}
