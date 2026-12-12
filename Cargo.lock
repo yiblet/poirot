@@ -568,7 +568,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "poirot"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocation-counter",
  "cfb",
@@ -591,7 +591,7 @@ dependencies = [
 
 [[package]]
 name = "poirot-functions"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bigdecimal",
  "libm",
@@ -612,7 +612,7 @@ dependencies = [
 
 [[package]]
 name = "poirot-io"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cfb",
  "poirot-functions",
@@ -626,7 +626,7 @@ dependencies = [
 
 [[package]]
 name = "poirot-parsing"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "allocation-counter",
  "nom",
@@ -637,14 +637,14 @@ dependencies = [
 
 [[package]]
 name = "poirot-test-excel-specs"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "poirot-test-runner",
 ]
 
 [[package]]
 name = "poirot-test-runner"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "clap",
  "poirot",
