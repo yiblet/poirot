@@ -126,7 +126,9 @@ and reuses its result for repeated reads within that cycle.
 
 - **Iterative circular calculation.** Poirot does not iterate circular formulas
   using Excel's iteration settings. Recursive cell reads can produce `#REF!`,
-  and circular spill dependencies can stop evaluation.
+  and circular spill dependencies can stop evaluation. XLSX imports report a
+  `RepresentationLoss` warning when iterative calculation is enabled; its settings
+  are not retained on save.
   [Cell execution](../src/eval/session/cells/cell_attempt.rs)
 - **External workbook links.** Poirot does not load linked workbooks or
   calculate references to them.
@@ -257,6 +259,8 @@ an exported copy.
 
 XLSX saves use Excel's stored spelling for recognized future functions in cell
 formulas, defined names and table formulas.
+XLSX print areas and print titles are retained as sheet-scoped defined names.
+
 Worksheet and defined-name attributes use SpreadsheetML escaping to preserve
 literal escape sequences and whitespace.
 
@@ -296,7 +300,6 @@ encryption failures have a `BiffRepresentationError` source. Encrypted XLSX uses
 | Column hiding, grouping and best fit (XLSX) | Keeps explicit widths. | Warning when omitting a column setting |
 | Gradient fills, diagonal borders, named styles and row/column style inheritance (XLSX) | Omitted or flattened into cell styles. | Warning: `Unsupported XLSX style records omitted ...` or `XLSX row/column style inheritance is omitted` |
 | Rich text runs | Imported as plain text. | No separate warning |
-| Print areas and print titles (XLSX) | Omitted. | No warning |
 | Filtered-out rows (`RowVisibility::filtered_out`) | Saves write filtered-out rows as hidden. On XLSX import, hidden table data rows that fail a retained ASCII text or blank selection recover filtered-out status. Other hidden rows import as manually hidden. | No warning |
 
 ## Checking your workbook

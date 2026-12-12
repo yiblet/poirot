@@ -176,3 +176,70 @@ fn export_refuses_authored_holes_and_overlapping_or_nested_spill_owners() {
         .unwrap();
     assert!(write_xlsx_to_buffer(&book).is_err());
 }
+
+#[test]
+fn cross_sheet_references_follow_resized_spill_through_xlsx() {
+    // Microsoft documents SEQUENCE's default start and step as 1, and a direct
+    // reference to an empty cell as displaying 0:
+    // https://support.microsoft.com/en-us/excel/functions/sequence-function
+    // https://support.microsoft.com/en-us/excel/data-types-dot-functions
+    let mut book = Workbook::new();
+    let data = book.add_sheet("Data").unwrap();
+    data.set_value("A1", 3).unwrap();
+    data.set_formula("B1", "SEQUENCE(A1)").unwrap();
+    let summary = book.add_sheet("Summary").unwrap();
+    summary.set_formula("A1", "Data!B3").unwrap();
+    summary.set_formula("A2", "SUM(Data!B1#)").unwrap();
+    book.recalculate().unwrap();
+
+    let value = |book: &Workbook, sheet: usize, address: &str| {
+        book.sheet(sheet)
+            .unwrap()
+            .get(at(address))
+            .unwrap()
+            .unwrap()
+            .value
+            .clone()
+    };
+    assert_eq!(value(&book, 0, "B3"), CellValue::Number(3.));
+    assert_eq!(value(&book, 1, "A1"), CellValue::Number(3.));
+    assert_eq!(value(&book, 1, "A2"), CellValue::Number(6.));
+
+    book.sheet_mut(0).unwrap().set_value("A1", 2).unwrap();
+    book.recalculate().unwrap();
+    assert!(book.sheet(0).unwrap().get(at("B3")).unwrap().is_none());
+    assert_eq!(value(&book, 0, "B2"), CellValue::Number(2.));
+    assert_eq!(value(&book, 1, "A1"), CellValue::Number(0.));
+    assert_eq!(value(&book, 1, "A2"), CellValue::Number(3.));
+
+    let bytes = book.save_xlsx().to_buffer().unwrap();
+    let mut zip = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
+    let mut xml = String::new();
+    zip.by_name("xl/worksheets/sheet1.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    assert!(xml.contains(r#"<f t="array" ref="B1:B2">"#), "{xml}");
+    assert!(!xml.contains(r#"r="B3""#), "{xml}");
+    drop(zip);
+
+    let mut reopened = Workbook::from_bytes(&bytes).unwrap();
+    assert!(reopened.sheet(0).unwrap().get(at("B3")).unwrap().is_none());
+    assert_eq!(value(&reopened, 0, "B2"), CellValue::Number(2.));
+    assert_eq!(value(&reopened, 1, "A1"), CellValue::Number(0.));
+    assert_eq!(value(&reopened, 1, "A2"), CellValue::Number(3.));
+    reopened.recalculate().unwrap();
+    assert!(reopened.sheet(0).unwrap().get(at("B3")).unwrap().is_none());
+    assert_eq!(value(&reopened, 0, "B2"), CellValue::Number(2.));
+    assert_eq!(value(&reopened, 1, "A1"), CellValue::Number(0.));
+    assert_eq!(value(&reopened, 1, "A2"), CellValue::Number(3.));
+    let resaved = reopened.save_xlsx().to_buffer().unwrap();
+    let mut zip = zip::ZipArchive::new(Cursor::new(&resaved)).unwrap();
+    let mut xml = String::new();
+    zip.by_name("xl/worksheets/sheet1.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    assert!(xml.contains(r#"<f t="array" ref="B1:B2">"#), "{xml}");
+    assert!(!xml.contains(r#"r="B3""#), "{xml}");
+}
