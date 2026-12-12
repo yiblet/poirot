@@ -399,3 +399,234 @@ fn root_and_model_workbooks_share_storage_and_raw_rename_is_explicit() {
         Some("A1*2")
     );
 }
+
+#[test]
+fn complete_model_comparison_gate() {
+    // Original scenarios, authored for Poirot under the repository's MIT terms.
+    // Microsoft documents DATE, VLOOKUP, implicit intersection, and SEQUENCE:
+    // https://support.microsoft.com/en-us/excel/functions/date-function
+    // https://support.microsoft.com/en-us/excel/functions/vlookup-function
+    // https://support.microsoft.com/en-us/excel/implicit-intersection-operator
+    // https://support.microsoft.com/en-us/excel/functions/sequence-function
+    // The date-system assumption is Excel 1900; no Excel run is claimed.
+    /// Expected stored values at selected model coordinates.
+    type Expected = Vec<(&'static str, Option<CellValue>)>;
+    /// One model, edit, and independently calculated checkpoints.
+    struct Case {
+        name: &'static str,
+        book: Workbook,
+        edit: (&'static str, f64),
+        original: Expected,
+        edited: Expected,
+        formulas: Vec<(&'static str, &'static str)>,
+        original_extents: Vec<(&'static str, &'static str)>,
+        edited_extents: Vec<(&'static str, &'static str)>,
+    }
+    fn number(value: f64) -> Option<CellValue> {
+        Some(CellValue::Number(value))
+    }
+    fn inspect(book: &Workbook, expected: &Expected, stage: &str, mismatches: &mut Vec<String>) {
+        for (address, expected) in expected {
+            let observed = book
+                .sheet(0)
+                .unwrap()
+                .get(*address)
+                .unwrap()
+                .map(|cell| cell.value.clone());
+            if observed != *expected {
+                mismatches.push(format!(
+                    "{stage} {address}: expected {expected:?}, got {observed:?}"
+                ));
+            }
+        }
+    }
+    fn run(case: &mut Case) -> Result<Vec<String>, Box<dyn Error>> {
+        let mut mismatches = Vec::new();
+        for (stage, expected) in [("original", &case.original), ("edited", &case.edited)] {
+            if stage == "edited" {
+                case.book
+                    .sheet_mut(0)
+                    .unwrap()
+                    .set_value(case.edit.0, case.edit.1)?;
+            }
+            case.book.recalculate()?;
+            inspect(&case.book, expected, stage, &mut mismatches);
+            let sheet = case.book.sheet(0).unwrap();
+            let table = sheet.tables().to_vec();
+            let extents: Vec<_> = sheet.spill_extents().collect();
+            let expected_extents = if stage == "original" {
+                &case.original_extents
+            } else {
+                &case.edited_extents
+            };
+            let actual_extents: Vec<_> = extents
+                .iter()
+                .map(|(first, last)| (first.to_string(), last.to_string()))
+                .collect();
+            let expected_extents: Vec<_> = expected_extents
+                .iter()
+                .map(|(first, last)| (first.to_string(), last.to_string()))
+                .collect();
+            if actual_extents != expected_extents {
+                mismatches.push(format!(
+                    "{stage}: extents {actual_extents:?} != {expected_extents:?}"
+                ));
+            }
+            let bytes = case.book.save_xlsx().to_buffer()?;
+            let mut reopened = Workbook::from_bytes(&bytes)?;
+            inspect(
+                &reopened,
+                expected,
+                &format!("{stage} saved"),
+                &mut mismatches,
+            );
+            if reopened
+                .sheet(0)
+                .unwrap()
+                .spill_extents()
+                .collect::<Vec<_>>()
+                != extents
+            {
+                mismatches.push(format!("{stage}: array extents changed"));
+            }
+            if reopened.sheet(0).unwrap().tables() != table {
+                mismatches.push(format!("{stage}: table metadata changed"));
+            }
+            for (address, formula) in &case.formulas {
+                let observed = reopened
+                    .sheet(0)
+                    .unwrap()
+                    .get(*address)
+                    .unwrap()
+                    .and_then(|cell| cell.formula.as_deref());
+                if observed != Some(*formula) {
+                    mismatches.push(format!(
+                        "{stage} {address}: formula {observed:?} != {formula}"
+                    ));
+                }
+            }
+            reopened.recalculate()?;
+            inspect(
+                &reopened,
+                expected,
+                &format!("{stage} reopened"),
+                &mut mismatches,
+            );
+            case.book = reopened;
+        }
+        Ok(mismatches)
+    }
+
+    let mut calendar = Workbook::new();
+    let sheet = calendar.add_sheet("Data").unwrap();
+    for (address, value) in [
+        ("A1", 1),
+        ("D1", 1),
+        ("D2", 2),
+        ("E1", 10),
+        ("E2", 20),
+        ("G1", 3),
+        ("G2", 5),
+        ("G3", 7),
+    ] {
+        sheet.set_value(address, value).unwrap();
+    }
+    for (address, formula) in [
+        ("B1", "DATE(2024,A1,1)"),
+        ("B2", "@G1:G3*2"),
+        ("C1", "VLOOKUP(A1,D1:E2,2,FALSE)"),
+        ("H1", "SEQUENCE(A1+1)"),
+    ] {
+        sheet.set_formula(address, formula).unwrap();
+    }
+    sheet
+        .set_formula_with_cached_value("K1", "A1*{1;2}", 1.0.into())
+        .unwrap();
+    sheet
+        .set_array_formula_extent(
+            "K1".parse().unwrap(),
+            "K2".parse().unwrap(),
+            "A1*{1;2}",
+            poirot::model::ArrayFormulaKind::Fixed,
+        )
+        .unwrap();
+    let calendar = Case {
+        name: "calendar_lookup_spill",
+        book: calendar,
+        edit: ("A1", 2.),
+        // 2024-01-01 and 2024-02-01 are Excel serials 45292 and 45323.
+        original: vec![
+            ("B1", number(45292.)),
+            ("B2", number(10.)),
+            ("C1", number(10.)),
+            ("H1", number(1.)),
+            ("H2", number(2.)),
+            ("H3", None),
+            ("K1", number(1.)),
+            ("K2", number(2.)),
+        ],
+        edited: vec![
+            ("B1", number(45323.)),
+            ("B2", number(10.)),
+            ("C1", number(20.)),
+            ("H1", number(1.)),
+            ("H2", number(2.)),
+            ("H3", number(3.)),
+            ("K1", number(2.)),
+            ("K2", number(4.)),
+        ],
+        original_extents: vec![("H1", "H2"), ("K1", "K2")],
+        edited_extents: vec![("H1", "H3"), ("K1", "K2")],
+        formulas: vec![
+            ("B1", "DATE(2024,A1,1)"),
+            ("B2", "@G1:G3*2"),
+            ("C1", "VLOOKUP(A1,D1:E2,2,FALSE)"),
+            ("H1", "_xlfn.SEQUENCE(A1+1)"),
+            ("K1", "A1*{1;2}"),
+        ],
+    };
+    // The repository's original structured-reference fixture has Amount 3,7
+    // and its fixed total is 10. Editing 3 to 5 yields 12 and doubles to 10.
+    let table = Case {
+        name: "sales_table",
+        book: Workbook::from_bytes(include_bytes!("assets/structured-references.xlsx")).unwrap(),
+        edit: ("A2", 5.),
+        original: vec![
+            ("B2", number(6.)),
+            ("B3", number(14.)),
+            ("D1", number(10.)),
+            ("D2", number(10.)),
+        ],
+        edited: vec![
+            ("B2", number(10.)),
+            ("B3", number(14.)),
+            ("D1", number(12.)),
+            ("D2", number(10.)),
+        ],
+        original_extents: vec![],
+        edited_extents: vec![],
+        formulas: vec![("D1", "SUM(Sales[Amount])"), ("D2", "SUM(Sales[#Totals])")],
+    };
+    let mut blocked = Vec::new();
+    let mut mismatch = Vec::new();
+    for mut case in [calendar, table] {
+        match run(&mut case) {
+            Ok(issues) if issues.is_empty() => eprintln!(
+                "{}: pass (values, types, spill cells, formulas and tables)",
+                case.name
+            ),
+            Ok(issues) => {
+                eprintln!("{}: mismatches {issues:?}", case.name);
+                mismatch.push(case.name);
+            }
+            Err(error) => {
+                eprintln!("{}: blocked: {error}", case.name);
+                blocked.push(case.name);
+            }
+        }
+    }
+    assert!(
+        blocked.is_empty() && mismatch.is_empty(),
+        "blocked={blocked:?}; mismatches={mismatch:?}"
+    );
+}

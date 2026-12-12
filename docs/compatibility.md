@@ -63,7 +63,7 @@ These available functions have restrictions that may affect your workbook:
 
 | Functions | Supported behavior and limits | Tests |
 | --- | --- | --- |
-| `AGGREGATE` | Supports `function_num` 1–19, `options` 0–7, references, arrays and arrays of `k` values for rank, percentile and quartile functions. Three-dimensional references are refused. Filtered-out rows are excluded from references for every option; agreement with Excel for this rule is unverified. | [Aggregate tests](https://github.com/yiblet/poirot/blob/master/tests/eval_aggregate.rs) |
+| `AGGREGATE` | Supports `function_num` 1–19, `options` 0–7, references, arrays and arrays of `k` values for rank, percentile and quartile functions. Three-dimensional references are refused. Options 1, 3, 5 and 7 exclude filtered and manually hidden rows from references; options 0, 2, 4 and 6 include them. Calculated arrays do not retain row visibility. This follows [Microsoft’s option table](https://support.microsoft.com/en-us/excel/functions/aggregate-function) and a [published Excel table-reference experiment](https://andrewmoss.me/how-does-excel-handle-unfiltered-and-hidden-rows/), which does not record an Excel build. | [Aggregate tests](https://github.com/yiblet/poirot/blob/master/tests/eval_aggregate.rs) |
 | `SHEETS`, `ISFORMULA`, `FORMULATEXT` | `SHEETS` counts worksheets; chart, macro and dialog sheets are unsupported. `ISFORMULA` and `FORMULATEXT` inspect stored or scenario-edited formula text without calculating the referenced formula, and update when that text changes. | [Formula metadata tests](https://github.com/yiblet/poirot/blob/master/tests/eval_formula_metadata.rs) |
 | `CELL` | Requires an explicit reference; ranges use the upper-left cell. Supports `address`, `row`, `col`, `contents`, `type`, `prefix`, `format`, `color` and `parentheses`. Format requests accept recognized format strings only; `parentheses` always returns 0, even for formats using parentheses. Other formats, filename, protection and width are unsupported. | [Cell information tests](https://github.com/yiblet/poirot/blob/master/tests/eval_cell_information.rs) |
 | `GROUPBY` | Supports builtin aggregators and named unary `LAMBDA` reducers, including vectors supplied with `HSTACK` or `VSTACK`, over each selected group. Inline lambda expressions inside reducer vectors are unsupported. Sort by grouping fields or aggregate values. | [Grouping tests](https://github.com/yiblet/poirot/blob/master/tests/eval_grouping.rs) |
@@ -324,6 +324,11 @@ encryption failures have a `BiffRepresentationError` source. Encrypted XLSX uses
    a scenario, or workbook recalculation, when every saved result must be current.
 
 ### Run and interpret repository checks
+
+The original model comparison gate can be rerun with
+`cargo test --test integration ordinary_workbook::complete_model_comparison_gate -- --exact --nocapture`.
+It checks independently calculated values and types, spill extents, formula and
+table preservation before and after an input edit and XLSX reopening.
 
 The [compatibility runner](https://github.com/yiblet/poirot/blob/master/crates/poirot-test-runner/README.md)
 lists cases, runs a selection and generates reports:

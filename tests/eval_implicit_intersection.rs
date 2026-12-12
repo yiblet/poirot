@@ -337,3 +337,113 @@ fn single_preserves_operator_scalar_publication_and_operational_failure_contract
         }
     }
 }
+
+#[test]
+fn imported_legacy_intersection_and_modern_controls() {
+    use poirot::calculation::{ArrayResultPolicy, EvaluationContext, EvaluationPolicy};
+    use std::io::{Cursor, Read, Write};
+
+    // Independently authored formula and cached legacy result. Microsoft states
+    // old formulas intersect ranges with the formula's row; the explicit @
+    // operator exposes that selection, while removing it can spill. Ordinary
+    // XLSX formula records do not select a Poirot policy; the caller chooses it:
+    // https://support.microsoft.com/en-us/excel/implicit-intersection-operator
+    for (formula, scalar) in [("A1:A3*2", true), ("A1:A3*2", false), ("@A1:A3*2", false)] {
+        let mut source = workbook();
+        let sheet = source.sheet_mut(0).unwrap();
+        for (address, value) in [("A1", 3), ("A2", 5), ("A3", 7)] {
+            sheet.set_value(address, value).unwrap();
+        }
+        sheet.set_formula("B2", formula).unwrap();
+        let bytes = if !scalar && !formula.starts_with('@') {
+            source.recalculate().unwrap();
+            source.save_xlsx().to_buffer().unwrap()
+        } else {
+            // Insert a hand-authored ordinary SpreadsheetML formula record into
+            // the package. The cached 10 follows the documented intersection.
+            let seed = source.save_xlsx().to_buffer().unwrap();
+            let mut input = zip::ZipArchive::new(Cursor::new(seed)).unwrap();
+            let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            for index in 0..input.len() {
+                let mut entry = input.by_index(index).unwrap();
+                let name = entry.name().unwrap().into_owned();
+                let mut data = Vec::new();
+                entry.read_to_end(&mut data).unwrap();
+                if name == "xl/worksheets/sheet1.xml" {
+                    data = format!(r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1"><v>3</v></c></row><row r="2"><c r="A2"><v>5</v></c><c r="B2"><f>{formula}</f><v>10</v></c></row><row r="3"><c r="A3"><v>7</v></c></row></sheetData></worksheet>"#).into_bytes();
+                }
+                output
+                    .start_file(name, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                output.write_all(&data).unwrap();
+            }
+            output.finish().unwrap().into_inner()
+        };
+        let mut zip = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
+        let mut xml = String::new();
+        zip.by_name("xl/worksheets/sheet1.xml")
+            .unwrap()
+            .read_to_string(&mut xml)
+            .unwrap();
+        if !scalar && !formula.starts_with('@') {
+            assert!(
+                xml.contains(r#"<f t="array" ref="B2:B4">A1:A3*2</f>"#),
+                "{xml}"
+            );
+            assert!(zip.by_name("xl/metadata.xml").is_ok());
+        } else {
+            assert!(xml.contains(&format!("<f>{formula}</f><v>10</v>")), "{xml}");
+        }
+        let mut imported = Workbook::from_bytes(&bytes).unwrap();
+        assert_eq!(
+            imported
+                .sheet(0)
+                .unwrap()
+                .get("B2")
+                .unwrap()
+                .unwrap()
+                .formula
+                .as_deref(),
+            Some(formula)
+        );
+        let policy = EvaluationPolicy {
+            arrays: if scalar {
+                ArrayResultPolicy::ScalarIntersection
+            } else {
+                ArrayResultPolicy::DynamicSpill
+            },
+            ..Default::default()
+        };
+        imported
+            .recalculate_with_policy(EvaluationContext::default(), policy)
+            .unwrap();
+        let cell = imported.sheet(0).unwrap().get("B2").unwrap().unwrap();
+        eprintln!("{formula}, scalar={scalar}: {:?}", cell.value);
+        if scalar {
+            assert_eq!(cell.value, CellValue::Number(10.));
+            assert!(imported.sheet(0).unwrap().get("B3").unwrap().is_none());
+        } else {
+            assert_eq!(
+                cell.value,
+                if formula.starts_with('@') {
+                    CellValue::Number(10.)
+                } else {
+                    CellValue::Number(6.)
+                }
+            );
+            let sheet = imported.sheet(0).unwrap();
+            if formula.starts_with('@') {
+                assert!(sheet.get("B3").unwrap().is_none());
+            } else {
+                assert_eq!(
+                    sheet.get("B3").unwrap().unwrap().value,
+                    CellValue::Number(10.)
+                );
+                assert_eq!(
+                    sheet.get("B4").unwrap().unwrap().value,
+                    CellValue::Number(14.)
+                );
+            }
+        }
+    }
+}
