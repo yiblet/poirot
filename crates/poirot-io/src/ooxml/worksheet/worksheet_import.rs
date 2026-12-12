@@ -206,7 +206,11 @@ pub(in crate::ooxml) fn decode_worksheet(
                         }
                         Ok(Some(normalize_formula(source)?))
                     })?;
-                    if style_index == Some(0) || sheet.layout.range_style(address).is_some() {
+                    if sheet.layout.range_style(address).is_some()
+                        || explicit
+                            && (style_index == Some(0) || cell.style == crate::CellStyle::default())
+                        || !explicit && cell.style != crate::CellStyle::default()
+                    {
                         let origin = if explicit {
                             crate::CellStyleOrigin::Explicit
                         } else {

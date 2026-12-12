@@ -854,3 +854,63 @@ fn sparse_column_style_lookup_finds_spans_at_boundaries() {
         assert!(layout.column_style(index * 2 + 1).is_none());
     }
 }
+
+#[test]
+fn ordinary_cells_do_not_create_range_style_layout_on_reopen() {
+    let mut book = Workbook::new();
+    let sheet = book.add_sheet("Data").unwrap();
+    sheet.set_value("A1", 3.).unwrap();
+    sheet.set_value("B1", 4.).unwrap();
+    sheet
+        .set_style(
+            "B1",
+            CellStyle {
+                number_format: Some("0.00".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let reopened = read_workbook_bytes::<Workbook>(&write_xlsx_to_buffer(&book).unwrap()).unwrap();
+    assert!(reopened.sheet(0).unwrap().layout().is_none());
+}
+
+#[test]
+fn implicit_nonstandard_default_and_explicit_equal_xf_remain_distinct() {
+    let styles = r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="201" formatCode="0.000"/></numFmts><fonts count="1"><font/></fonts><fills count="1"><fill><patternFill patternType="none"/></fill></fills><borders count="1"><border/></borders><cellXfs count="2"><xf numFmtId="201"/><xf numFmtId="201"/></cellXfs></styleSheet>"#;
+    let sheet = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1"><v>1</v></c><c r="B1" s="1"><v>2</v></c></row></sheetData></worksheet>"#;
+    let mut book = read_workbook_bytes::<Workbook>(&fixture(styles, sheet, THEME)).unwrap();
+    let default_style = book.style_context.default_style().clone();
+    assert_ne!(default_style, CellStyle::default());
+    let row_style = CellStyle {
+        number_format: Some("0.00".into()),
+        ..Default::default()
+    };
+    book.sheet_mut(0)
+        .unwrap()
+        .set_layout(WorksheetLayout {
+            row_styles: [(0, row_style.clone())].into(),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(
+        book.sheet(0).unwrap().effective_style("A1").unwrap(),
+        Some(&row_style)
+    );
+    assert_eq!(
+        book.sheet(0).unwrap().effective_style("B1").unwrap(),
+        Some(&default_style)
+    );
+    let bytes = write_xlsx_to_buffer(&book).unwrap();
+    let xml = part(&bytes, "xl/worksheets/sheet1.xml");
+    assert!(xml.contains(r#"<c r="A1">"#), "{xml}");
+    assert!(xml.contains(r#"<c r="B1" s="0">"#), "{xml}");
+    let reopened = read_workbook_bytes::<Workbook>(&bytes).unwrap();
+    assert_eq!(
+        reopened.sheet(0).unwrap().effective_style("A1").unwrap(),
+        Some(&row_style)
+    );
+    assert_eq!(
+        reopened.sheet(0).unwrap().effective_style("B1").unwrap(),
+        Some(&default_style)
+    );
+}
