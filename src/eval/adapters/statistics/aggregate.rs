@@ -9,6 +9,7 @@ use crate::eval::host::{ArgumentCoercion, CallHost, HostOperand, OperandReader, 
 use crate::eval::limits::{CapabilityId, EvalResult, WorkKind};
 use crate::eval::session::Session;
 use crate::eval::values::core_projection::semantic;
+use crate::eval::values::function_value;
 use crate::eval::values::{
     FunctionResult, OperandOrigin, VALUE_ERROR, Value, err, numeric_outcome,
 };
@@ -328,10 +329,7 @@ pub(super) fn execute(
 ) -> EvalResult<Value> {
     if function == StatisticsFunction::CountBlank {
         let mut host = CallHost::new_inheriting(session, sheet, address, arguments);
-        match semantic(collections::execute(&mut host, address, CountBlank))? {
-            Ok(value) => Ok(value),
-            Err(error) => Ok(err(error)),
-        }
+        function_value(collections::execute(&mut host, address, CountBlank))
     } else {
         aggregate::execute(
             session,

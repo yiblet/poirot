@@ -22,11 +22,11 @@ pub(in crate::eval) fn execute(
     session: &mut Session<'_>,
     sheet: usize,
     address: CellAddress,
-    function: DatabaseFunction,
+    function: crate::eval::functions::registry::DatabaseFunction,
     arguments: ArgumentsRef<'_>,
 ) -> EvalResult<Value> {
     let mut host = CallHost::new(session, sheet, address, arguments);
-    function_value(evaluate(&mut host, function))
+    function_value(evaluate(&mut host, function.helper()))
 }
 
 pub(super) fn database_failure(host: &CallHost<'_, '_>, error: DatabaseError) -> FunctionError {

@@ -72,8 +72,6 @@ pub mod lookup;
 pub mod math;
 /// Matrix algebra and array aggregation adapters.
 pub mod matrix;
-/// Typed failures shared by builtin adapters.
-mod operational_only;
 /// Reference construction and selection adapters.
 pub mod reference;
 mod registry;

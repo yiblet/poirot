@@ -4,6 +4,7 @@ use crate::eval::functions::registry::MatrixFunction;
 use crate::eval::host::{CallHost, OperandReader, SelectionAccess};
 use crate::eval::limits::{EvalResult, EvaluationError};
 use crate::eval::session::Session;
+use crate::eval::values::function_value;
 use crate::eval::values::{
     FunctionError, FunctionResult, VALUE_ERROR, Value, err, numeric_outcome,
 };
@@ -112,10 +113,10 @@ pub(super) fn algebra(
 
 /// Dispatch modern matrix execution without a second family policy or operand port.
 pub(in crate::eval) fn execute(
-    function: MatrixFunction,
     session: &mut Session<'_>,
     sheet: usize,
     address: CellAddress,
+    function: MatrixFunction,
     args: ArgumentsRef<'_>,
 ) -> EvalResult<Value> {
     if !matches!(
@@ -138,11 +139,7 @@ pub(in crate::eval) fn execute(
         return Ok(err(VALUE_ERROR));
     }
     let mut host = CallHost::new_array(session, sheet, address, args, args.len());
-    match algebra(&mut host, function, address) {
-        Ok(value) => Ok(value),
-        Err(FunctionError::Spreadsheet(error)) => Ok(err(error)),
-        Err(FunctionError::Operational(error)) => Err(error),
-    }
+    function_value(algebra(&mut host, function, address))
 }
 
 /// Coerce modern SEQUENCE arguments and admit its independently generated numeric array.
@@ -192,11 +189,7 @@ pub(in crate::eval) fn sequence(
         Err(FunctionError::Operational(error)) => return Err(error),
     };
     match poirot_functions::matrix::sequence(rows, columns, start, step, budget) {
-        Ok(matrix) => match matrices::publish(&mut host, matrix, address, Number) {
-            Ok(value) => Ok(value),
-            Err(FunctionError::Spreadsheet(error)) => Ok(err(error)),
-            Err(FunctionError::Operational(error)) => Err(error),
-        },
+        Ok(matrix) => function_value(matrices::publish(&mut host, matrix, address, Number)),
         Err(error) => match matrices::failure(&mut host, error) {
             FunctionError::Spreadsheet(error) => Ok(err(error)),
             FunctionError::Operational(failure) => Err(failure),

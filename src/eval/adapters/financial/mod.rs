@@ -1,8 +1,7 @@
 //! Typed financial kernels over deferred scalar and whole-collection roles.
 //!
 //! Depends on: host (CallHost), session (coercion), vm (deferred arguments), functions
-//! (identities), limits (budgets), values (value channels and failures) and ports
-//! (dependency reads).
+//! (identities), limits (budgets), values (value channels and failures).
 
 mod cashflow;
 /// Financial family dispatch and its shared helpers.

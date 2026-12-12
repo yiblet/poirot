@@ -1,15 +1,13 @@
 //! Mathematical execution with shared numeric tables and collection folds.
-use crate::eval::adapters::{
-    elementwise::{
-        self, Broadcast, Kernel, MemberContext, NumericParameter, Variadic, WholeCollection,
-        collections::{self, CollectionKernel},
-    },
-    operational_only::operational_only,
+use crate::eval::adapters::elementwise::{
+    self, Broadcast, Kernel, MemberContext, NumericParameter, Variadic, WholeCollection,
+    collections::{self, CollectionKernel},
 };
 use crate::eval::functions::registry::{FunctionId, MathFunction};
 use crate::eval::host::{ArgumentCoercion, CallHost, RandomDraws};
 use crate::eval::limits::{CapabilityId, EvalResult};
 use crate::eval::session::Session;
+use crate::eval::values::function_value;
 use crate::eval::values::{FunctionError, FunctionResult, OperandOrigin, VALUE_ERROR, Value, err};
 use crate::eval::vm::ArgumentsRef;
 use crate::model::CellError::Num;
@@ -212,9 +210,5 @@ pub(super) fn execute(
         MathFunction::SeriesSum => elementwise::execute(&mut host, address, super::series::Series),
         _ => elementwise::execute(&mut host, address, Numeric(function)),
     };
-    match result {
-        Ok(value) => Ok(value),
-        Err(FunctionError::Spreadsheet(error)) => Ok(err(error)),
-        Err(error) => Err(operational_only(error)),
-    }
+    function_value(result)
 }

@@ -17,7 +17,8 @@ use crate::eval::host::{
 };
 use crate::eval::limits::{CapabilityId, EvalResult};
 use crate::eval::session::Session;
-use crate::eval::values::{FunctionError, FunctionResult, Value, err};
+use crate::eval::values::function_value;
+use crate::eval::values::{FunctionResult, Value, err};
 use crate::eval::vm::ArgumentsRef;
 use crate::model::{CellAddress, CellError, CellValue};
 use poirot_functions::matrix::{Budget, FieldRelationship, Matrix};
@@ -617,9 +618,5 @@ pub(super) fn execute(
         return Ok(err(CellError::Value));
     }
     let mut host = CallHost::new_array_slots(session, sheet, address, args, &[0, 1, 2, 6, 8, 9]);
-    match PivotExecutor::new(&mut host).execute(address) {
-        Ok(value) => Ok(value),
-        Err(FunctionError::Spreadsheet(error)) => Ok(err(error)),
-        Err(FunctionError::Operational(error)) => Err(error),
-    }
+    function_value(PivotExecutor::new(&mut host).execute(address))
 }

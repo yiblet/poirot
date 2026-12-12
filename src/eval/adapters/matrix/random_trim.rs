@@ -4,8 +4,9 @@ use crate::eval::functions::registry::MatrixFunction;
 use crate::eval::host::{CallHost, OperandKind, OperandReader, RandomDraws};
 use crate::eval::limits::{CapabilityId, EvalResult};
 use crate::eval::session::Session;
+use crate::eval::values::function_value;
 use crate::eval::values::{
-    Area, AreaKind, FunctionError, FunctionResult, ReferenceAreas, VALUE_ERROR, Value, err,
+    Area, AreaKind, FunctionResult, ReferenceAreas, VALUE_ERROR, Value, err,
 };
 use crate::eval::vm::ArgumentsRef;
 use crate::model::CellError::Ref;
@@ -227,9 +228,5 @@ pub(in crate::eval) fn execute(
         MatrixFunction::Trimrange => trim(&mut host, address),
         _ => Err(VALUE_ERROR.into()),
     };
-    match result {
-        Ok(value) => Ok(value),
-        Err(FunctionError::Spreadsheet(error)) => Ok(err(error)),
-        Err(FunctionError::Operational(error)) => Err(error),
-    }
+    function_value(result)
 }

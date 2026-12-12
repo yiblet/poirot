@@ -2,6 +2,7 @@ use super::xml_selection_host::XmlSelectionHost;
 use crate::eval::adapters::elementwise::{Broadcast, MemberContext, Variadic, text as shared};
 use crate::eval::host::{ArgumentCoercion, CallHost};
 use crate::eval::limits::EvalResult;
+use crate::eval::values::function_value;
 use crate::eval::values::{FunctionError, FunctionResult, Value, err};
 use crate::model::{CellAddress, CellError, CellValue};
 
@@ -60,5 +61,5 @@ pub(in crate::eval) fn execute(
     if length != 2 {
         return Ok(err(CellError::Value));
     }
-    super::outcome::finish(shared::expand(&mut host, address, XmlKernel))
+    function_value(shared::expand(&mut host, address, XmlKernel))
 }

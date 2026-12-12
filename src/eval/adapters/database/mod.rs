@@ -1,8 +1,8 @@
 //! Lazy workbook reads and selected-record aggregation for database functions.
 //!
 //! Depends on: host (CallHost), session (reads and coercion), vm (deferred arguments),
-//! limits (budgets), values (value channels and function failures)
-//!; sibling elementwise (shared reducers).
+//! functions (identities), limits (budgets), values (value channels and function failures)
+//! and sibling elementwise (shared reducers).
 
 /// Preserve host aborts separately from database spreadsheet/domain failures.
 mod database_match_error;

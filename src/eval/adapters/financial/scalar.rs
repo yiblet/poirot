@@ -1,25 +1,19 @@
 //! Declarative admission for loan, dollar-conversion, and monetary-format kernels.
-use crate::eval::adapters::{
-    elementwise::{
-        self, Broadcast, Kernel, MemberContext, NumericErrorAdmission, NumericParameter,
-        NumericSignature, Variadic,
-    },
-    operational_only::operational_only,
+use crate::eval::adapters::elementwise::{
+    Broadcast, Kernel, MemberContext, NumericErrorAdmission, NumericParameter, NumericSignature,
+    Variadic,
 };
-use crate::eval::functions::registry::{FinancialFunction, FunctionId};
-use crate::eval::host::{CallHost, ContextReads};
-use crate::eval::limits::EvalResult;
-use crate::eval::session::Session;
-use crate::eval::values::{FunctionError, FunctionResult, VALUE_ERROR, Value, err};
-use crate::eval::vm::ArgumentsRef;
+use crate::eval::functions::registry::FinancialFunction;
+use crate::eval::host::ContextReads;
+use crate::eval::values::{FunctionResult, VALUE_ERROR};
 use crate::model::CellError::Num;
+use crate::model::CellValue;
 use crate::model::CellValue::{Number, Text};
-use crate::model::{CellAddress, CellValue};
 use poirot_functions::financial as domain;
 
 /// Adapts payment, annuity, and interest-rate functions to broadcast execution.
 /// The parameter table supplies each function's defaults before the independent financial calculation runs.
-struct ScalarFinance(FinancialFunction);
+pub(super) struct ScalarFinance(pub(super) FinancialFunction);
 
 impl Kernel for ScalarFinance {
     type Signature = Variadic<Broadcast>;
@@ -113,36 +107,11 @@ impl Kernel for ScalarFinance {
                     host.check_text(bytes)?;
                     host.charge_work(bytes as u64)?;
                     domain::dollar(n(0)?, places, &currency.as_format())
-                }
-                .map_err(super::modern::spreadsheet)?;
+                }?;
                 return Ok(Text(output));
             }
             _ => return Err(VALUE_ERROR.into()),
-        }
-        .map_err(super::modern::spreadsheet)?;
+        }?;
         Ok(Number(number))
-    }
-}
-
-/// Execute scalar finance through the shared typed kernel runtime.
-pub(super) fn execute(
-    session: &mut Session<'_>,
-    sheet: usize,
-    address: CellAddress,
-    function: FinancialFunction,
-    args: ArgumentsRef<'_>,
-) -> EvalResult<Value> {
-    if !FunctionId::Financial(function)
-        .descriptor()
-        .arity
-        .accepts(args.len())
-    {
-        return Ok(err(VALUE_ERROR));
-    }
-    let mut host = CallHost::new_array(session, sheet, address, args, args.len());
-    match elementwise::execute(&mut host, address, ScalarFinance(function)) {
-        Ok(value) => Ok(value),
-        Err(FunctionError::Spreadsheet(error)) => Ok(err(error)),
-        Err(error) => Err(operational_only(error)),
     }
 }

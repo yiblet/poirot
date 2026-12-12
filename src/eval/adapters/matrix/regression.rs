@@ -1,11 +1,11 @@
 //! Modern regression shape admission and typed worksheet presentation.
 use crate::eval::adapters::elementwise::matrices;
 use crate::eval::adapters::elementwise::matrices::array;
-use crate::eval::adapters::operational_only::operational_only;
 use crate::eval::functions::registry::MatrixFunction;
 use crate::eval::host::{CallHost, OperandReader};
 use crate::eval::limits::EvalResult;
 use crate::eval::session::Session;
+use crate::eval::values::function_value;
 use crate::eval::values::{FunctionError, FunctionResult, VALUE_ERROR, Value, err};
 use crate::eval::vm::ArgumentsRef;
 use crate::model::CellError::Num;
@@ -287,9 +287,5 @@ pub(super) fn execute(
         2
     };
     let mut host = CallHost::new_array(session, sheet, address, args, arrays);
-    match evaluate(&mut host, function, length, address) {
-        Ok(v) => Ok(v),
-        Err(FunctionError::Spreadsheet(e)) => Ok(err(e)),
-        Err(e) => Err(operational_only(e)),
-    }
+    function_value(evaluate(&mut host, function, length, address))
 }

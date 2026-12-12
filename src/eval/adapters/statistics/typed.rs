@@ -4,15 +4,10 @@ use crate::eval::adapters::elementwise::{
     WholeCollection,
     collections::{self, Admission, CollectionKernel},
 };
-use crate::eval::adapters::operational_only::operational_only;
-use crate::eval::functions::registry::{FunctionId, StatisticsFunction};
+use crate::eval::functions::registry::StatisticsFunction;
 use crate::eval::host::CallHost;
-use crate::eval::limits::{CapabilityId, EvalResult, EvaluationError};
-use crate::eval::session::Session;
-use crate::eval::values::{
-    FunctionError, FunctionResult, VALUE_ERROR, Value, err, numeric_outcome,
-};
-use crate::eval::vm::ArgumentsRef;
+use crate::eval::limits::{CapabilityId, EvaluationError};
+use crate::eval::values::{FunctionError, FunctionResult, VALUE_ERROR, Value, numeric_outcome};
 use crate::model::CellError::{NA, Num};
 use crate::model::{CellAddress, CellValue};
 use poirot_functions::statistics as domain;
@@ -415,12 +410,10 @@ impl<R: PairRoles> Kernel for Paired<R> {
 
 /// Execute standard statistics using shared typed scalar and collection strategies.
 pub(super) fn execute(
-    session: &mut Session<'_>,
-    sheet: usize,
+    host: &mut CallHost<'_, '_>,
     address: CellAddress,
     function: StatisticsFunction,
-    arguments: ArgumentsRef<'_>,
-) -> EvalResult<Value> {
+) -> FunctionResult<Value> {
     use StatisticsFunction::{
         AveDev, AverageA, Correl, Covar, CovarianceP, CovarianceS, DevSq, Forecast, ForecastLinear,
         GeoMean, Intercept, Large, MaxA, MinA, Mode, Pearson, PercentRank, PercentRankExc,
@@ -432,44 +425,31 @@ pub(super) fn execute(
     } else {
         function
     };
-    if !FunctionId::Statistics(function)
-        .descriptor()
-        .arity
-        .accepts(arguments.len())
-    {
-        return Ok(err(VALUE_ERROR));
-    }
-    let mut host = CallHost::new_array(session, sheet, address, arguments, arguments.len());
-    let result = match function {
+    match function {
         AveDev | AverageA | DevSq | GeoMean | MaxA | MinA | StdevA | StdevPA | VarA | VarPA
-        | Mode => collections::execute(&mut host, address, Aggregate(function)),
+        | Mode => collections::execute(host, address, Aggregate(function)),
         Rank | RankEq => elementwise::execute(
-            &mut host,
+            host,
             address,
             Order::<(Broadcast, WholeCollection, Optional<Broadcast>)>::new(function),
         ),
         Large | Small | Percentile | QuartileInc | PercentRank | PercentRankInc
         | PercentRankExc => elementwise::execute(
-            &mut host,
+            host,
             address,
             Order::<(WholeCollection, Broadcast, Optional<Broadcast>)>::new(function),
         ),
         Forecast | ForecastLinear => elementwise::execute(
-            &mut host,
+            host,
             address,
             Paired::<(Broadcast, WholeCollection, WholeCollection)>::new(function),
         ),
         Correl | Pearson | Covar | CovarianceP | CovarianceS | Intercept | Slope | SumX2MY2
         | SumX2PY2 | SumXMY2 => elementwise::execute(
-            &mut host,
+            host,
             address,
             Paired::<(WholeCollection, WholeCollection)>::new(function),
         ),
-        _ => elementwise::execute(&mut host, address, Distribution(function)),
-    };
-    match result {
-        Ok(value) => Ok(value),
-        Err(FunctionError::Spreadsheet(error)) => Ok(err(error)),
-        Err(error) => Err(operational_only(error)),
+        _ => elementwise::execute(host, address, Distribution(function)),
     }
 }

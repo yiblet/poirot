@@ -1,13 +1,11 @@
 //! Bounded numeric lifting for documented real engineering special functions.
 use crate::eval::adapters::elementwise::{Broadcast, MemberContext, NumericParameter, Variadic};
 use crate::eval::functions::registry::EngineeringFunction;
-use crate::eval::limits::{CapabilityId, EvalResult};
-use crate::eval::session::Session;
-use crate::eval::values::{FunctionError, FunctionResult, VALUE_ERROR, Value};
-use crate::eval::vm::ArgumentsRef;
+use crate::eval::limits::CapabilityId;
+use crate::eval::values::{FunctionError, FunctionResult, VALUE_ERROR};
 use crate::model::CellError::Num;
+use crate::model::CellValue;
 use crate::model::CellValue::Number;
-use crate::model::{CellAddress, CellValue};
 use poirot_functions::engineering::special::{self as kernel, Bessel};
 
 /// Recognize the documented special-function execution path.
@@ -32,7 +30,7 @@ pub(super) fn handles(function: EngineeringFunction) -> bool {
 
 /// Runs real-valued engineering functions with shared ordered numeric conversion.
 /// The selected function supplies defaults and chooses the independent algorithm for each output member.
-struct Special(EngineeringFunction);
+pub(super) struct Special(pub(super) EngineeringFunction);
 
 impl crate::eval::adapters::elementwise::Kernel for Special {
     type Signature = Variadic<Broadcast>;
@@ -104,22 +102,4 @@ impl crate::eval::adapters::elementwise::Kernel for Special {
             Err(Num.into())
         }
     }
-}
-
-/// Evaluate special functions through shared typed argument admission and lifting.
-pub(super) fn execute(
-    session: &mut Session<'_>,
-    sheet: usize,
-    address: CellAddress,
-    function: EngineeringFunction,
-    arguments: ArgumentsRef<'_>,
-) -> EvalResult<Value> {
-    super::dispatch::run(
-        session,
-        sheet,
-        address,
-        function,
-        arguments,
-        Special(function),
-    )
 }

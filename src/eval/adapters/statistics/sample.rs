@@ -1,19 +1,14 @@
 //! Modern sample contracts with fixed collections and separately lifted scalar slots.
-use crate::eval::adapters::{
-    elementwise::{
-        self, ArgumentRole, Broadcast, Kernel, MemberContext, NumericParameter, NumericSignature,
-        Optional, Variadic, WholeCollection,
-        collections::{self, Admission},
-        matrices,
-    },
-    operational_only::operational_only,
+use crate::eval::adapters::elementwise::{
+    self, ArgumentRole, Broadcast, Kernel, MemberContext, NumericParameter, NumericSignature,
+    Optional, Variadic, WholeCollection,
+    collections::{self, Admission},
+    matrices,
 };
-use crate::eval::functions::registry::{FunctionId, StatisticsFunction};
+use crate::eval::functions::registry::StatisticsFunction;
 use crate::eval::host::{CallHost, OperandReader};
 use crate::eval::limits::{CapabilityId, EvalResult, EvaluationError};
-use crate::eval::session::Session;
-use crate::eval::values::{FunctionError, FunctionResult, VALUE_ERROR, Value, err};
-use crate::eval::vm::ArgumentsRef;
+use crate::eval::values::{FunctionError, FunctionResult, VALUE_ERROR, Value};
 use crate::model::CellError::{NA, Num};
 use crate::model::CellValue::Number;
 use crate::model::{CellAddress, CellValue};
@@ -498,19 +493,10 @@ impl SampleRoles for (WholeCollection, WholeCollection) {
 
 /// Execute modern samples with all collection reads outside scalar-parameter lifting.
 pub(super) fn execute(
-    session: &mut Session<'_>,
-    sheet: usize,
+    host: &mut CallHost<'_, '_>,
     address: CellAddress,
     function: StatisticsFunction,
-    args: ArgumentsRef<'_>,
-) -> EvalResult<Value> {
-    if !FunctionId::Statistics(function)
-        .descriptor()
-        .arity
-        .accepts(args.len())
-    {
-        return Ok(err(VALUE_ERROR));
-    }
+) -> FunctionResult<Value> {
     let function = match function {
         StatisticsFunction::ChisqTestLegacy => StatisticsFunction::ChisqTest,
         StatisticsFunction::FTestLegacy => StatisticsFunction::FTest,
@@ -518,32 +504,29 @@ pub(super) fn execute(
         StatisticsFunction::ZTestLegacy => StatisticsFunction::ZTest,
         other => other,
     };
-    let mut host = CallHost::new_array(session, sheet, address, args, args.len());
     use StatisticsFunction::{
         ChisqTest, FTest, Fisher, FisherInv, HarMean, Kurt, ModeMult, ModeSngl, Permut,
         PermutationA, Prob, RSq, RankAvg, Skew, SkewP, Steyx, TTest,
     };
-    let result = match function {
+    match function {
         HarMean | Kurt | Skew | SkewP | ModeSngl | ModeMult => {
-            collections::execute(&mut host, address, SampleAggregate(function))
+            collections::execute(host, address, SampleAggregate(function))
         }
         RSq | Steyx | ChisqTest | FTest => elementwise::execute(
-            &mut host,
+            host,
             address,
             Sample::<(WholeCollection, WholeCollection)>::new(function),
         ),
-        Fisher | FisherInv | Permut | PermutationA => elementwise::execute(
-            &mut host,
-            address,
-            Sample::<Variadic<Broadcast>>::new(function),
-        ),
+        Fisher | FisherInv | Permut | PermutationA => {
+            elementwise::execute(host, address, Sample::<Variadic<Broadcast>>::new(function))
+        }
         RankAvg => elementwise::execute(
-            &mut host,
+            host,
             address,
             Sample::<(Broadcast, WholeCollection, Optional<Broadcast>)>::new(function),
         ),
         TTest | Prob => elementwise::execute(
-            &mut host,
+            host,
             address,
             Sample::<(
                 WholeCollection,
@@ -553,14 +536,9 @@ pub(super) fn execute(
             )>::new(function),
         ),
         _ => elementwise::execute(
-            &mut host,
+            host,
             address,
             Sample::<(WholeCollection, Broadcast, Optional<Broadcast>)>::new(function),
         ),
-    };
-    match result {
-        Ok(value) => Ok(value),
-        Err(FunctionError::Spreadsheet(error)) => Ok(err(error)),
-        Err(error) => Err(operational_only(error)),
     }
 }

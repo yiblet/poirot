@@ -6,7 +6,7 @@ use super::{
 use crate::eval::functions::registry::{FUNCTION_DESCRIPTORS, FunctionDescriptor, FunctionId};
 
 macro_rules! family_adapter {
-    ($adapter:ident, $variant:ident, $function:ident, $context:ident, $params:ident, $execute:expr) => {
+    ($adapter:ident, $variant:ident, $execute:path) => {
         #[doc = concat!("Registers and executes the ", stringify!($variant), " builtin family. Other handler families remain available to later adapters in a composed registry.")]
         #[derive(Clone, Copy, Debug, Default)]
         pub struct $adapter;
@@ -21,210 +21,59 @@ macro_rules! family_adapter {
             }
             fn execute(
                 &self,
-                $context: &mut CallContext<'_, '_>,
+                context: &mut CallContext<'_, '_>,
                 handler: FunctionId,
-                $params: FunctionParameters<'_>,
+                parameters: FunctionParameters<'_>,
             ) -> Option<Result<FunctionValue, crate::eval::limits::EvaluationError>> {
-                let FunctionId::$variant($function) = handler else {
+                let FunctionId::$variant(function) = handler else {
                     return None;
                 };
-                Some(($execute).map(FunctionValue))
+                Some($execute(
+                    context.session,
+                    context.target.sheet,
+                    context.target.address,
+                    function,
+                    parameters.0,
+                ).map(FunctionValue))
             }
         }
     };
 }
 
-family_adapter!(
-    DateAdapter,
-    Date,
-    function,
-    context,
-    parameters,
-    dates::execution::execute(
-        context.session,
-        context.target.sheet,
-        context.target.address,
-        function,
-        parameters.0
-    )
-);
+family_adapter!(DateAdapter, Date, dates::execution::execute);
 
-family_adapter!(
-    LogicalAdapter,
-    Logical,
-    function,
-    context,
-    parameters,
-    logical::execution::execute(
-        context.session,
-        context.target.sheet,
-        context.target.address,
-        function,
-        parameters.0
-    )
-);
+family_adapter!(LogicalAdapter, Logical, logical::execution::execute);
 
 family_adapter!(
     StatisticsAdapter,
     Statistics,
-    function,
-    context,
-    parameters,
-    statistics::execution::execute(
-        context.session,
-        context.target.sheet,
-        context.target.address,
-        function,
-        parameters.0
-    )
+    statistics::execution::execute
 );
 
-family_adapter!(
-    ReferenceAdapter,
-    Reference,
-    function,
-    context,
-    parameters,
-    reference::execute(
-        context.session,
-        context.target.sheet,
-        context.target.address,
-        function,
-        parameters.0
-    )
-);
+family_adapter!(ReferenceAdapter, Reference, reference::execute);
 
-family_adapter!(
-    SearchAdapter,
-    Search,
-    function,
-    context,
-    parameters,
-    search::execute(
-        context.session,
-        context.target.sheet,
-        context.target.address,
-        function,
-        parameters.0
-    )
-);
+family_adapter!(SearchAdapter, Search, search::execute);
 
 family_adapter!(
     InformationAdapter,
     Information,
-    function,
-    context,
-    parameters,
-    information::execution::execute(
-        context.session,
-        context.target.sheet,
-        context.target.address,
-        function,
-        parameters.0
-    )
+    information::execution::execute
 );
 
-family_adapter!(
-    MathAdapter,
-    Math,
-    function,
-    context,
-    parameters,
-    math::execution::execute(
-        context.session,
-        context.target.sheet,
-        context.target.address,
-        function,
-        parameters.0
-    )
-);
+family_adapter!(MathAdapter, Math, math::execution::execute);
 
-family_adapter!(
-    TextAdapter,
-    Text,
-    function,
-    context,
-    parameters,
-    text::execution::execute_function(
-        context.session,
-        context.target.sheet,
-        context.target.address,
-        function,
-        parameters.0
-    )
-);
+family_adapter!(TextAdapter, Text, text::execution::execute_function);
 
-family_adapter!(
-    FinancialAdapter,
-    Financial,
-    function,
-    context,
-    parameters,
-    financial::execute_function(
-        context.session,
-        context.target.sheet,
-        context.target.address,
-        function,
-        parameters.0
-    )
-);
+family_adapter!(FinancialAdapter, Financial, financial::execute_function);
 
 family_adapter!(
     EngineeringAdapter,
     Engineering,
-    function,
-    context,
-    parameters,
-    engineering::execute_function(
-        context.session,
-        context.target.sheet,
-        context.target.address,
-        function,
-        parameters.0
-    )
+    engineering::execute_function
 );
 
-family_adapter!(
-    MatrixAdapter,
-    Matrix,
-    function,
-    context,
-    parameters,
-    matrix::execute(
-        function,
-        context.session,
-        context.target.sheet,
-        context.target.address,
-        parameters.0
-    )
-);
+family_adapter!(MatrixAdapter, Matrix, matrix::execute);
 
-family_adapter!(
-    CriteriaAdapter,
-    Criteria,
-    function,
-    context,
-    parameters,
-    criteria::execute(
-        context.session,
-        context.target.sheet,
-        context.target.address,
-        function,
-        parameters.0
-    )
-);
+family_adapter!(CriteriaAdapter, Criteria, criteria::execute);
 
-family_adapter!(
-    DatabaseAdapter,
-    Database,
-    function,
-    context,
-    parameters,
-    database::execute(
-        context.session,
-        context.target.sheet,
-        context.target.address,
-        function.helper(),
-        parameters.0
-    )
-);
+family_adapter!(DatabaseAdapter, Database, database::execute);

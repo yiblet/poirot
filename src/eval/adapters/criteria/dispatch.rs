@@ -7,7 +7,8 @@ use crate::eval::functions::registry::CriteriaFunction;
 use crate::eval::host::{ArgumentCoercion, CallHost, OperandReader};
 use crate::eval::limits::{CapabilityId, EvalResult};
 use crate::eval::session::Session;
-use crate::eval::values::{FunctionError, FunctionResult, VALUE_ERROR, Value, err};
+use crate::eval::values::function_value;
+use crate::eval::values::{FunctionError, FunctionResult, VALUE_ERROR, Value};
 use crate::eval::vm::ArgumentsRef;
 use crate::model::CellError::{Calc, GettingData, Num, Spill};
 use crate::model::CellValue::{Error, Number, Text};
@@ -28,11 +29,7 @@ pub(in crate::eval) fn execute(
     } else {
         CallHost::new(session, sheet, address, arguments)
     };
-    match evaluate(&mut host, address, function) {
-        Ok(value) => Ok(value),
-        Err(FunctionError::Spreadsheet(e)) => Ok(err(e)),
-        Err(FunctionError::Operational(e)) => Err(e),
-    }
+    function_value(evaluate(&mut host, address, function))
 }
 
 /// Admit text payloads and reject error kinds unsupported by criteria helpers.

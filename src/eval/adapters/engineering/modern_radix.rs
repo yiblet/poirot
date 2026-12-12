@@ -2,10 +2,7 @@
 use crate::eval::adapters::elementwise::{Broadcast, Kernel, MemberContext, Optional};
 use crate::eval::functions::registry::EngineeringFunction;
 use crate::eval::host::{ArgumentCoercion, CallHost};
-use crate::eval::limits::EvalResult;
-use crate::eval::session::Session;
 use crate::eval::values::{FunctionError, FunctionResult, VALUE_ERROR, Value};
-use crate::eval::vm::ArgumentsRef;
 use crate::model::CellError::{NA, Num};
 use crate::model::CellValue::{Error, Number, Text};
 use crate::model::{CellAddress, CellValue};
@@ -200,29 +197,13 @@ impl Kernel for Arithmetic {
 
 /// Execute signed conversion and arithmetic through shared typed argument admission.
 pub(super) fn execute(
-    session: &mut Session<'_>,
-    sheet: usize,
+    host: &mut CallHost<'_, '_>,
     address: CellAddress,
     function: EngineeringFunction,
-    arguments: ArgumentsRef<'_>,
-) -> EvalResult<Value> {
+) -> FunctionResult<Value> {
     if destination(function).is_some() {
-        super::dispatch::run(
-            session,
-            sheet,
-            address,
-            function,
-            arguments,
-            Conversion(function),
-        )
+        crate::eval::adapters::elementwise::execute(host, address, Conversion(function))
     } else {
-        super::dispatch::run(
-            session,
-            sheet,
-            address,
-            function,
-            arguments,
-            Arithmetic(function),
-        )
+        crate::eval::adapters::elementwise::execute(host, address, Arithmetic(function))
     }
 }

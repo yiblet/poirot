@@ -11,7 +11,8 @@ use crate::eval::functions::registry::MatrixFunction;
 use crate::eval::host::CallHost;
 use crate::eval::limits::EvalResult;
 use crate::eval::session::Session;
-use crate::eval::values::{FunctionError, FunctionResult, VALUE_ERROR, Value, err};
+use crate::eval::values::function_value;
+use crate::eval::values::{FunctionResult, VALUE_ERROR, Value, err};
 use crate::eval::vm::ArgumentsRef;
 use crate::model::CellValue::{Blank, Boolean, Error, Number, Text};
 use crate::model::{CellAddress, CellError, CellValue};
@@ -267,9 +268,5 @@ pub(super) fn execute(
         return Ok(err(VALUE_ERROR));
     }
     let mut host = CallHost::new_array(session, sheet, address, args, length);
-    match evaluate(&mut host, function, length, address) {
-        Ok(value) => Ok(value),
-        Err(FunctionError::Spreadsheet(error)) => Ok(err(error)),
-        Err(FunctionError::Operational(error)) => Err(error),
-    }
+    function_value(evaluate(&mut host, function, length, address))
 }

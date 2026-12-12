@@ -1,17 +1,11 @@
 //! Fixed-rate euro conversion using typed broadcast argument roles.
-use crate::eval::adapters::{
-    elementwise::{
-        self, Broadcast, Kernel, MemberContext, NumericParameter, NumericSignature, Optional,
-    },
-    operational_only::operational_only,
+use crate::eval::adapters::elementwise::{
+    Broadcast, Kernel, MemberContext, NumericParameter, NumericSignature, Optional,
 };
-use crate::eval::host::{ArgumentCoercion, CallHost};
-use crate::eval::limits::EvalResult;
-use crate::eval::session::Session;
-use crate::eval::values::{FunctionError, FunctionResult, VALUE_ERROR, Value, err};
-use crate::eval::vm::ArgumentsRef;
+use crate::eval::host::ArgumentCoercion;
+use crate::eval::values::{FunctionResult, VALUE_ERROR};
+use crate::model::CellValue;
 use crate::model::CellValue::{Error, Number};
-use crate::model::{CellAddress, CellValue};
 use poirot_functions::financial::euro::{EuroCurrency, euro_convert};
 
 /// Admit a three-letter ISO currency code from one broadcast member.
@@ -33,7 +27,7 @@ fn currency(
 
 /// EUROCONVERT kernel that broadcasts amounts, currency codes, and precision options together.
 /// It converts those distinct roles before applying the independent euro conversion rules.
-struct EuroKernel;
+pub(super) struct EuroKernel;
 
 impl Kernel for EuroKernel {
     type Signature = (
@@ -73,24 +67,6 @@ impl Kernel for EuroKernel {
         };
         euro_convert(number, source, target, full, triangulation)
             .map(Number)
-            .map_err(super::modern::spreadsheet)
-    }
-}
-
-/// Execute euro conversion through shared shape admission and member publication.
-pub(super) fn execute(
-    session: &mut Session<'_>,
-    sheet: usize,
-    address: CellAddress,
-    args: ArgumentsRef<'_>,
-) -> EvalResult<Value> {
-    if !(3..=5).contains(&args.len()) {
-        return Ok(err(VALUE_ERROR));
-    }
-    let mut host = CallHost::new_array(session, sheet, address, args, args.len());
-    match elementwise::execute(&mut host, address, EuroKernel) {
-        Ok(value) => Ok(value),
-        Err(FunctionError::Spreadsheet(error)) => Ok(err(error)),
-        Err(error) => Err(operational_only(error)),
+            .map_err(Into::into)
     }
 }

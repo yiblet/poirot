@@ -3,6 +3,7 @@ use crate::eval::adapters::elementwise::{Broadcast, MemberContext, Variadic, tex
 use crate::eval::functions::registry::TextFunction;
 use crate::eval::host::{ArgumentCoercion, CallHost};
 use crate::eval::limits::{CapabilityId, EvalResult, EvaluationError};
+use crate::eval::values::function_value;
 use crate::eval::values::{FunctionError, FunctionResult, Value, err};
 use crate::model::CellValue::{Boolean, Error, Number, Text};
 use crate::model::{CellAddress, CellError, CellValue};
@@ -201,9 +202,5 @@ pub(in crate::eval) fn execute(
     if !valid {
         return Ok(err(CellError::Value));
     }
-    match shared::expand(&mut host, address, RegexKernel(name)) {
-        Ok(value) => Ok(value),
-        Err(FunctionError::Spreadsheet(error)) => Ok(err(error)),
-        Err(FunctionError::Operational(error)) => Err(error),
-    }
+    function_value(shared::expand(&mut host, address, RegexKernel(name)))
 }

@@ -6,6 +6,7 @@ use crate::eval::adapters::elementwise::{
 use crate::eval::functions::registry::{FunctionId, TextFunction};
 use crate::eval::host::CallHost;
 use crate::eval::limits::{CapabilityId, EvalResult};
+use crate::eval::values::function_value;
 use crate::eval::values::{FunctionResult, VALUE_ERROR, Value, err};
 use crate::model::CellValue::Number;
 use crate::model::{CellAddress, CellValue};
@@ -275,5 +276,5 @@ pub(in crate::eval) fn execute(
             },
         )
     };
-    super::outcome::finish(result)
+    function_value(result)
 }
