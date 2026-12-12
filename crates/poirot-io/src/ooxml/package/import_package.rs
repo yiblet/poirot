@@ -39,7 +39,19 @@ impl<'a> ImportPackage<'a> {
         let mut total = 0u64;
         let mut entries = BTreeMap::new();
         for index in 0..zip.len() {
-            let file = zip.by_index(index).map_err(xml)?;
+            let mut file = zip.by_index_raw(index).map_err(xml)?;
+            // Raw access checks the local entry bounds without allocating a reader.
+            // Let the normal reader enforce admission for nonstandard metadata.
+            if file.encrypted()
+                || !matches!(
+                    file.compression(),
+                    zip::CompressionMethod::Stored | zip::CompressionMethod::Deflated
+                )
+                || file.extra_data_fields().next().is_some()
+            {
+                drop(file);
+                file = zip.by_index(index).map_err(xml)?;
+            }
             total = total
                 .checked_add(file.size())
                 .ok_or(IoError::SizeOverflow)?;
@@ -140,7 +152,8 @@ impl<'a> ImportPackage<'a> {
         };
         let root = crate::opc::relationship_part("");
         inventory.parts.insert(root.clone(), self.read(&root)?);
-        let workbook = inventory.workbook_part(policy)?;
+        let mut warnings = Vec::new();
+        let workbook = inventory.workbook_part(policy, &mut warnings)?;
         let relationships = crate::opc::relationship_part(&workbook);
         inventory
             .parts
@@ -148,7 +161,7 @@ impl<'a> ImportPackage<'a> {
         inventory
             .parts
             .insert(relationships.clone(), self.read(&relationships)?);
-        let plan = inventory.plan_with_policy(policy)?;
+        let plan = inventory.plan_from_workbook(policy, workbook.clone(), warnings)?;
         let workbook_xml = inventory.parts.remove(&workbook).ok_or(IoError::Opc(
             crate::opc::OpcError::MissingPart { path: workbook },
         ))?;
@@ -168,7 +181,7 @@ mod tests {
         for (name, content) in [
             (
                 "_rels/.rels",
-                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="book" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="meta/book.xml"/></Relationships>"#,
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="book" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="meta/book.xml"/><Relationship Id="external" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLink" TargetMode="External" Target="https://example.invalid/book.xlsx"/></Relationships>"#,
             ),
             (
                 "meta/book.xml",
@@ -208,6 +221,12 @@ mod tests {
             .plan(crate::opc::OpcImportPolicy::default())
             .unwrap();
         assert_eq!(plan.workbook_part, "meta/book.xml");
+        assert_eq!(plan.warnings.len(), 1);
+        assert_eq!(
+            plan.warnings[0].kind,
+            crate::ImportDiagnosticKind::ExternalLink
+        );
+        assert!(plan.warnings[0].detail.contains("#external"));
         assert!(!workbook_xml.is_empty());
         assert_eq!(plan.sheets[0].part, "cells/data.xml");
         assert_eq!(
@@ -215,6 +234,26 @@ mod tests {
             b"original worksheet payload"
         );
         assert!(package.read("unused.bin").is_err());
+    }
+
+    #[test]
+    fn catalog_rejects_an_encrypted_entry_before_planning() {
+        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+        zip.start_file("unused.bin", SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(b"unused").unwrap();
+        let mut bytes = zip.finish().unwrap().into_inner();
+        // Set the ZIP encryption flag on both headers of the one unused part.
+        for (signature, flag_offset) in [(b"PK\x03\x04", 6), (b"PK\x01\x02", 8)] {
+            let offset = bytes.windows(4).position(|word| word == signature).unwrap();
+            bytes[offset + flag_offset] |= 1;
+        }
+        assert!(matches!(
+            ImportPackage::new(&bytes, ReadOptions::default()),
+            Err(IoError::Xml(crate::XmlCodecError::Zip(
+                zip::result::ZipError::UnsupportedArchive(zip::result::ZipError::PASSWORD_REQUIRED,)
+            ))),
+        ));
     }
 
     #[test]
