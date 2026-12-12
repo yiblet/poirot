@@ -1,4 +1,4 @@
-"""Exercise release dependency ordering and archive-only workspace isolation."""
+"""Exercise release dependency validation and archive-only workspace isolation."""
 import io
 import json
 from pathlib import Path
@@ -6,7 +6,9 @@ import tarfile
 import tempfile
 import tomllib
 import unittest
+from unittest.mock import patch
 
+from check_yanked import CRATES_IO, check_lockfiles, index_path
 from verify_release import extracted_workspace, release_order
 
 
@@ -19,6 +21,36 @@ def package(name, dependencies=(), publish=None):
 def dependency(name, kind=None, req='^0.1.0'):
     """Describe a versioned workspace path dependency."""
     return {'name': name, 'path': f'/workspace/{name}', 'req': req, 'kind': kind}
+
+
+class YankTests(unittest.TestCase):
+    """Check exact locked versions across independent Cargo workspaces."""
+
+    def test_sparse_paths(self):
+        """Cover the short crate names and case folding used by the sparse index."""
+        for name, path in [('a', '1/a'), ('cc', '2/cc'), ('syn', '3/s/syn'),
+                           ('Serde', 'se/rd/serde')]:
+            self.assertEqual(index_path(name), path)
+
+    def test_yanked_and_unknown_versions(self):
+        """Check every locked version, ignore local packages and name affected files."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / 'Cargo.lock'
+            bench = Path(directory) / 'bench.lock'
+            for path, version in [(root, '1.0.0'), (bench, '1.0.1')]:
+                path.write_text(f'[[package]]\nname="local"\nversion="1.0.0"\n'
+                                f'[[package]]\nname="example"\nversion="{version}"\n'
+                                f'source="{CRATES_IO}"\n')
+            status = {'1.0.0': False, '1.0.1': False}
+            with patch('check_yanked.yank_status', return_value=status) as lookup:
+                check_lockfiles([root, bench])
+                lookup.assert_called_once_with('example')
+                status['1.0.1'] = True
+                with self.assertRaisesRegex(SystemExit, 'example 1.0.1: yanked .*bench.lock'):
+                    check_lockfiles([root, bench])
+                del status['1.0.1']
+                with self.assertRaisesRegex(SystemExit, 'unknown yank status'):
+                    check_lockfiles([root, bench])
 
 
 class OrderTests(unittest.TestCase):
