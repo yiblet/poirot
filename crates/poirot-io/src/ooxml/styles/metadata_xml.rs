@@ -18,7 +18,7 @@ pub(super) struct MetadataXml<'a> {
     depth: usize,
     seen_root: bool,
     seen_declaration: bool,
-    foreign: bool,
+    foreign_count: usize,
 }
 
 impl<'a> MetadataXml<'a> {
@@ -41,7 +41,7 @@ impl<'a> MetadataXml<'a> {
             depth: 0,
             seen_root: false,
             seen_declaration: false,
-            foreign: false,
+            foreign_count: 0,
         }
     }
 
@@ -53,7 +53,12 @@ impl<'a> MetadataXml<'a> {
 
     /// Return whether any descendant start tag was outside the expected namespace.
     pub(super) fn foreign(&self) -> bool {
-        self.foreign
+        self.foreign_count != 0
+    }
+
+    /// Count foreign elements seen so a caller can check one subtree independently.
+    pub(super) fn foreign_count(&self) -> usize {
+        self.foreign_count
     }
 
     /// Return the namespace classification of the last start tag.
@@ -106,7 +111,11 @@ impl<'a> MetadataXml<'a> {
                         }
                         self.seen_root = true;
                     } else {
-                        self.foreign |= !self.in_namespace;
+                        if !self.in_namespace {
+                            self.foreign_count = self.foreign_count.checked_add(1).ok_or(
+                                IoError::Style(StyleDecodeError::ForeignElementCountOverflow),
+                            )?;
+                        }
                     }
                 }
                 self.depth = self

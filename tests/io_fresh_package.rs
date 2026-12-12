@@ -202,6 +202,47 @@ fn conditional_expression_rules_and_differential_fills_roundtrip() {
 }
 
 #[test]
+fn foreign_differential_does_not_hide_later_supported_rules() {
+    let sheet = concat!(
+        r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/>"#,
+        r#"<conditionalFormatting sqref="A1"><cfRule type="expression" dxfId="0" priority="1"><formula>A1&gt;1</formula></cfRule></conditionalFormatting>"#,
+        r#"<conditionalFormatting sqref="B1"><cfRule type="expression" dxfId="1" priority="2"><formula>B1&gt;1</formula></cfRule></conditionalFormatting></worksheet>"#,
+    );
+    let mut package = parts(&fixture(sheet));
+    let styles = String::from_utf8(package["xl/styles.xml"].clone()).unwrap();
+    let dxfs = concat!(
+        r#"<dxfs count="2"><dxf><x:extra xmlns:x="urn:foreign"/></dxf>"#,
+        r#"<dxf><fill><patternFill><bgColor rgb="FF00FF00"/></patternFill></fill></dxf></dxfs></styleSheet>"#,
+    );
+    package.insert(
+        "xl/styles.xml".into(),
+        styles.replace("</styleSheet>", dxfs).into_bytes(),
+    );
+    let book = read_workbook_bytes::<Workbook>(&pack(package)).unwrap();
+    let formats = &book.sheet(0).unwrap().rules().unwrap().conditional_formats;
+    assert_eq!(formats.len(), 1);
+    assert_eq!(formats[0].ranges[0].first, at("B1"));
+    assert_eq!(formats[0].rules[0].formula, "B1>1");
+    assert!(formats[0].rules[0].fill.is_some());
+    assert!(
+        book.file_metadata
+            .as_ref()
+            .unwrap()
+            .import_warnings
+            .iter()
+            .any(|warning| warning
+                .detail
+                .contains("Unsupported XLSX conditional formatting"))
+    );
+    let bytes = write_xlsx_to_buffer(&book).unwrap();
+    let reopened = read_workbook_bytes::<Workbook>(&bytes).unwrap();
+    assert_eq!(
+        reopened.sheet(0).unwrap().rules(),
+        book.sheet(0).unwrap().rules()
+    );
+}
+
+#[test]
 fn unsupported_differential_style_discards_the_conditional_group_with_warning() {
     let sheet = concat!(
         r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/>"#,

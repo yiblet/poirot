@@ -185,6 +185,7 @@ fn differential(
 ) -> Result<Option<DifferentialFill>, IoError> {
     let mut result = None;
     let mut local_losses = BTreeSet::new();
+    let foreign_before = reader.foreign_count();
     if unknown_attributes(start, &[])? {
         local_losses.insert("differential style attributes".into());
     }
@@ -227,7 +228,7 @@ fn differential(
             Ok(())
         })
     })?;
-    if reader.foreign() {
+    if reader.foreign_count() != foreign_before {
         local_losses.insert("foreign differential styles".into());
     }
     if !local_losses.is_empty() {
