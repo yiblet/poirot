@@ -316,6 +316,11 @@ encryption failures have a `BiffRepresentationError` source. Encrypted XLSX uses
 
 ### Run and interpret repository checks
 
+The original model comparison gate can be rerun with
+`cargo test --test integration ordinary_workbook::complete_model_comparison_gate -- --exact --nocapture`.
+It checks independently calculated values and types, spill extents, formula and
+table preservation before and after an input edit and XLSX reopening.
+
 The [compatibility runner](https://github.com/yiblet/poirot/blob/master/crates/poirot-test-runner/README.md)
 lists cases, runs a selection and generates reports:
 

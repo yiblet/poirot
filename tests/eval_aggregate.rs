@@ -446,3 +446,104 @@ fn array_ranks_lift_over_one_sample_and_keep_per_member_errors() {
     assert_eq!(value(&spilled, "C2"), CellValue::Number(2.));
     assert_eq!(value(&spilled, "ERROR.TYPE(B2)"), CellValue::Number(6.));
 }
+
+#[test]
+fn table_visibility_option_controls_and_uncertain_filtered_rows() {
+    use std::io::{Cursor, Read, Write};
+
+    // Local MIT-licensed structured-reference fixture, adjusted to five data rows.
+    // Microsoft documents the option table and that a calculated array loses
+    // hidden-row metadata: https://support.microsoft.com/en-us/excel/functions/aggregate-function
+    // Published sources disagree about even options and filtered rows; those
+    // numerical results are observations, not assertions of Excel compatibility.
+    let bytes = include_bytes!("assets/structured-references.xlsx");
+    let mut source = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut target = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..source.len() {
+        let mut entry = source.by_index(i).unwrap();
+        let name = entry.name().unwrap().into_owned();
+        let mut data = Vec::new();
+        entry.read_to_end(&mut data).unwrap();
+        if name == "xl/tables/table1.xml" {
+            data = String::from_utf8(data)
+                .unwrap()
+                .replace("A1:B4", "A1:B6")
+                .replace("totalsRowCount=\"1\"", "totalsRowCount=\"0\"")
+                .into_bytes();
+        }
+        target
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        target.write_all(&data).unwrap();
+    }
+    let bytes = target.finish().unwrap().into_inner();
+    let mut book = Workbook::from_bytes(&bytes).unwrap();
+    let sheet = book.sheet_mut(0).unwrap();
+    for (address, number) in [("A2", 2.), ("A3", 4.), ("A4", 8.), ("A5", 16.)] {
+        sheet.set_value(address, number).unwrap();
+    }
+    sheet
+        .set_value("A6", CellValue::Error(CellError::NA))
+        .unwrap();
+    sheet
+        .set_row_visibility(
+            3,
+            RowVisibility {
+                manually_hidden: true,
+                filtered_out: false,
+            },
+        )
+        .unwrap();
+    sheet
+        .set_row_visibility(
+            4,
+            RowVisibility {
+                manually_hidden: false,
+                filtered_out: true,
+            },
+        )
+        .unwrap();
+    for option in 0..=7 {
+        let sum = format!("AGGREGATE(9,{option},Sales[Amount])");
+        let largest = format!("AGGREGATE(14,{option},Sales[Amount],1)");
+        let calculated = format!("AGGREGATE(14,{option},Sales[Amount]+0,1)");
+        let values = [
+            value(&book, &sum),
+            value(&book, &largest),
+            value(&book, &calculated),
+        ];
+        eprintln!(
+            "option {option}: SUM reference={:?}, LARGE reference={:?}, LARGE calculated={:?}",
+            values[0], values[1], values[2]
+        );
+        if matches!(option, 0 | 1 | 4 | 5) {
+            assert_eq!(
+                values,
+                [
+                    CellValue::Error(CellError::NA),
+                    CellValue::Error(CellError::NA),
+                    CellValue::Error(CellError::NA)
+                ]
+            );
+        } else {
+            assert_eq!(values[2], CellValue::Number(16.));
+            if matches!(option, 3 | 7) {
+                assert_eq!(values[0], CellValue::Number(6.));
+                assert_eq!(values[1], CellValue::Number(4.));
+            }
+        }
+    }
+    // The following is a Poirot regression control, not an Excel oracle: with
+    // conflicting published accounts, filtered-row agreement remains unverified.
+    book.sheet_mut(0).unwrap().set_value("A6", 0.).unwrap();
+    for option in 0..=7 {
+        let sum = value(&book, &format!("AGGREGATE(9,{option},Sales[Amount])"));
+        let largest = value(&book, &format!("AGGREGATE(14,{option},Sales[Amount],1)"));
+        let expected = if option % 2 == 0 { (14., 8.) } else { (6., 4.) };
+        assert_eq!((sum, largest), (expected.0.into(), expected.1.into()));
+        assert_eq!(
+            value(&book, &format!("AGGREGATE(14,{option},Sales[Amount]+0,1)")),
+            16.0.into()
+        );
+    }
+}
