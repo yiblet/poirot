@@ -135,9 +135,9 @@ impl<'s, 'a> ItemFolder<'s, 'a> {
                     let Some(physical) = area.physical() else {
                         continue;
                     };
-                    let members = SparseReader::new(self.session).sparse_members(physical)?;
-                    length = reserve!(members.len());
-                    for member in members.iter().copied() {
+                    let batch = SparseReader::new(self.session).sparse_members(physical)?;
+                    length = reserve!(batch.members().len());
+                    for member in batch.members().iter().copied() {
                         let value = self.sparse_member_value(area.sheet, member)?;
                         consume(
                             &mut state,
@@ -148,14 +148,14 @@ impl<'s, 'a> ItemFolder<'s, 'a> {
                             },
                         )?;
                     }
-                    SparseReader::new(self.session).recycle_sparse_members(members);
+                    SparseReader::new(self.session).recycle_sparse_members(batch);
                 }
             }
             Value::Refs(areas) | Value::SheetSpan(areas) => {
                 for area in areas {
-                    let members = SparseReader::new(self.session).sparse_members(area)?;
-                    length = reserve!(members.len());
-                    for member in members.iter().copied() {
+                    let batch = SparseReader::new(self.session).sparse_members(area)?;
+                    length = reserve!(batch.members().len());
+                    for member in batch.members().iter().copied() {
                         let value = self.sparse_member_value(area.sheet, member)?;
                         consume(
                             &mut state,
@@ -166,7 +166,7 @@ impl<'s, 'a> ItemFolder<'s, 'a> {
                             },
                         )?;
                     }
-                    SparseReader::new(self.session).recycle_sparse_members(members);
+                    SparseReader::new(self.session).recycle_sparse_members(batch);
                 }
             }
         }
@@ -185,8 +185,8 @@ impl<'s, 'a> ItemFolder<'s, 'a> {
     ) -> EvalResult<T> {
         let mut length = 0usize;
         for area in areas {
-            let members = SparseReader::new(self.session).sparse_members(area)?;
-            length = length.checked_add(members.len()).ok_or_else(|| {
+            let batch = SparseReader::new(self.session).sparse_members(area)?;
+            length = length.checked_add(batch.members().len()).ok_or_else(|| {
                 EvaluationError::Resource {
                     kind: crate::eval::limits::ResourceFailureKind::SizeOverflow,
                     capability: CapabilityId::FunctionAdapter,
@@ -200,8 +200,8 @@ impl<'s, 'a> ItemFolder<'s, 'a> {
                 .state
                 .runtime
                 .budget
-                .charge(WorkKind::Materialization, members.len() as u64)?;
-            for member in members.iter().copied() {
+                .charge(WorkKind::Materialization, batch.members().len() as u64)?;
+            for member in batch.members().iter().copied() {
                 let value = self.sparse_member_value(area.sheet, member)?;
                 let decision = consume(
                     &mut state,
@@ -215,7 +215,7 @@ impl<'s, 'a> ItemFolder<'s, 'a> {
                     return Ok(state);
                 }
             }
-            SparseReader::new(self.session).recycle_sparse_members(members);
+            SparseReader::new(self.session).recycle_sparse_members(batch);
         }
         Ok(state)
     }
