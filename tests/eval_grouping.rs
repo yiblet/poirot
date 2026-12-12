@@ -630,3 +630,57 @@ fn groupby_sorts_custom_aggregates_with_stable_ties() {
         );
     }
 }
+
+#[test]
+fn groupby_named_custom_reducer_vectors_preserve_orientation_and_totals() {
+    // Microsoft documents lambda vectors and says their orientation controls layout.
+    // https://support.microsoft.com/en-us/excel/functions/groupby-function
+    let mut book = Workbook::new();
+    book.add_sheet("S").unwrap();
+    book.define_name("TotalFn", "LAMBDA(x,SUM(x))", None)
+        .unwrap();
+    book.define_name("RangeFn", "LAMBDA(x,MAX(x)-MIN(x))", None)
+        .unwrap();
+    for (vector, expected) in [
+        (
+            "HSTACK(TotalFn,RangeFn)",
+            vec![
+                (1, 2, 10.),
+                (1, 3, 4.),
+                (2, 2, 11.),
+                (2, 3, 0.),
+                (3, 2, 21.),
+                (3, 3, 8.),
+            ],
+        ),
+        (
+            "VSTACK(TotalFn,RangeFn)",
+            vec![
+                (1, 3, 10.),
+                (2, 3, 4.),
+                (3, 3, 11.),
+                (4, 3, 0.),
+                (5, 3, 21.),
+                (6, 3, 8.),
+            ],
+        ),
+    ] {
+        let call = format!(r#"GROUPBY({{"A";"A";"B"}},{{3;7;11}},{vector},0,1)"#);
+        for (row, col, value) in expected {
+            assert_eq!(
+                result(&book, &format!("INDEX({call},{row},{col})")),
+                value.into(),
+                "{call} ({row},{col})"
+            );
+        }
+    }
+    assert_eq!(
+        result(&book, "GROUPBY(1,2,HSTACK(TotalFn,Missing),0,0)"),
+        CellValue::Error(CellError::Name)
+    );
+    book.define_name("BadArity", "LAMBDA(x,y,x)", None).unwrap();
+    assert_eq!(
+        result(&book, "GROUPBY(1,2,HSTACK(TotalFn,BadArity),0,0)"),
+        CellValue::Error(CellError::Value)
+    );
+}

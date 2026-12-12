@@ -287,35 +287,6 @@ fn automatic_headers_allow_multilevel_groups_with_or_without_source_headers() {
 }
 
 #[test]
-fn valid_unimplemented_layout_modes_are_operational() {
-    let mut book = Workbook::new();
-    book.add_sheet("S").unwrap();
-    for source in [
-        "PIVOTBY(1,2,3,HSTACK(SUM,AVERAGE),0)",
-        "PIVOTBY(1,2,3,SUM,2)",
-        r#"PIVOTBY({"Row";1},{"Column";2},{"Value";3},SUM,3)"#,
-    ] {
-        assert!(
-            matches!(
-                run_formula_with_configuration(
-                    &book,
-                    0,
-                    target("Z100").address,
-                    &format!("IFERROR({source},99)"),
-                    &RunConfiguration::default(),
-                    EvaluationBudgets::default()
-                ),
-                EvaluationOutcome::Aborted {
-                    failure: EvaluationError::UnsupportedCapability { .. },
-                    ..
-                }
-            ),
-            "{source}"
-        );
-    }
-}
-
-#[test]
 fn direct_overlay_source_changes_and_spill_geometry() {
     let mut book = Workbook::new();
     let sheet = book.add_sheet("S").unwrap();
@@ -421,38 +392,6 @@ fn budget_refusals_and_blocked_spills_preserve_operational_policy() {
         direct.cell(target("A1")).unwrap(),
         CellValue::Error(CellError::Spill)
     );
-}
-
-#[test]
-fn pivot_layout_and_reducer_rejections_are_typed() {
-    use poirot::eval::EvaluationReasonError;
-    let mut book = Workbook::new();
-    book.add_sheet("S").unwrap();
-    for (formula, category) in [
-        ("PIVOTBY(1,2,3,SUM,2)", 0),
-        ("PIVOTBY(1,2,3,HSTACK(SUM,AVERAGE),0)", 1),
-    ] {
-        let outcome = run_formula_with_configuration(
-            &book,
-            0,
-            target("Z100").address,
-            formula,
-            &RunConfiguration::default(),
-            EvaluationBudgets::default(),
-        );
-        let EvaluationOutcome::Aborted {
-            failure: EvaluationError::UnsupportedCapability { reason, .. },
-            ..
-        } = outcome
-        else {
-            panic!("expected typed refusal: {outcome:?}")
-        };
-        assert!(matches!(
-            (category, reason),
-            (0, EvaluationReasonError::PivotFieldHeaderPublication)
-                | (1, EvaluationReasonError::PivotMultipleReducers)
-        ));
-    }
 }
 
 #[test]
@@ -785,4 +724,142 @@ fn multiple_value_fields_with_automatic_headers_and_aggregate_sorted_subtotals()
     ] {
         assert_eq!(formula(&format!("INDEX({pivot},{row},{column})")), expected);
     }
+}
+
+#[test]
+fn explicit_field_headers_publish_input_or_generated_names() {
+    // Microsoft defines the modes; this independent report describes the layout:
+    // https://support.microsoft.com/en-us/excel/functions/pivotby-function
+    // https://github.com/storytold/gridcraft/issues/1456
+    let input =
+        r#"PIVOTBY({"Region";"East";"West"},{"Year";2025;2026},{"Revenue";5;8},SUM,3,0,,0)"#;
+    let generated = r#"PIVOTBY({"East";"West"},{2025;2026},{5;8},SUM,2,0,,0)"#;
+    for (source, labels) in [
+        (input, ["Year", "Region", "Revenue"]),
+        (generated, ["Column Field 1", "Row Field 1", "Value 1"]),
+    ] {
+        for (row, col, text) in [
+            (1, 2, labels[0]),
+            (3, 1, labels[1]),
+            (3, 2, labels[2]),
+            (3, 3, labels[2]),
+            (4, 1, "East"),
+            (5, 1, "West"),
+        ] {
+            assert_eq!(
+                formula(&format!("INDEX({source},{row},{col})")),
+                CellValue::Text(text.into()),
+                "{source} ({row},{col})"
+            );
+        }
+        for (row, col, value) in [(2, 2, 2025.), (2, 3, 2026.), (4, 2, 5.), (5, 3, 8.)] {
+            assert_eq!(
+                formula(&format!("INDEX({source},{row},{col})")),
+                value.into()
+            );
+        }
+        assert_eq!(formula(&format!("ROWS({source})")), 5.0.into());
+        assert_eq!(formula(&format!("COLUMNS({source})")), 3.0.into());
+    }
+    let source = r#"PIVOTBY({"R";"a"},{"First","Second";"x","y"},{"V";3},SUM,3,0,,0)"#;
+    assert_eq!(
+        formula(&format!("INDEX({source},1,2)")),
+        CellValue::Text("First, Second".into())
+    );
+    assert_eq!(formula(&format!("ROWS({source})")), 5.0.into());
+}
+
+#[test]
+fn reducer_vectors_follow_orientation_for_intersections_and_totals() {
+    // Microsoft documents orientation; independently reported Excel 365 output
+    // shows reducer labels, empty intersections and totals in these positions.
+    // https://support.microsoft.com/en-us/excel/functions/pivotby-function
+    // https://github.com/storytold/gridcraft/issues/1456
+    for (vector, checks, rows, cols) in [
+        (
+            "HSTACK(SUM,AVERAGE)",
+            vec![
+                (3, 2, 10.),
+                (3, 3, 5.),
+                (3, 6, 10.),
+                (3, 7, 5.),
+                (4, 4, 11.),
+                (4, 5, 11.),
+                (5, 6, 21.),
+                (5, 7, 7.),
+            ],
+            5.,
+            7.,
+        ),
+        (
+            "VSTACK(SUM,AVERAGE)",
+            vec![
+                (2, 3, 10.),
+                (3, 3, 5.),
+                (2, 5, 10.),
+                (3, 5, 5.),
+                (4, 4, 11.),
+                (5, 4, 11.),
+                (6, 5, 21.),
+                (7, 5, 7.),
+            ],
+            7.,
+            5.,
+        ),
+    ] {
+        let call = format!(
+            r#"PIVOTBY({{"East";"East";"West"}},{{2025;2025;2026}},{{3;7;11}},{vector},0,1,,1)"#
+        );
+        assert_eq!(formula(&format!("ROWS({call})")), rows.into());
+        assert_eq!(formula(&format!("COLUMNS({call})")), cols.into());
+        for (row, col, expected) in checks {
+            assert_eq!(
+                formula(&format!("INDEX({call},{row},{col})")),
+                expected.into(),
+                "{call} ({row},{col})"
+            );
+        }
+        let (r, c) = if vector.starts_with("HSTACK") {
+            (3, 4)
+        } else {
+            (2, 4)
+        };
+        assert_eq!(formula(&format!("LEN(INDEX({call},{r},{c}))")), 0.0.into());
+    }
+    let mut book = Workbook::new();
+    book.add_sheet("S").unwrap();
+    assert!(matches!(
+        run_formula_with_configuration(
+            &book,
+            0,
+            target("Z100").address,
+            "PIVOTBY(1,2,{3,4},HSTACK(SUM,AVERAGE),0,0,,0)",
+            &RunConfiguration::default(),
+            EvaluationBudgets::default()
+        ),
+        EvaluationOutcome::Aborted {
+            failure: EvaluationError::UnsupportedCapability { .. },
+            ..
+        }
+    ));
+}
+
+#[test]
+fn reducer_vector_output_obeys_materialization_budget() {
+    let mut book = Workbook::new();
+    book.add_sheet("S").unwrap();
+    assert!(matches!(
+        run_formula_with_configuration(
+            &book,
+            0,
+            target("Z100").address,
+            "IFERROR(SUM(PIVOTBY(SEQUENCE(100),SEQUENCE(100),SEQUENCE(100),HSTACK(SUM,AVERAGE),0,0,,0)),99)",
+            &RunConfiguration::default(),
+            EvaluationBudgets {
+                materialized_values: 1000,
+                ..Default::default()
+            }
+        ),
+        EvaluationOutcome::Aborted { .. }
+    ));
 }

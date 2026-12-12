@@ -10,7 +10,7 @@ use crate::eval::vm::LambdaExecutor;
 use crate::model::CellError;
 use poirot_functions::statistics::BuiltinAggregator;
 
-/// Prepared built-in handlers or one unary callback for grouping kernels.
+/// Prepared built-in handlers and callbacks for grouping kernels.
 /// The scalar or one-axis vector shape preserves the aggregation argument's layout
 /// without converting handler identities into worksheet values.
 pub(in crate::eval) struct Aggregators {
@@ -94,14 +94,6 @@ impl Aggregators {
             host.charge_work(1)?;
             let projected =
                 Self::resolve_candidate(host, candidate, depth.saturating_add(1), allow_relative)?;
-            if plan.members.len() != 1
-                && projected
-                    .members
-                    .iter()
-                    .any(|member| !matches!(member, GroupReducer::Builtin(_)))
-            {
-                return Err(CellError::Value.into());
-            }
             if plan.members.len() == 1 {
                 rows = projected.rows;
                 columns = projected.columns;
