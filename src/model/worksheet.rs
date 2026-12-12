@@ -290,7 +290,11 @@ impl Worksheet {
         let address = address.try_into().map_err(Into::into)?;
         address.validate()?;
         self.validate_cell_replacement(address, Some(&cell))?;
-        let origin = self.replacement_style_origin(address, &cell);
+        let origin = self.replacement_style_origin(address, &cell).or_else(|| {
+            self.layout()
+                .and_then(|layout| layout.cell_style_origins.get(&address))
+                .cloned()
+        });
         let previous = self.set_imported(address, cell)?;
         if let Some(origin) = origin {
             self.record_style_origin(address, origin);
@@ -371,7 +375,11 @@ impl Worksheet {
     /// Drop provenance when a cell is removed.
     pub(super) fn clear_style_origin(&mut self, address: CellAddress) {
         if let Some(layout) = &mut self.layout {
-            Arc::make_mut(layout).cell_style_origins.remove(&address);
+            let layout = Arc::make_mut(layout);
+            layout.cell_style_origins.remove(&address);
+            if layout.is_empty() {
+                self.layout = None;
+            }
         }
     }
 
@@ -533,9 +541,7 @@ impl Worksheet {
         address.validate()?;
         self.reject_table_header_edit(address)?;
         self.invalidate_cell_array(address);
-        if let Some(layout) = &mut self.layout {
-            Arc::make_mut(layout).cell_style_origins.remove(&address);
-        }
+        self.clear_style_origin(address);
         Ok(self.cells.remove(&address))
     }
 }

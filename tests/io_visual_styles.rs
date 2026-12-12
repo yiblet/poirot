@@ -919,3 +919,77 @@ fn implicit_nonstandard_default_and_explicit_equal_xf_remain_distinct() {
         Some(&default_style)
     );
 }
+
+#[test]
+fn removing_last_explicit_style_clears_empty_layout() {
+    let mut book = Workbook::new();
+    let sheet = book.add_sheet("Data").unwrap();
+    sheet.set_value("A1", 4.).unwrap();
+    sheet.set_style("A1", CellStyle::default()).unwrap();
+    assert!(sheet.layout().is_some());
+    sheet.remove("A1").unwrap();
+    assert!(sheet.layout().is_none());
+    let restored = Workbook::restore_snapshot()
+        .from_bytes(&book.save_snapshot().to_buffer().unwrap())
+        .unwrap()
+        .into_evaluation(Default::default())
+        .unwrap()
+        .evaluation
+        .into_workbook();
+    assert_eq!(restored, book);
+}
+
+#[test]
+fn replacing_fixed_array_child_keeps_inherited_column_style() {
+    for batch in [false, true] {
+        let mut book = Workbook::new();
+        let sheet = book.add_sheet("Data").unwrap();
+        let style = CellStyle {
+            number_format: Some("0.00".into()),
+            ..Default::default()
+        };
+        sheet
+            .set_layout(WorksheetLayout {
+                column_styles: vec![ColumnStyle {
+                    first: 1,
+                    last: 1,
+                    style: style.clone(),
+                }],
+                ..Default::default()
+            })
+            .unwrap();
+        sheet.set_formula("B1", "{1;2}").unwrap();
+        sheet
+            .set_array_formula_extent(
+                "B1".parse().unwrap(),
+                "B2".parse().unwrap(),
+                "{1;2}",
+                poirot::model::ArrayFormulaKind::Fixed,
+            )
+            .unwrap();
+        sheet
+            .set_spill_cached_value(
+                "B2".parse().unwrap(),
+                "B1".parse().unwrap(),
+                "{1;2}",
+                2.0.into(),
+            )
+            .unwrap();
+        if batch {
+            book.replace_cells([(0, "B2".parse().unwrap(), Some(Cell::new(9.)))])
+                .unwrap();
+        } else {
+            book.sheet_mut(0).unwrap().set("B2", Cell::new(9.)).unwrap();
+        }
+        assert_eq!(
+            book.sheet(0).unwrap().effective_style("B2").unwrap(),
+            Some(&style)
+        );
+        let reopened =
+            read_workbook_bytes::<Workbook>(&write_xlsx_to_buffer(&book).unwrap()).unwrap();
+        assert_eq!(
+            reopened.sheet(0).unwrap().effective_style("B2").unwrap(),
+            Some(&style)
+        );
+    }
+}

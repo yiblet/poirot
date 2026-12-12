@@ -216,3 +216,74 @@ fn imported_styles_reach_evaluation_and_survive_edits_reset_flush_and_snapshots(
         CellValue::Number(6.)
     );
 }
+
+#[test]
+fn inherited_styles_survive_overlay_checkpoint_and_apply() {
+    use poirot::model::{ColumnStyle, WorksheetLayout};
+    let mut book = Workbook::new();
+    let sheet = book.add_sheet("Inputs").unwrap();
+    let column = CellStyle {
+        number_format: Some("0.0".into()),
+        ..Default::default()
+    };
+    let row = CellStyle {
+        number_format: Some("0.00".into()),
+        ..Default::default()
+    };
+    sheet
+        .set_layout(WorksheetLayout {
+            column_styles: vec![ColumnStyle {
+                first: 1,
+                last: 1,
+                style: column.clone(),
+            }],
+            row_styles: [(1, row.clone())].into(),
+            ..Default::default()
+        })
+        .unwrap();
+    sheet.set_value("B1", 1.).unwrap();
+    sheet.set_value("B2", 2.).unwrap();
+    sheet.set_value("B3", 3.).unwrap();
+    sheet.set_style("B3", CellStyle::default()).unwrap();
+    let mut overlay = poirot::calculation::Overlay::from_overlay(
+        poirot::eval::overlay::Overlay::with_workbook(book)
+            .build()
+            .unwrap(),
+    );
+    overlay.set_value(at("B1"), 4.).unwrap();
+    overlay.set_formula(at("B2"), "2+3").unwrap();
+    overlay.set_value(at("B3"), 6.).unwrap();
+    let checkpoint = overlay.save_snapshot().to_buffer().unwrap();
+    let restored = Workbook::restore_snapshot()
+        .from_bytes(&checkpoint)
+        .unwrap()
+        .into_artifact()
+        .into_parts()
+        .0;
+    assert_eq!(
+        restored.sheet(0).unwrap().effective_style("B1").unwrap(),
+        Some(&column)
+    );
+    assert_eq!(
+        restored.sheet(0).unwrap().effective_style("B2").unwrap(),
+        Some(&row)
+    );
+    assert_eq!(
+        restored.sheet(0).unwrap().effective_style("B3").unwrap(),
+        Some(&CellStyle::default())
+    );
+    overlay.apply_edits_to_workbook().unwrap();
+    let reopened = Workbook::from_bytes(&overlay.save_xlsx().to_buffer().unwrap()).unwrap();
+    assert_eq!(
+        reopened.sheet(0).unwrap().effective_style("B1").unwrap(),
+        Some(&column)
+    );
+    assert_eq!(
+        reopened.sheet(0).unwrap().effective_style("B2").unwrap(),
+        Some(&row)
+    );
+    assert_eq!(
+        reopened.sheet(0).unwrap().effective_style("B3").unwrap(),
+        Some(&CellStyle::default())
+    );
+}
