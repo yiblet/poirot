@@ -7,6 +7,73 @@ use std::io::{Cursor, Read, Write};
 const FIXTURE: &[u8] = include_bytes!("assets/structured-references.xlsx");
 
 #[test]
+fn header_content_edits_are_rejected_without_changing_the_table_or_references() {
+    use poirot::model::{Cell, CellStyle, CellValue};
+
+    let mut book = read_workbook_bytes::<Workbook>(FIXTURE).unwrap();
+    let sheet = book.sheet_mut(0).unwrap();
+    let original = sheet.get("A1").unwrap().unwrap().clone();
+    let table = sheet.tables()[0].clone();
+    let formula = sheet.get("D1").unwrap().unwrap().formula.clone();
+    assert!(matches!(
+        sheet.set_value("A1", "Revenue"),
+        Err(poirot_io::ModelError::TableHeaderEdit { .. })
+    ));
+    assert!(matches!(
+        sheet.set(
+            "A1",
+            Cell {
+                value: CellValue::from("Revenue"),
+                ..original.clone()
+            }
+        ),
+        Err(poirot_io::ModelError::TableHeaderEdit { .. })
+    ));
+    assert!(matches!(
+        sheet.set_formula("A1", "1"),
+        Err(poirot_io::ModelError::TableHeaderEdit { .. })
+    ));
+    assert!(matches!(
+        sheet.set_formula_with_cached_value("A1", "1", 1.0.into()),
+        Err(poirot_io::ModelError::TableHeaderEdit { .. })
+    ));
+    assert!(matches!(
+        sheet.remove("A1"),
+        Err(poirot_io::ModelError::TableHeaderEdit { .. })
+    ));
+    assert!(matches!(
+        sheet.get_mut("A1"),
+        Err(poirot_io::ModelError::TableHeaderEdit { .. })
+    ));
+    assert!(matches!(
+        sheet.remove_row(0),
+        Err(poirot_io::ModelError::TableHeaderEdit { .. })
+    ));
+    assert_eq!(sheet.get("A1").unwrap(), Some(&original));
+    assert_eq!(sheet.tables(), [table.clone()]);
+    assert_eq!(sheet.get("D1").unwrap().unwrap().formula, formula);
+    sheet.set_value("A1", original.value.clone()).unwrap();
+    let style = CellStyle {
+        number_format: Some("0.00".into()),
+        ..Default::default()
+    };
+    sheet.set_style("A1", style.clone()).unwrap();
+    sheet.set_formula("E1", "SUM(Sales[Amount])").unwrap();
+
+    let bytes = write_xlsx_to_buffer(&book).unwrap();
+    let reopened = read_workbook_bytes::<Workbook>(&bytes).unwrap();
+    let sheet = reopened.sheet(0).unwrap();
+    assert_eq!(sheet.tables(), [table]);
+    assert_eq!(sheet.get("A1").unwrap().unwrap().value, original.value);
+    assert_eq!(sheet.get("A1").unwrap().unwrap().style, style);
+    assert_eq!(sheet.get("D1").unwrap().unwrap().formula, formula);
+    assert_eq!(
+        sheet.get("E1").unwrap().unwrap().formula.as_deref(),
+        Some("SUM(Sales[Amount])")
+    );
+}
+
+#[test]
 fn tables_and_formula_text_round_trip_through_xlsx_and_source_snapshot() {
     let mut book = read_workbook_bytes::<Workbook>(FIXTURE).unwrap();
     let sheet = book.sheet(0).unwrap();
@@ -91,7 +158,7 @@ fn dynamic_spills_cannot_cross_table_boundaries() {
     let mut book = read_workbook_bytes::<Workbook>(&bytes).unwrap();
     let sheet = book.sheet_mut(0).unwrap();
     sheet.remove("B3").unwrap();
-    sheet.set_formula("B2", "SEQUENCE(1)").unwrap();
+    sheet.set_formula("C3", "SEQUENCE(1)").unwrap();
     sheet.set_formula("A3", "SEQUENCE(1,2)").unwrap();
     sheet.set_formula("B5", "SEQUENCE(2)").unwrap();
     sheet.set_formula("D5", "SEQUENCE(2)").unwrap();
@@ -99,7 +166,7 @@ fn dynamic_spills_cannot_cross_table_boundaries() {
     book.recalculate().unwrap();
     let sheet = book.sheet(0).unwrap();
     for (address, expected) in [
-        ("B2", CellValue::Number(1.)),
+        ("C3", CellValue::Number(1.)),
         ("A3", CellValue::Error(CellError::Spill)),
         ("B5", CellValue::Error(CellError::Spill)),
         ("D5", CellValue::Number(1.)),
@@ -1612,6 +1679,106 @@ fn unsupported_calculated_column_formula_rejects_rename_atomically() {
 }
 
 #[test]
+fn table_growth_moves_totals_and_fills_new_calculated_rows() {
+    use poirot::model::{CellStyle, CellValue, TableGrowthError};
+
+    let bytes = rewrite_table(|xml| {
+        xml.replace(
+        r#"<tableColumn id="2" name="Twice"/>"#,
+        r#"<tableColumn id="2" name="Twice"><calculatedColumnFormula>Sales[[#This Row],[Amount]]*2</calculatedColumnFormula></tableColumn>"#,
+    )
+    });
+    let mut book = read_workbook_bytes::<Workbook>(&bytes).unwrap();
+    let sheet = book.sheet_mut(0).unwrap();
+    sheet.set_formula("A4", "SUM(Sales[Amount])").unwrap();
+    let style = CellStyle {
+        number_format: Some("0.00".into()),
+        ..Default::default()
+    };
+    sheet.set_style("A4", style.clone()).unwrap();
+    sheet.set_value("A6", 99.).unwrap();
+    let before = sheet.clone();
+    assert!(matches!(
+        sheet.grow_table_rows("Sales", 2),
+        Err(TableGrowthError::Occupied { .. })
+    ));
+    assert_eq!(*sheet, before);
+    sheet.remove("A6").unwrap();
+    sheet.grow_table_rows("Sales", 2).unwrap();
+    assert_eq!(sheet.tables()[0].last, "B6".parse().unwrap());
+    assert_eq!(
+        sheet.get("A6").unwrap().unwrap().formula.as_deref(),
+        Some("SUM(Sales[Amount])")
+    );
+    assert_eq!(sheet.get("A6").unwrap().unwrap().style, style);
+    assert_eq!(sheet.get("A4").unwrap().unwrap().value, CellValue::Blank);
+    for address in ["B4", "B5"] {
+        assert_eq!(
+            sheet.get(address).unwrap().unwrap().formula.as_deref(),
+            Some("Sales[[#This Row],[Amount]]*2")
+        );
+    }
+    sheet.set_value("A4", 4.).unwrap();
+    sheet.set_value("A5", 6.).unwrap();
+    book.recalculate().unwrap();
+    for address in ["A6", "D2"] {
+        assert_eq!(
+            book.sheet(0).unwrap().get(address).unwrap().unwrap().value,
+            CellValue::Number(20.)
+        );
+    }
+    let bytes = write_xlsx_to_buffer(&book).unwrap();
+    let mut reopened = read_workbook_bytes::<Workbook>(&bytes).unwrap();
+    reopened.recalculate().unwrap();
+    for address in ["A6", "D2"] {
+        assert_eq!(
+            reopened
+                .sheet(0)
+                .unwrap()
+                .get(address)
+                .unwrap()
+                .unwrap()
+                .value,
+            CellValue::Number(20.)
+        );
+    }
+    assert_eq!(
+        reopened.sheet(0).unwrap().get("A6").unwrap().unwrap().style,
+        style
+    );
+}
+
+#[test]
+fn table_growth_consumes_insert_placeholder_before_moving_totals() {
+    let input = rewrite_table(|xml| {
+        xml.replace(r#"ref="A1:B4""#, r#"ref="A1:B4" insertRow="true""#)
+            .replace("<tableColumns", r#"<autoFilter ref="A1:B2"/><tableColumns"#)
+    });
+    let mut book = read_workbook_bytes::<Workbook>(&input).unwrap();
+    let sheet = book.sheet_mut(0).unwrap();
+    sheet.remove("A3").unwrap();
+    sheet.remove("B3").unwrap();
+    sheet.set_formula("A4", "SUM(A2:A2)").unwrap();
+    sheet.grow_table_rows("Sales", 1).unwrap();
+    assert_eq!(sheet.tables()[0].last, "B4".parse().unwrap());
+    assert!(!sheet.tables()[0].insert_row);
+    assert_eq!(
+        sheet.tables()[0]
+            .auto_filter
+            .as_ref()
+            .unwrap()
+            .range
+            .unwrap()
+            .1,
+        "B3".parse().unwrap()
+    );
+    assert_eq!(
+        sheet.get("A4").unwrap().unwrap().formula.as_deref(),
+        Some("SUM(A2:A2)")
+    );
+}
+
+#[test]
 fn explicit_table_growth_fills_calculated_columns_and_updates_spills() {
     use poirot::model::{CellStyle, CellValue};
 
@@ -1800,12 +1967,19 @@ fn table_growth_refuses_partial_and_conflicting_edits_atomically() {
     assert_eq!(*sheet, before);
 
     let mut original = read_workbook_bytes::<Workbook>(FIXTURE).unwrap();
+    original
+        .sheet_mut(0)
+        .unwrap()
+        .set_formula("A4", "SUM(A2:A3)")
+        .unwrap();
+    let before = original.clone();
     let mut partial = growable_table("A2*2", "B2", false);
     let mut array = growable_table("A2*2", "B3", true);
     assert!(matches!(
         original.sheet_mut(0).unwrap().grow_table_rows("Sales", 1),
-        Err(Error::TotalsRow)
+        Err(Error::TotalsFormula { .. })
     ));
+    assert_eq!(original, before);
     assert!(matches!(
         partial.sheet_mut(0).unwrap().grow_table_rows("Sales", 1),
         Err(Error::FilterRange)

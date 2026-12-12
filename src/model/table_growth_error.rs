@@ -12,9 +12,12 @@ pub enum TableGrowthError {
     /// Table identifier comparison failed.
     #[error("table name comparison failed")]
     Identifier(#[from] poirot_io::identifiers::IdentifierError),
-    /// Appending rows would require moving an existing totals row.
-    #[error("a table with a totals row cannot append data rows")]
-    TotalsRow,
+    /// A totals formula contains addresses that need insertion-aware rewriting.
+    #[error("table growth cannot safely move the totals formula at {address}")]
+    TotalsFormula {
+        /// Original totals formula coordinate.
+        address: CellAddress,
+    },
     /// The appended extent would leave the worksheet grid.
     #[error("table growth exceeds worksheet row bounds")]
     RowBounds,

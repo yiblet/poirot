@@ -61,8 +61,16 @@ impl Worksheet {
         self.rows.iter().copied()
     }
     /// Remove presence and every cell in the row. Other coordinates never shift.
+    /// A table header row cannot be removed.
     pub fn remove_row(&mut self, index: u32) -> Result<bool, ModelError> {
         validate(index)?;
+        if let Some(table) = self
+            .tables
+            .iter()
+            .find(|table| table.header_row && table.first.row == index)
+        {
+            self.reject_table_header_edit(table.first)?;
+        }
         self.visibility.remove(&index);
         if let Some(layout) = self
             .layout

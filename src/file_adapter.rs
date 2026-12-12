@@ -126,7 +126,7 @@ impl WorkbookSink for Workbook {
                 }
             }
             WorkbookRecord::Cell { address, cell } => {
-                imported_sheet(self)?.set(address, cell)?;
+                imported_sheet(self)?.set_imported(address, cell)?;
             }
             WorkbookRecord::Array { anchor, last, kind } => {
                 let sheet = imported_sheet(self)?;

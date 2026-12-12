@@ -613,7 +613,7 @@ impl Workbook {
                 address.validate()?;
                 let cell = self
                     .change_sheet(sheet)?
-                    .get_mut(address)?
+                    .get_mut_validated(address)
                     .ok_or(ModelError::MissingCachedValueTarget { sheet, address })?;
                 if cell.formula.as_deref() != Some(expected_formula.as_str()) {
                     return Err(ModelError::CachedValueFormulaChanged { sheet, address });
@@ -638,7 +638,7 @@ impl Workbook {
                 }
                 worksheet.set_array_formula_extent(anchor, last, &expected_formula, kind)?;
                 let cell = worksheet
-                    .get_mut(anchor)?
+                    .get_mut_validated(anchor)
                     .ok_or(ModelError::MissingSpillAnchor { sheet, anchor })?;
                 cell.value = value;
             }

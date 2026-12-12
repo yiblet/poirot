@@ -237,10 +237,15 @@ Use `Worksheet::grow_table_rows` to append data rows to an imported table. The
 edit preserves styled blanks, fills ordinary calculated columns using the first
 data row as the formula origin, and extends any filter that reaches the table
 bottom or ends immediately before its insert placeholder. Growth requires space
-free of cell content, other tables, and saved spills. It rejects tables with
-totals rows or array-style calculated columns. Ordinary cell edits leave table
-bounds as authored. After growth, start a new evaluation or overlay to read the
-expanded layout.
+free of cell content, other tables, merged ranges, and saved spills. Totals move
+below new data rows. Growth rejects array-style calculated columns and moving
+totals formulas containing cell addresses. Address-based references elsewhere
+continue to point to their original coordinates. After growth, start a new
+evaluation or overlay to read the expanded layout.
+
+Ordinary cell edits leave table bounds as authored. Table header content cannot
+be changed independently of the table caption and references; column renaming
+is not supported. Header formatting can be changed with `Worksheet::set_style`.
 
 XLSX preserves frozen panes in the primary view, explicit row heights and
 column widths, and merged ranges. Use `Worksheet::layout` and
