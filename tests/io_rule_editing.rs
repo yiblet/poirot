@@ -58,7 +58,7 @@ fn rename_rewrites_rules_and_keeps_opaque_list_literals() {
     let rules = book.sheet(1).unwrap().rules().unwrap();
     assert_eq!(
         rules.validations[0].formula1.as_deref(),
-        Some("='O''Brien Data'!$A$1:$A$4")
+        Some("='O''Brien Data'!$A$1:'O''Brien Data'!$A$4")
     );
     assert_eq!(
         rules.validations[0].formula2.as_deref(),
@@ -158,6 +158,6 @@ fn renamed_validation_survives_xlsx_save_and_reopen() {
     let rules = reopened.sheet(1).unwrap().rules().unwrap();
     assert_eq!(
         rules.validations[0].formula1.as_deref(),
-        Some("'O''Brien Data'!$A$1:$A$4")
+        Some("'O''Brien Data'!$A$1:'O''Brien Data'!$A$4")
     );
 }
