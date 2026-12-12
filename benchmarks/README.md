@@ -105,11 +105,16 @@ reads, source changes, spatial demands and additional function families; some
 spatial controls deliberately request only part of a larger model. File I/O,
 memory benchmarks and parallel throughput remain separate workflows.
 
+For unchanged reads, Poirot requests outputs again through its evaluation
+API. The overlay mode includes starting a new cycle and publishing results.
+IronCalc reads the values from its already evaluated model. These timings
+describe the adapter workflows and include their different read overhead.
+
 ## Broader coverage
 
 The original seven-workload command and schema1 protocol remain unchanged.
 [Expanded coverage](COVERAGE.md) adds all eleven existing range neighbors and
-39 cost-focused cases under schema2, with explicit capability outcomes and
+72 cost-focused cases under schema2, with explicit capability outcomes and
 mismatch diagnostics. It includes separate stateless workbook-cell, batch and
 HyperFormula array-arithmetic routes; none replaces the original per-cell gate.
 
