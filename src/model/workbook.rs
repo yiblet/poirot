@@ -561,7 +561,9 @@ impl Workbook {
             for (address, cell) in cells {
                 match cell {
                     Some(cell) => {
-                        sheet.record_style_origin(address, crate::model::CellStyleOrigin::Explicit);
+                        if let Some(origin) = sheet.replacement_style_origin(address, &cell) {
+                            sheet.record_style_origin(address, origin);
+                        }
                         sheet.rows.insert(address.row);
                         sheet.cells.insert(address, cell);
                     }

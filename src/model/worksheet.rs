@@ -290,8 +290,11 @@ impl Worksheet {
         let address = address.try_into().map_err(Into::into)?;
         address.validate()?;
         self.validate_cell_replacement(address, Some(&cell))?;
+        let origin = self.replacement_style_origin(address, &cell);
         let previous = self.set_imported(address, cell)?;
-        self.record_style_origin(address, crate::model::CellStyleOrigin::Explicit);
+        if let Some(origin) = origin {
+            self.record_style_origin(address, origin);
+        }
         Ok(previous)
     }
 
@@ -347,6 +350,21 @@ impl Worksheet {
             } else {
                 origins.remove(&address);
             }
+        }
+    }
+
+    /// Classify changed styles while leaving content-only replacements unchanged.
+    pub(super) fn replacement_style_origin(
+        &self,
+        address: CellAddress,
+        cell: &Cell,
+    ) -> Option<crate::model::CellStyleOrigin> {
+        match self.get_validated(address) {
+            Some(previous) if previous.style == cell.style => None,
+            None if cell.style == CellStyle::default() => {
+                Some(crate::model::CellStyleOrigin::Inherited(cell.style.clone()))
+            }
+            _ => Some(crate::model::CellStyleOrigin::Explicit),
         }
     }
 

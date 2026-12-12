@@ -634,7 +634,12 @@ fn inherited_styles_validate_indices_and_row_custom_format() {
     }
     let sheet = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="3" s="1" customFormat="0"><c r="A3"><v>1</v></c></row></sheetData></worksheet>"#;
     let book = read_workbook_bytes::<Workbook>(&fixture(STYLES, sheet, THEME)).unwrap();
-    assert!(book.sheet(0).unwrap().layout().is_none());
+    assert!(
+        book.sheet(0)
+            .unwrap()
+            .layout()
+            .is_none_or(|layout| layout.row_styles.is_empty())
+    );
 }
 
 #[test]
