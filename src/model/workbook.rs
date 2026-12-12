@@ -574,11 +574,11 @@ impl Workbook {
             for (address, cell) in cells {
                 match cell {
                     Some(cell) => {
+                        sheet.rows.insert(address.row);
+                        sheet.cells.insert(address, cell);
                         if let Some(origin) = replacement_origins.get(&address) {
                             sheet.record_style_origin(address, origin.clone());
                         }
-                        sheet.rows.insert(address.row);
-                        sheet.cells.insert(address, cell);
                     }
                     None => {
                         sheet.cells.remove(&address);

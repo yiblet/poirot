@@ -342,19 +342,23 @@ impl Worksheet {
         address: CellAddress,
         origin: crate::model::CellStyleOrigin,
     ) {
-        if matches!(origin, crate::model::CellStyleOrigin::Explicit) && self.layout.is_none() {
-            self.layout = Some(Arc::new(WorksheetLayout::default()));
+        let keep = self
+            .layout()
+            .is_some_and(|layout| layout.range_style(address).is_some())
+            || matches!(origin, crate::model::CellStyleOrigin::Explicit)
+                && self
+                    .get_validated(address)
+                    .is_some_and(|cell| cell.style == CellStyle::default());
+        if !keep {
+            self.clear_style_origin(address);
+            return;
         }
-        if let Some(layout) = &mut self.layout {
-            let keep = matches!(origin, crate::model::CellStyleOrigin::Explicit)
-                || layout.range_style(address).is_some();
-            let origins = &mut Arc::make_mut(layout).cell_style_origins;
-            if keep {
-                origins.insert(address, origin);
-            } else {
-                origins.remove(&address);
-            }
-        }
+        let layout = self
+            .layout
+            .get_or_insert_with(|| Arc::new(WorksheetLayout::default()));
+        Arc::make_mut(layout)
+            .cell_style_origins
+            .insert(address, origin);
     }
 
     /// Classify changed styles while leaving content-only replacements unchanged.
@@ -413,7 +417,6 @@ impl Worksheet {
     {
         let address = address.try_into().map_err(Into::into)?;
         address.validate()?;
-        self.record_style_origin(address, crate::model::CellStyleOrigin::Explicit);
         if let Some(child) = self.spill_cache.get_mut(&address) {
             child.source.get_or_insert_with(Cell::default).style = style.clone();
         }
@@ -429,6 +432,7 @@ impl Worksheet {
             );
         }
         self.rows.insert(address.row);
+        self.record_style_origin(address, crate::model::CellStyleOrigin::Explicit);
         Ok(())
     }
     /// Store a literal value and clear any formula at this address, retaining its style.
