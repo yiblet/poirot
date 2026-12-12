@@ -48,4 +48,19 @@ impl Runtime {
             observation_state: Default::default(),
         }
     }
+
+    /// Count a formula execution when profiling is enabled.
+    pub(in crate::eval) fn record_formula(&mut self) {
+        if self.budget.profiling {
+            self.run_usage.formula_executions = self.run_usage.formula_executions.saturating_add(1);
+        }
+    }
+
+    /// Count a retained result independently of cell-read budget accounting.
+    pub(in crate::eval) fn record_external_result(&mut self) {
+        if self.budget.profiling {
+            self.run_usage.external_cache_hits =
+                self.run_usage.external_cache_hits.saturating_add(1);
+        }
+    }
 }

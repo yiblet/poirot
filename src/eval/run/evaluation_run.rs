@@ -13,9 +13,7 @@ use crate::eval::limits::{BudgetMeter, EvaluationBudgets, EvaluationError, MemoR
 use crate::eval::observe::BuiltinInvocationObserver;
 use crate::eval::ports::DependencyReadSink;
 use crate::eval::ports::{CachedCellReader, CellObserver};
-use crate::eval::session::{
-    CellEvaluator, FormulaExecution, ResultProjection, RunPolicies, Session,
-};
+use crate::eval::session::{CellEvaluator, FormulaExecution, RunPolicies, Session};
 use crate::eval::values::CellEvaluation;
 use crate::model::CellValue;
 use poirot_functions::scalar::ParamVec;
@@ -375,51 +373,18 @@ impl<'a> EvaluationRun<'a> {
         name: &FunctionName,
         parameters: ParamVec<Compiled>,
     ) -> Result<CellValue, EvaluationError> {
-        if self.session.sources.workbook.sheet(target.sheet).is_none()
-            || target.address.validate().is_err()
-        {
-            return Ok(CellValue::Error(crate::model::CellError::Ref));
-        }
-        let previous = self.session.state.runtime.stack.consumer.replace(target);
-        self.session.state.runtime.budget.push_cell(target);
-        if self.session.state.runtime.budget.profiling {
-            self.session.state.runtime.run_usage.formula_executions = self
-                .session
-                .state
-                .runtime
-                .run_usage
-                .formula_executions
-                .saturating_add(1);
-        }
-        let result = (|| {
-            self.session
+        FormulaExecution::new(&mut self.session).at_target(target, |session| {
+            session
                 .state
                 .runtime
                 .budget
                 .charge(crate::eval::limits::WorkKind::Expression, 1)?;
-            self.session.state.runtime.budget.enter_depth()?;
+            session.state.runtime.budget.enter_depth()?;
             let result = adapter
-                .call(
-                    &mut CallContext {
-                        session: &mut self.session,
-                        target,
-                    },
-                    name,
-                    parameters,
-                )
+                .call(&mut CallContext { session, target }, name, parameters)
                 .map(|value| value.0);
-            self.session.state.runtime.budget.leave_depth();
+            session.state.runtime.budget.leave_depth();
             result
-        })()
-        .and_then(|value| {
-            ResultProjection::new(&mut self.session).finish_expression(
-                target.sheet,
-                target.address,
-                value,
-            )
-        });
-        self.session.state.runtime.budget.pop_cell();
-        self.session.state.runtime.stack.consumer = previous;
-        result
+        })
     }
 }
