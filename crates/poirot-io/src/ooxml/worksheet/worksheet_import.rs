@@ -1,5 +1,7 @@
 //! Sparse decoding of SpreadsheetML worksheet records into caller-owned storage.
+use super::cell_attributes::CellAttributes;
 use super::cell_decoding::read_cell;
+use super::row_attributes::RowAttributes;
 use super::shared_import::SharedImport;
 use super::worksheet_layout::{read_column, read_merge, read_views};
 use crate::cell::normalize_formula;
@@ -7,10 +9,10 @@ use crate::decoded_sheet::DecodedSheet;
 use crate::ooxml::styles::ImportedStyles;
 use crate::ooxml::xml::{attr, children, spreadsheet_reader, xml};
 use crate::{
-    CellAddress, ExcelText, ImportDiagnostic, ImportDiagnosticKind, IoError, ModelError, RowHeight,
+    CellAddress, ExcelText, ImportDiagnostic, ImportDiagnosticKind, IoError, ModelError,
     WorkbookReadError, XmlCodecError,
 };
-use quick_xml::{NsReader, events::BytesStart};
+use quick_xml::NsReader;
 
 /// Decode worksheet-local records and resolve shared formulas before delivery.
 /// Cell coordinates come from sheetData. The optional dimension hint is ignored.
@@ -104,31 +106,23 @@ pub(in crate::ooxml) fn decode_worksheet(
                     reader.read_to_end(entry.name()).map_err(xml)?;
                     return Ok(());
                 }
-                let row = row_address(&entry, next_row)?;
-                range_styles |= attr(&entry, "s")?.is_some();
-                if let Some(height) = attr(&entry, "ht")? {
-                    let height = RowHeight::new(
-                        height.parse().map_err(XmlCodecError::Number).map_err(xml)?,
-                    )?;
-                    sheet.layout.row_heights.insert(row.row, height);
+                let row = RowAttributes::read(&entry, next_row)?;
+                range_styles |= row.styled;
+                if let Some(height) = row.height {
+                    sheet.layout.row_heights.insert(row.number, height);
                 }
-                let manually_hidden =
-                    matches!(attr(&entry, "hidden")?.as_deref(), Some("1" | "true"));
-                let visibility = sheet.rows.entry(row.row).or_default();
-                visibility.manually_hidden |= manually_hidden;
-                next_row = row.row.saturating_add(1);
+                sheet.rows.entry(row.number).or_default().manually_hidden |= row.hidden;
+                next_row = row.number.saturating_add(1);
                 let mut next_col = 0;
                 children(reader, |reader, entry| {
                     if entry.local_name().as_ref() != "c" {
                         reader.read_to_end(entry.name()).map_err(xml)?;
                         return Ok(());
                     }
-                    let address = match attr(&entry, "r")? {
-                        Some(reference) => reference.parse::<CellAddress>()?,
-                        None => CellAddress::new(row.row, next_col)?,
-                    };
+                    let attributes = CellAttributes::read(&entry, row.number, next_col)?;
+                    let address = attributes.address;
                     next_col = address.col.saturating_add(1);
-                    let cell = read_cell(reader, &entry, shared, styles, |formula, source| {
+                    let cell = read_cell(reader, attributes, shared, styles, |formula, source| {
                         match attr(formula, "t")?.as_deref() {
                             Some("shared") => return formulas.read(address, formula, source),
                             Some("array") => {
@@ -179,18 +173,6 @@ pub(in crate::ooxml) fn decode_worksheet(
         });
     }
     Ok(sheet)
-}
-
-fn row_address(row: &BytesStart<'_>, next_row: u32) -> Result<CellAddress, IoError> {
-    let index = match attr(row, "r")? {
-        Some(one_based) => one_based
-            .parse::<u32>()
-            .map_err(xml)?
-            .checked_sub(1)
-            .ok_or(IoError::Read(WorkbookReadError::ZeroRowIndex))?,
-        None => next_row,
-    };
-    Ok(CellAddress::new(index, 0)?)
 }
 
 fn read_tab_color(reader: &mut NsReader<&[u8]>) -> Result<Option<[u8; 3]>, IoError> {

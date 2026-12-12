@@ -482,3 +482,20 @@ fn identifier_plan_uses_shared_policy_and_preserves_raw_names() {
             .any(|w| w.detail.contains("identifier comparison unsupported"))
     );
 }
+
+#[test]
+fn empty_rows_and_cells_advance_implicit_coordinates_in_either_xml_form() {
+    for (row, cell) in [("<row/>", "<c/>"), ("<row></row>", "<c></c>")] {
+        let mut package = inventory();
+        let xml = format!(
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>{row}<row>{cell}<c s="1"><v>17</v></c></row></sheetData></worksheet>"#
+        );
+        package
+            .parts
+            .insert("data/cells.xml".into(), xml.into_bytes());
+        let workbook = read_workbook_bytes::<poirot::model::Workbook>(&bytes(package)).unwrap();
+        let value = workbook.sheets()[0].get("B2").unwrap().unwrap();
+        assert_eq!(value.value, poirot::model::CellValue::Number(17.0));
+        assert_eq!(value.style.number_format.as_deref(), Some("0.000"));
+    }
+}

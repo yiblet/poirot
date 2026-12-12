@@ -1,8 +1,9 @@
 //! Decode a worksheet cell's typed value, style and formula text.
 
+use super::cell_attributes::CellAttributes;
 use crate::ooxml::styles::ImportedStyles;
 use crate::ooxml::text::rich;
-use crate::ooxml::xml::{attr, children, ns_text, xml};
+use crate::ooxml::xml::{children, ns_text, xml};
 use crate::spreadsheet_string::decode;
 use crate::{
     Cell, CellError, CellValue, ExcelText, IoError, ModelError, WorkbookFeatureError,
@@ -15,15 +16,12 @@ use quick_xml::{NsReader, events::BytesStart};
 /// <https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.spreadsheet.cellvalues>
 pub(super) fn read_cell(
     reader: &mut NsReader<&[u8]>,
-    entry: &BytesStart<'_>,
+    attributes: CellAttributes<'_>,
     shared: &[ExcelText],
     styles: &ImportedStyles,
     mut read_formula: impl FnMut(&BytesStart<'_>, String) -> Result<Option<String>, IoError>,
 ) -> Result<Cell, IoError> {
-    let style = attr(entry, "s")?
-        .map(|index| index.parse::<usize>().map_err(xml))
-        .transpose()?;
-    let kind = attr(entry, "t")?;
+    let CellAttributes { style, kind, .. } = attributes;
     if kind.as_deref() == Some("d") {
         return Err(IoError::Unsupported(WorkbookFeatureError::IsoDate));
     }

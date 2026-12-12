@@ -1,11 +1,13 @@
 //! Worksheet XML decoding and encoding, including sparse layout and formula groups.
 //! Depends on: workbook records and shared OOXML codecs.
 
+mod cell_attributes;
 mod cell_cache;
 mod cell_decoding;
 mod cell_encoding;
 mod cell_formula;
 mod cell_xml;
+mod row_attributes;
 mod shared;
 mod shared_import;
 mod shared_translation;
