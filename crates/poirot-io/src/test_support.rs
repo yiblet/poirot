@@ -17,6 +17,7 @@ pub struct Worksheet {
     visibility: BTreeMap<u32, RowVisibility>,
     presentation: SheetPresentation,
     pub(super) layout: Option<WorksheetLayout>,
+    rules: Option<crate::WorksheetRules>,
     tables: Vec<crate::WorksheetTable>,
     extents: BTreeMap<CellAddress, (CellAddress, String, SavedArrayKind)>,
     children: BTreeMap<CellAddress, (CellAddress, Option<Cell>)>,
@@ -81,6 +82,10 @@ impl SheetSource for Worksheet {
     }
     fn layout(&self) -> Option<&WorksheetLayout> {
         self.layout.as_ref()
+    }
+
+    fn rules(&self) -> Option<&crate::WorksheetRules> {
+        self.rules.as_ref()
     }
 
     fn auto_filter(&self) -> Option<&crate::WorksheetAutoFilter> {
@@ -239,6 +244,7 @@ impl WorkbookSink for Workbook {
             WorkbookRecord::Layout(layout) => {
                 self.current_sheet()?.layout = Some(layout);
             }
+            WorkbookRecord::Rules(rules) => self.current_sheet()?.rules = Some(rules),
             WorkbookRecord::AutoFilter(filter) => {
                 self.current_sheet()?.auto_filter = Some(filter);
             }

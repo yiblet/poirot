@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 pub(crate) struct DecodedSheet {
     pub(crate) presentation: SheetPresentation,
     pub(crate) layout: WorksheetLayout,
+    pub(crate) rules: crate::WorksheetRules,
     pub(crate) auto_filter: Option<WorksheetAutoFilter>,
     pub(crate) table_ids: Option<Vec<String>>,
     pub(crate) tables: Vec<WorksheetTable>,

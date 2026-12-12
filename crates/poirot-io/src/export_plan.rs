@@ -142,6 +142,53 @@ pub fn plan_xlsx_export<W: WorkbookSource>(
     }
     let mut table_identities = WorkbookTables::default();
     for sheet in workbook.sheets() {
+        if let Some(rules) = sheet.rules() {
+            rules.validate()?;
+            for format in &rules.conditional_formats {
+                charge(std::mem::size_of::<crate::ConditionalFormat>())?;
+                charge(
+                    format
+                        .ranges
+                        .len()
+                        .checked_mul(std::mem::size_of::<crate::WorksheetRange>())
+                        .ok_or(IoError::Limit(
+                            crate::ExportLimitError::ExportSourceSizeOverflow,
+                        ))?,
+                )?;
+                for rule in &format.rules {
+                    charge(std::mem::size_of::<crate::ConditionalRule>())?;
+                    charge(rule.formula.len())?;
+                    crate::ooxml::formula::stored_formula(&rule.formula)?;
+                }
+            }
+            for rule in &rules.validations {
+                charge(std::mem::size_of::<crate::DataValidation>())?;
+                charge(
+                    rule.ranges
+                        .len()
+                        .checked_mul(std::mem::size_of::<crate::WorksheetRange>())
+                        .ok_or(IoError::Limit(
+                            crate::ExportLimitError::ExportSourceSizeOverflow,
+                        ))?,
+                )?;
+                for text in [
+                    &rule.prompt_title,
+                    &rule.prompt,
+                    &rule.error_title,
+                    &rule.error,
+                    &rule.formula1,
+                    &rule.formula2,
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    charge(text.len())?;
+                }
+                for formula in [&rule.formula1, &rule.formula2].into_iter().flatten() {
+                    crate::ooxml::formula::stored_formula(formula)?;
+                }
+            }
+        }
         if let Some(filter) = sheet.auto_filter() {
             charge(std::mem::size_of::<crate::WorksheetAutoFilter>())?;
             charge_filter_columns(&filter.columns, &mut charge)?;

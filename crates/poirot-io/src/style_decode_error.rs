@@ -19,6 +19,9 @@ pub enum StyleDecodeError {
     /// XML depth.
     #[error("XML depth")]
     XmlDepth,
+    /// The number of foreign metadata elements cannot fit the counter.
+    #[error("foreign metadata element count overflow")]
+    ForeignElementCountOverflow,
     /// DTD in metadata.
     #[error("DTD in metadata")]
     DtdInMetadata,

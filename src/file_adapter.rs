@@ -34,6 +34,10 @@ impl SheetSource for Worksheet {
         self.layout()
     }
 
+    fn rules(&self) -> Option<&poirot_io::WorksheetRules> {
+        self.rules()
+    }
+
     fn auto_filter(&self) -> Option<&poirot_io::WorksheetAutoFilter> {
         self.auto_filter()
     }
@@ -113,6 +117,7 @@ impl WorkbookSink for Workbook {
                 self.import_sheet(name)?.set_presentation(presentation);
             }
             WorkbookRecord::Layout(layout) => imported_sheet(self)?.set_layout(layout)?,
+            WorkbookRecord::Rules(rules) => imported_sheet(self)?.set_rules(rules)?,
             WorkbookRecord::AutoFilter(filter) => {
                 imported_sheet(self)?.set_auto_filter(Some(filter))?
             }

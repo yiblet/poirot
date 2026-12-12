@@ -89,6 +89,9 @@ impl ValidatedSheet {
         if !sheet.layout.is_empty() {
             sink.record(WorkbookRecord::Layout(sheet.layout))?;
         }
+        if !sheet.rules.validations.is_empty() || !sheet.rules.conditional_formats.is_empty() {
+            sink.record(WorkbookRecord::Rules(sheet.rules))?;
+        }
         if let Some(filter) = sheet.auto_filter {
             sink.record(WorkbookRecord::AutoFilter(filter))?;
         }

@@ -64,6 +64,238 @@ fn fixture(sheet: &str) -> Vec<u8> {
     }
     pack(package)
 }
+
+#[test]
+fn input_validation_survives_xlsx_and_snapshot_roundtrips() {
+    use poirot_io::{ValidationErrorStyle, ValidationKind, ValidationOperator};
+
+    // CT_DataValidation: <https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.spreadsheet.datavalidation>
+    let sheet = concat!(
+        r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/>"#,
+        r#"<dataValidations count="2"><dataValidation type="list" showErrorMessage="1" errorStyle="stop" sqref="A1"><formula1>Choices</formula1></dataValidation>"#,
+        r#"<dataValidation type="whole" operator="between" allowBlank="0" showErrorMessage="1" errorStyle="stop" sqref="B1:B2"><formula1>1</formula1><formula2>10&#13;</formula2></dataValidation></dataValidations></worksheet>"#,
+    );
+    let mut package = parts(&fixture(sheet));
+    let workbook_xml = String::from_utf8(package["xl/workbook.xml"].clone()).unwrap();
+    package.insert("xl/workbook.xml".into(), workbook_xml.replace("<calcPr", r#"<definedNames><definedName name="Choices" localSheetId="0">Data!$C$1:$C$2</definedName></definedNames><calcPr"#).into_bytes());
+    let source = pack(package);
+    let book = read_workbook_bytes::<Workbook>(&source).unwrap();
+    assert!(
+        book.named_ranges
+            .iter()
+            .any(|name| name.name == "Choices" && name.sheet_scope == Some(0))
+    );
+    let rules = book.sheet(0).unwrap().rules().unwrap();
+    assert_eq!(rules.validations.len(), 2);
+    assert_eq!(rules.validations[0].kind, Some(ValidationKind::List));
+    assert_eq!(rules.validations[0].formula1.as_deref(), Some("Choices"));
+    assert_eq!(rules.validations[1].kind, Some(ValidationKind::Whole));
+    assert_eq!(
+        rules.validations[1].operator,
+        Some(ValidationOperator::Between)
+    );
+    assert_eq!(
+        rules.validations[1].error_style,
+        Some(ValidationErrorStyle::Stop)
+    );
+    assert_eq!(rules.validations[1].show_error_message, Some(true));
+    let output = write_xlsx_to_buffer(&book).unwrap();
+    let xml = String::from_utf8(parts(&output)["xl/worksheets/sheet1.xml"].clone()).unwrap();
+    assert!(xml.contains(r#"type="list""#));
+    assert!(xml.contains(r#"sqref="B1:B2""#));
+    assert!(xml.contains("<formula1>1</formula1><formula2>10&#13;</formula2>"));
+    let reopened = read_workbook_bytes::<Workbook>(&output).unwrap();
+    assert_eq!(reopened.sheet(0).unwrap().rules(), Some(rules));
+    assert!(
+        reopened
+            .named_ranges
+            .iter()
+            .any(|name| name.name == "Choices" && name.sheet_scope == Some(0))
+    );
+    let snapshot = book.save_snapshot().to_buffer().unwrap();
+    let restored = Workbook::restore_snapshot()
+        .from_bytes(&snapshot)
+        .unwrap()
+        .into_evaluation(Default::default())
+        .unwrap()
+        .evaluation
+        .into_workbook();
+    assert_eq!(restored.sheet(0).unwrap().rules(), Some(rules));
+    let mut invalid_book = book.clone();
+    let mut invalid_rules = rules.clone();
+    invalid_rules.validations[0].formula1 = Some("bad\0formula".into());
+    assert!(
+        invalid_book
+            .sheet_mut(0)
+            .unwrap()
+            .set_rules(invalid_rules)
+            .is_err()
+    );
+    assert_eq!(invalid_book, book);
+}
+
+#[test]
+fn conditional_expression_rules_and_differential_fills_roundtrip() {
+    // CT_ConditionalFormatting and CT_Dxf use formulas and differential fills:
+    // https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.spreadsheet.conditionalformatting
+    let sheet = concat!(
+        r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/>"#,
+        r#"<conditionalFormatting sqref="A2:A5"><cfRule type="expression" dxfId="0" priority="1" stopIfTrue="1"><formula>A2&gt;Limit&#13;</formula></cfRule>"#,
+        r#"<cfRule type="expression" dxfId="1" priority="2"><formula>A2&lt;Limit</formula></cfRule></conditionalFormatting></worksheet>"#,
+    );
+    let mut package = parts(&fixture(sheet));
+    let styles = String::from_utf8(package["xl/styles.xml"].clone()).unwrap();
+    let dxfs = concat!(
+        r#"<dxfs count="2"><dxf><fill><patternFill><bgColor rgb="FFFF0000"/></patternFill></fill></dxf>"#,
+        r#"<dxf><fill><patternFill><bgColor rgb="FF00FF00"/></patternFill></fill></dxf></dxfs>"#,
+    );
+    package.insert(
+        "xl/styles.xml".into(),
+        styles
+            .replace("</styleSheet>", &format!("{dxfs}</styleSheet>"))
+            .into_bytes(),
+    );
+    let workbook = String::from_utf8(package["xl/workbook.xml"].clone()).unwrap();
+    package.insert(
+        "xl/workbook.xml".into(),
+        workbook
+            .replace(
+                "<calcPr",
+                r#"<definedNames><definedName name="Limit">10</definedName></definedNames><calcPr"#,
+            )
+            .into_bytes(),
+    );
+    let mut book = read_workbook_bytes::<Workbook>(&pack(package)).unwrap();
+    let expected = book.sheet(0).unwrap().rules().unwrap().clone();
+    let rules = &expected.conditional_formats[0].rules;
+    assert_eq!(rules[0].formula, "A2>Limit\r");
+    assert_eq!(rules[0].stop_if_true, Some(true));
+    assert_ne!(rules[0].fill, rules[1].fill);
+    assert_eq!(rules[0].priority, 1);
+    assert_eq!(rules[1].priority, 2);
+    let mut invalid = expected.clone();
+    invalid.conditional_formats[0].rules[1].priority = 1;
+    let before = book.clone();
+    assert!(book.sheet_mut(0).unwrap().set_rules(invalid).is_err());
+    assert_eq!(book, before);
+    book.sheet_mut(0).unwrap().set_value("A2", 12).unwrap();
+    book.recalculate().unwrap();
+    let bytes = write_xlsx_to_buffer(&book).unwrap();
+    let saved = parts(&bytes);
+    let xml = String::from_utf8(saved["xl/worksheets/sheet1.xml"].clone()).unwrap();
+    assert!(xml.contains("A2&gt;Limit&#13;"));
+    assert!(xml.contains(r#"stopIfTrue="1""#));
+    let styles = String::from_utf8(saved["xl/styles.xml"].clone()).unwrap();
+    assert!(styles.contains(r#"rgb="FFFF0000""#));
+    assert!(styles.contains(r#"rgb="FF00FF00""#));
+    let reopened = read_workbook_bytes::<Workbook>(&bytes).unwrap();
+    assert_eq!(reopened.sheet(0).unwrap().rules(), Some(&expected));
+    let snapshot = reopened.save_snapshot().to_buffer().unwrap();
+    let restored = Workbook::restore_snapshot()
+        .from_bytes(&snapshot)
+        .unwrap()
+        .into_evaluation(Default::default())
+        .unwrap()
+        .evaluation
+        .into_workbook();
+    assert_eq!(restored.sheet(0).unwrap().rules(), Some(&expected));
+}
+
+#[test]
+fn foreign_differential_does_not_hide_later_supported_rules() {
+    let sheet = concat!(
+        r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/>"#,
+        r#"<conditionalFormatting sqref="A1"><cfRule type="expression" dxfId="0" priority="1"><formula>A1&gt;1</formula></cfRule></conditionalFormatting>"#,
+        r#"<conditionalFormatting sqref="B1"><cfRule type="expression" dxfId="1" priority="2"><formula>B1&gt;1</formula></cfRule></conditionalFormatting></worksheet>"#,
+    );
+    let mut package = parts(&fixture(sheet));
+    let styles = String::from_utf8(package["xl/styles.xml"].clone()).unwrap();
+    let dxfs = concat!(
+        r#"<dxfs count="2"><dxf><x:extra xmlns:x="urn:foreign"/></dxf>"#,
+        r#"<dxf><fill><patternFill><bgColor rgb="FF00FF00"/></patternFill></fill></dxf></dxfs></styleSheet>"#,
+    );
+    package.insert(
+        "xl/styles.xml".into(),
+        styles.replace("</styleSheet>", dxfs).into_bytes(),
+    );
+    let book = read_workbook_bytes::<Workbook>(&pack(package)).unwrap();
+    let formats = &book.sheet(0).unwrap().rules().unwrap().conditional_formats;
+    assert_eq!(formats.len(), 1);
+    assert_eq!(formats[0].ranges[0].first, at("B1"));
+    assert_eq!(formats[0].rules[0].formula, "B1>1");
+    assert!(formats[0].rules[0].fill.is_some());
+    assert!(
+        book.file_metadata
+            .as_ref()
+            .unwrap()
+            .import_warnings
+            .iter()
+            .any(|warning| warning
+                .detail
+                .contains("Unsupported XLSX conditional formatting"))
+    );
+    let bytes = write_xlsx_to_buffer(&book).unwrap();
+    let reopened = read_workbook_bytes::<Workbook>(&bytes).unwrap();
+    assert_eq!(
+        reopened.sheet(0).unwrap().rules(),
+        book.sheet(0).unwrap().rules()
+    );
+}
+
+#[test]
+fn unsupported_differential_style_discards_the_conditional_group_with_warning() {
+    let sheet = concat!(
+        r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/>"#,
+        r#"<conditionalFormatting sqref="A2:A5"><cfRule type="expression" dxfId="0" priority="1"><formula>A2&gt;1</formula></cfRule></conditionalFormatting></worksheet>"#,
+    );
+    let mut package = parts(&fixture(sheet));
+    let styles = String::from_utf8(package["xl/styles.xml"].clone()).unwrap();
+    package.insert(
+        "xl/styles.xml".into(),
+        styles
+            .replace(
+                "</styleSheet>",
+                r#"<dxfs count="1"><dxf><font><b/></font></dxf></dxfs></styleSheet>"#,
+            )
+            .into_bytes(),
+    );
+    let book = read_workbook_bytes::<Workbook>(&pack(package)).unwrap();
+    assert!(book.sheet(0).unwrap().rules().is_none());
+    assert!(
+        book.file_metadata
+            .as_ref()
+            .unwrap()
+            .import_warnings
+            .iter()
+            .any(|warning| warning
+                .detail
+                .contains("Unsupported XLSX conditional formatting"))
+    );
+    let bytes = write_xlsx_to_buffer(&book).unwrap();
+    let xml = String::from_utf8(parts(&bytes)["xl/worksheets/sheet1.xml"].clone()).unwrap();
+    assert!(!xml.contains("conditionalFormatting"));
+}
+
+#[test]
+fn unsupported_validation_is_diagnosed_and_not_partially_exported() {
+    let sheet = concat!(
+        r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/>"#,
+        r#"<dataValidations count="1"><dataValidation type="list" imeMode="off" sqref="A1"><formula1>Choices</formula1></dataValidation></dataValidations></worksheet>"#,
+    );
+    let book = read_workbook_bytes::<Workbook>(&fixture(sheet)).unwrap();
+    assert!(book.sheet(0).unwrap().rules().is_none());
+    assert!(
+        book.file_metadata
+            .as_ref()
+            .unwrap()
+            .import_warnings
+            .iter()
+            .any(|warning| warning.detail.contains("Unsupported XLSX data validation"))
+    );
+    let bytes = write_xlsx_to_buffer(&book).unwrap();
+    let xml = String::from_utf8(parts(&bytes)["xl/worksheets/sheet1.xml"].clone()).unwrap();
+    assert!(!xml.contains("dataValidation"));
+}
 const SHEET: &str = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:x="urn:unknown"><dimension ref="A1:C2"/><sheetData><row r="1" ht="31" customHeight="1" x:flag="row"><c r="A1" x:flag="cell"><v>1</v><extLst><x:extra/></extLst></c><c r="B1" t="inlineStr"><is><r><rPr><b/></rPr><t>Rich</t></r><r><t> text</t></r></is></c><c r="C1"><f>1+2</f><v>3</v></c></row><row r="2"><c r="A2"><v>2</v></c></row></sheetData><drawing xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="drawing"/><extLst><x:preserve/></extLst></worksheet>"#;
 
 #[test]

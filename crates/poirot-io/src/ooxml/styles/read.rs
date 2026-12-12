@@ -8,9 +8,9 @@ use super::metadata_xml::MetadataXml;
 use crate::IoError;
 use crate::ooxml::xml::{attr, xml};
 use crate::{
-    Alignment, BorderLine, BorderSide, Borders, CellStyle, FontSize, FontStyle, ImportDiagnostic,
-    ImportDiagnosticKind, ModelError, PatternFill, PatternType, RotationDegrees, StyleContext,
-    TextRotation, Underline, VisualStyle,
+    Alignment, BorderLine, BorderSide, Borders, CellStyle, DifferentialFill, FontSize, FontStyle,
+    ImportDiagnostic, ImportDiagnosticKind, ModelError, PatternFill, PatternType, RotationDegrees,
+    StyleContext, TextRotation, Underline, VisualStyle,
 };
 use quick_xml::events::{BytesStart, Event, attributes::Attribute};
 use std::{
@@ -175,6 +175,80 @@ fn fill(
         Ok(())
     })?;
     Ok(result)
+}
+
+/// Decode fill-only differential styles without inventing omitted properties.
+fn differential(
+    reader: &mut MetadataXml<'_>,
+    start: &BytesStart<'_>,
+    losses: &mut BTreeSet<String>,
+) -> Result<Option<DifferentialFill>, IoError> {
+    let mut result = None;
+    let mut local_losses = BTreeSet::new();
+    let foreign_before = reader.foreign_count();
+    if unknown_attributes(start, &[])? {
+        local_losses.insert("differential style attributes".into());
+    }
+    children(reader, |r, element| {
+        if element.local_name().as_ref() != "fill" || result.is_some() {
+            return skip(r, element, &mut local_losses);
+        }
+        if unknown_attributes(element, &[])? {
+            local_losses.insert("differential fill attributes".into());
+        }
+        children(r, |r, pattern| {
+            if pattern.local_name().as_ref() != "patternFill" || result.is_some() {
+                return skip(r, pattern, &mut local_losses);
+            }
+            if unknown_attributes(pattern, &["patternType"])? {
+                local_losses.insert("differential fill attributes".into());
+            }
+            let mut fill = DifferentialFill {
+                pattern: choice(pattern, "patternType")?,
+                foreground: None,
+                background: None,
+            };
+            children(r, |r, color_element| {
+                let slot = match color_element.local_name().as_ref() {
+                    "fgColor" => &mut fill.foreground,
+                    "bgColor" => &mut fill.background,
+                    _ => return skip(r, color_element, &mut local_losses),
+                };
+                if slot.is_some() {
+                    return skip(r, color_element, &mut local_losses);
+                }
+                if unknown_attributes(color_element, &["rgb", "theme", "indexed", "auto", "tint"])?
+                {
+                    local_losses.insert("differential color attributes".into());
+                }
+                *slot = Some(color(color_element)?);
+                children(r, |r, child| skip(r, child, &mut local_losses))
+            })?;
+            result = Some(fill);
+            Ok(())
+        })
+    })?;
+    if reader.foreign_count() != foreign_before {
+        local_losses.insert("foreign differential styles".into());
+    }
+    if !local_losses.is_empty() {
+        losses.extend(local_losses);
+        Ok(None)
+    } else {
+        Ok(result)
+    }
+}
+
+/// Detect attributes that would otherwise be lost from a differential component.
+fn unknown_attributes(element: &BytesStart<'_>, allowed: &[&str]) -> Result<bool, IoError> {
+    for attribute in element.attributes() {
+        let attribute = attribute.map_err(xml)?;
+        let name = attribute.key.as_ref();
+        if name != "xmlns" && !name.starts_with("xmlns:") && !allowed.contains(&name) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 /// Decode four independent edges; omitted edge records remain omitted.
 fn borders(
@@ -422,6 +496,7 @@ fn decode_styles(
 ) -> Result<(ImportedStyles, StyleContext), IoError> {
     let mut fonts = Vec::new();
     let mut fills = Vec::new();
+    let mut differentials = Vec::new();
     let mut edges = Vec::new();
     let mut xfs = Vec::new();
     let mut parents = Vec::new();
@@ -443,6 +518,12 @@ fn decode_styles(
                             return skip(r, e, &mut losses);
                         }
                         push(&mut fills, fill(r, &mut losses)?)
+                    }),
+                    "dxfs" => children(r, |r, e| {
+                        if e.local_name().as_ref() != "dxf" {
+                            return skip(r, e, &mut losses);
+                        }
+                        push(&mut differentials, differential(r, e, &mut losses)?)
                     }),
                     "borders" => children(r, |r, e| {
                         if e.local_name().as_ref() != "border" {
@@ -609,5 +690,8 @@ fn decode_styles(
             ),
         });
     }
-    Ok((ImportedStyles::new(cells), context))
+    Ok((
+        ImportedStyles::new(cells).with_differentials(differentials),
+        context,
+    ))
 }

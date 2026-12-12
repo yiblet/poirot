@@ -31,6 +31,9 @@ pub(in crate::ooxml) fn decode_worksheet(
     let mut range_styles = false;
     let mut omitted_panes = false;
     let mut omitted_column_settings = false;
+    let mut omitted_validation = false;
+    let mut omitted_conditional = false;
+    let mut saw_validation = false;
     let mut next_row = 0;
     let mut saw_sheet_data = false;
     let mut saw_merge_cells = false;
@@ -92,6 +95,29 @@ pub(in crate::ooxml) fn decode_worksheet(
                     reader, &e, path, warnings,
                 )?);
             }
+            "dataValidations" => {
+                if saw_validation {
+                    return Err(ModelError::InvalidWorksheetRule.into());
+                }
+                saw_validation = true;
+                sheet.rules.validations =
+                    super::validation::read(reader, &e, &mut omitted_validation)?;
+            }
+            "conditionalFormatting" => {
+                if let Some(format) = super::conditional::read(reader, &e, styles)? {
+                    sheet
+                        .rules
+                        .conditional_formats
+                        .try_reserve(1)
+                        .map_err(|source| {
+                            IoError::Allocation(crate::AllocationError::WorksheetRules(source))
+                        })?;
+                    // SAFETY: The successful reservation covers this format.
+                    sheet.rules.conditional_formats.push(format);
+                } else {
+                    omitted_conditional = true;
+                }
+            }
             "tableParts" => {
                 if sheet.table_ids.is_some() {
                     return Err(ModelError::InvalidWorksheetTable {
@@ -152,12 +178,25 @@ pub(in crate::ooxml) fn decode_worksheet(
     crate::xml_epilog::validate(&mut reader, XmlCodecError::UnexpectedWorksheetDocumentTail)?;
     formulas.finish(&mut sheet.cells)?;
     sheet.layout.validate()?;
+    sheet.rules.validate()?;
     sheet.presentation = presentation;
     if omitted_panes {
         warnings.push(ImportDiagnostic {
             kind: ImportDiagnosticKind::RepresentationLoss,
             detail: "XLSX movable splits and panes outside the primary worksheet view are omitted"
                 .into(),
+        });
+    }
+    if omitted_validation {
+        warnings.push(ImportDiagnostic {
+            kind: ImportDiagnosticKind::RepresentationLoss,
+            detail: "Unsupported XLSX data validation is omitted".into(),
+        });
+    }
+    if omitted_conditional {
+        warnings.push(ImportDiagnostic {
+            kind: ImportDiagnosticKind::RepresentationLoss,
+            detail: "Unsupported XLSX conditional formatting is omitted".into(),
         });
     }
     if omitted_column_settings {

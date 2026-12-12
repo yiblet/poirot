@@ -20,9 +20,9 @@ pub use poirot_parsing::formula::{FormulaLocation, TranslationPolicy};
 /// Options for renaming a worksheet and rewriting references to it.
 ///
 /// This rewrites supported references in cell formulas, defined names, and
-/// calculated-column definitions. Untouched formulas keep their exact spelling.
+/// calculated-column definitions and worksheet-rule formulas. Untouched formulas keep their exact spelling.
 /// Rewritten formulas are printed canonically. Stored formula results are kept.
-/// Any unsupported formula, including an unrelated one, leaves the workbook unchanged.
+/// Unsupported cell, name and table formulas leave the workbook unchanged. Opaque rule text is retained when it does not reference the renamed sheet.
 ///
 /// ```
 /// use poirot::Workbook;
@@ -97,6 +97,40 @@ fn plan_rename_sheet(
                 )?;
             }
         }
+        if let Some(rules) = worksheet.rules() {
+            for (index, validation) in rules.validations.iter().enumerate() {
+                for (source, formula) in [
+                    (
+                        FormulaSource::ValidationFirst { sheet, index },
+                        validation.formula1.as_deref(),
+                    ),
+                    (
+                        FormulaSource::ValidationSecond { sheet, index },
+                        validation.formula2.as_deref(),
+                    ),
+                ] {
+                    if let Some(formula) = formula {
+                        plan_rule_formula(source, formula, old, &name, policy, &mut replacements)?;
+                    }
+                }
+            }
+            for (format, conditional) in rules.conditional_formats.iter().enumerate() {
+                for (rule, entry) in conditional.rules.iter().enumerate() {
+                    plan_rule_formula(
+                        FormulaSource::ConditionalRule {
+                            sheet,
+                            format,
+                            rule,
+                        },
+                        &entry.formula,
+                        old,
+                        &name,
+                        policy,
+                        &mut replacements,
+                    )?;
+                }
+            }
+        }
         for (table, table_record) in worksheet.tables().iter().enumerate() {
             for (column, column_record) in table_record.columns.iter().enumerate() {
                 if let Some(formula) = &column_record.calculated_formula {
@@ -128,6 +162,90 @@ fn plan_rename_sheet(
     }
     RenameSheetPlan::new(workbook, sheet, name, replacements).map_err(EditError::Model)
 }
+/// Translate supported rule formulas; unrelated opaque list syntax remains unchanged.
+fn plan_rule_formula(
+    source: FormulaSource,
+    text: &str,
+    old: &str,
+    new: &str,
+    policy: FormulaParsePolicy,
+    replacements: &mut Vec<FormulaReplacement>,
+) -> Result<(), EditError> {
+    let parsed = match parse_formula_with_policy(text, policy) {
+        Ok(parsed) => parsed,
+        Err(error) if rule_may_reference(text, old) => {
+            return Err(EditError::Formula {
+                target: source,
+                error,
+            });
+        }
+        Err(_) => return Ok(()),
+    };
+    let mut expression = parsed.into_expression();
+    if rewrite(&mut expression, old, new).map_err(|error| EditError::Identifier {
+        target: source.clone(),
+        error,
+    })? {
+        let printed = FormulaPrinter::print(&expression).map_err(|error| EditError::Formula {
+            target: source.clone(),
+            error,
+        })?;
+        let replacement = if text.starts_with('=') {
+            format!("={printed}")
+        } else {
+            printed
+        };
+        replacements.push(FormulaReplacement {
+            source,
+            expected: text.into(),
+            replacement,
+        });
+    }
+    Ok(())
+}
+
+/// Detect a possible sheet qualifier outside string literals in opaque rule syntax.
+fn rule_may_reference(text: &str, old: &str) -> bool {
+    let mut outside = String::new();
+    let mut chars = text.chars().peekable();
+    let mut quoted = false;
+    while let Some(ch) = chars.next() {
+        if ch == '"' {
+            if quoted && chars.peek() == Some(&'"') {
+                chars.next();
+            } else {
+                quoted = !quoted;
+            }
+            outside.push(' ');
+        } else if quoted {
+            outside.push(' ');
+        } else {
+            if ch == '!' {
+                while outside.chars().next_back().is_some_and(char::is_whitespace) {
+                    outside.pop();
+                }
+            }
+            outside.push(ch);
+        }
+    }
+    let outside = outside.to_lowercase();
+    for qualifier in [
+        format!("{}!", old.to_lowercase()),
+        format!("'{}'!", old.replace('\'', "''").to_lowercase()),
+    ] {
+        for (start, _) in outside.match_indices(&qualifier) {
+            if outside
+                .get(..start)
+                .and_then(|s| s.chars().next_back())
+                .is_none_or(|ch| !ch.is_alphanumeric() && ch != '_' && ch != '.')
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn plan_formula(
     source: FormulaSource,
     text: &str,
@@ -636,6 +754,15 @@ impl FormulaTranslationEditPlan {
                 continue;
             }
             match source {
+                FormulaSource::ValidationFirst { .. }
+                | FormulaSource::ValidationSecond { .. }
+                | FormulaSource::ConditionalRule { .. } => {
+                    *source.rule_formula_mut(workbook).ok_or_else(|| {
+                        EditError::StaleTranslationFormula {
+                            target: source.clone(),
+                        }
+                    })? = plan.replacement().into();
+                }
                 FormulaSource::Cell { sheet, address } => {
                     let cell = workbook
                         .sheet_mut(*sheet)

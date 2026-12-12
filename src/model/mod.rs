@@ -104,8 +104,10 @@ pub use poirot_io::{
 };
 pub use poirot_io::{Cell, CellStyle, SharedFormula, SharedFormulaId};
 pub use poirot_io::{
-    ColumnWidth, FrozenPaneState, FrozenPanes, MergedRange, NamedRange, RowHeight, SavedArrayKind,
-    WorksheetLayout,
+    ColumnWidth, ConditionalFormat, ConditionalRule, DataValidation, DifferentialFill,
+    FrozenPaneState, FrozenPanes, MergedRange, NamedRange, RowHeight, SavedArrayKind,
+    ValidationErrorStyle, ValidationKind, ValidationOperator, WorksheetLayout, WorksheetRange,
+    WorksheetRules,
 };
 pub use workbook::Workbook;
 pub use worksheet::Worksheet;

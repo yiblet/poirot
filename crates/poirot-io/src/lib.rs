@@ -72,8 +72,10 @@
 //! `WorkbookRecord::Layout`. Sources return them from `SheetSource::layout`.
 //! Worksheet-level filters are represented by `WorkbookRecord::AutoFilter` and
 //! `SheetSource::auto_filter`.
+//! Worksheet validation and supported conditional rules use `WorkbookRecord::Rules`
+//! and `SheetSource::rules`.
 //!
-//! Charts, drawings, macros, conditional formatting, gradient fills, diagonal borders,
+//! Charts, drawings, macros, unsupported conditional formatting, gradient fills, diagonal borders,
 //! row/column style inheritance and unknown formula attributes are not preserved.
 //! Layout rendering is outside this crate's scope. BIFF8 XLS import supports
 //! sparse records, names, formula tokens and exact strings, but does not recover number
@@ -94,12 +96,21 @@
 //! and provenance.
 
 mod column_width;
+mod conditional_format;
+mod conditional_rule;
+mod data_validation;
+mod differential_fill;
 mod frozen_pane_state;
 mod frozen_panes;
 mod merged_range;
 mod rectangles;
 mod row_height;
+mod validation_error_style;
+mod validation_kind;
+mod validation_operator;
 mod worksheet_layout;
+mod worksheet_range;
+mod worksheet_rules;
 
 pub mod delimited;
 
@@ -227,11 +238,20 @@ pub use worksheet_records::{SheetPresentation, SheetVisibility};
 pub use worksheet_table::WorksheetTable;
 
 pub use column_width::ColumnWidth;
+pub use conditional_format::ConditionalFormat;
+pub use conditional_rule::ConditionalRule;
+pub use data_validation::DataValidation;
+pub use differential_fill::DifferentialFill;
 pub use frozen_pane_state::FrozenPaneState;
 pub use frozen_panes::FrozenPanes;
 pub use merged_range::MergedRange;
 pub use row_height::RowHeight;
+pub use validation_error_style::ValidationErrorStyle;
+pub use validation_kind::ValidationKind;
+pub use validation_operator::ValidationOperator;
 pub use worksheet_layout::WorksheetLayout;
+pub use worksheet_range::WorksheetRange;
+pub use worksheet_rules::WorksheetRules;
 
 /// Borrowed export and direct streaming import contracts.
 pub mod data;

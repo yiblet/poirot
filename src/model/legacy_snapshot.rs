@@ -44,6 +44,7 @@ impl<Extent: Into<SavedSpillExtent>, Tables, Layout> LegacySnapshot<Extent, Tabl
                     auto_filter: None,
                     tables: Cow::Owned(tables(sheet.tables)),
                     layout: layout(sheet.layout).map(Cow::Owned),
+                    rules: None,
                     rows: sheet.rows,
                     visibility: sheet.visibility,
                     cells: sheet.cells,

@@ -9,6 +9,10 @@ pub enum ModelError {
         /// Owning table name.
         table: String,
     },
+
+    /// Worksheet rule targets or settings are invalid.
+    #[error("invalid worksheet validation or conditional format")]
+    InvalidWorksheetRule,
     /// Invalid table identity or geometry.
     #[error("invalid or conflicting worksheet table {name:?}")]
     InvalidWorksheetTable {

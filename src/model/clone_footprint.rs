@@ -138,6 +138,28 @@ impl CloneFootprint {
                     }
                 }
             }
+            if let Some(rules) = sheet.rules() {
+                for validation in &rules.validations {
+                    for text in [
+                        &validation.prompt_title,
+                        &validation.prompt,
+                        &validation.error_title,
+                        &validation.error,
+                        &validation.formula1,
+                        &validation.formula2,
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        result.text_bytes = result.text_bytes.checked_add(text.len())?;
+                    }
+                }
+                for format in &rules.conditional_formats {
+                    for rule in &format.rules {
+                        result.text_bytes = result.text_bytes.checked_add(rule.formula.len())?;
+                    }
+                }
+            }
             for extent in sheet.saved_spill_extents().values() {
                 result.text_bytes = result.text_bytes.checked_add(extent.formula.len())?;
             }
