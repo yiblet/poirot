@@ -7,7 +7,8 @@ use crate::eval::functions::registry::MatrixFunction;
 use crate::eval::host::CallHost;
 use crate::eval::limits::EvalResult;
 use crate::eval::session::Session;
-use crate::eval::values::{FunctionError, FunctionResult, VALUE_ERROR, Value, err};
+use crate::eval::values::function_value;
+use crate::eval::values::{FunctionResult, VALUE_ERROR, Value, err};
 use crate::eval::vm::ArgumentsRef;
 use crate::model::CellValue::{Blank, Error};
 use crate::model::{CellAddress, CellError, CellValue};
@@ -284,11 +285,7 @@ pub(in crate::eval) fn execute(
         1
     };
     let mut host = CallHost::new_array(session, sheet, address, args, arrays);
-    match evaluate(&mut host, function, length, address) {
-        Ok(value) => Ok(value),
-        Err(FunctionError::Spreadsheet(error)) => Ok(err(error)),
-        Err(FunctionError::Operational(error)) => Err(error),
-    }
+    function_value(evaluate(&mut host, function, length, address))
 }
 
 #[cfg(test)]
@@ -296,6 +293,7 @@ mod resource_mapping_tests {
     use super::*;
     use crate::eval::coordinates::EvaluationTarget;
     use crate::eval::limits::{EvaluationError, ResourceFailureKind};
+    use crate::eval::values::FunctionError;
     use crate::model::Workbook;
 
     #[test]

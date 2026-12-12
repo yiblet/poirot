@@ -1,48 +1,17 @@
 //! Modern scalar finance lifting with explicitly consumed schedule/date collections.
-use crate::eval::adapters::{
-    elementwise::{
-        self, Broadcast, Kernel, MemberContext, NumericParameter, NumericSignature, Optional,
-        Variadic, WholeCollection,
-        collections::{self, Admission},
-    },
-    operational_only::operational_only,
+use crate::eval::adapters::elementwise::{
+    self, Broadcast, Kernel, MemberContext, NumericParameter, NumericSignature, Optional, Variadic,
+    WholeCollection,
+    collections::{self, Admission},
 };
-use crate::eval::functions::registry::{FinancialFunction, FunctionId};
+use crate::eval::functions::registry::FinancialFunction;
 use crate::eval::host::{ArgumentCoercion, CallHost};
-use crate::eval::limits::{CapabilityId, EvalResult};
-use crate::eval::session::Session;
-use crate::eval::values::{FunctionError, FunctionResult, VALUE_ERROR, Value, err};
-use crate::eval::vm::ArgumentsRef;
-use crate::model::CellError::{Div0, Num};
+use crate::eval::limits::EvaluationReasonError;
+use crate::eval::values::{FunctionError, FunctionResult, VALUE_ERROR, Value};
+use crate::model::CellError::Num;
 use crate::model::CellValue::{Error, Number};
 use crate::model::{CellAddress, CellValue};
-use poirot_functions::financial::{
-    FinancialError,
-    modern::{self as kernel, DatedFlow, LoanComponent},
-};
-
-pub(super) fn spreadsheet(error: FinancialError) -> FunctionError {
-    match error {
-        FinancialError::Num => Num,
-        FinancialError::DivZero => Div0,
-        FinancialError::Value => VALUE_ERROR,
-    }
-    .into()
-}
-
-fn numerical<E: Into<FunctionError>>(
-    host: &CallHost<'_, '_>,
-    error: poirot_functions::financial::FinancialCalculationError<E>,
-) -> FunctionError {
-    match error {
-        poirot_functions::financial::FinancialCalculationError::Spreadsheet(error) => spreadsheet(error),
-        poirot_functions::financial::FinancialCalculationError::Operational(error) => error.into(),
-        poirot_functions::financial::FinancialCalculationError::ComputationalLimit => host.unsupported(
-            CapabilityId::FunctionAdapter,
-            crate::eval::limits::EvaluationReasonError::FinancialComputationExceedsItsBoundedWorkEnvelope,
-        ),
-    }
-}
+use poirot_functions::financial::modern::{self as kernel, DatedFlow, LoanComponent};
 
 /// Prepare paired dated flows with checked shared traversal and calendar services.
 fn dated_flows(
@@ -145,7 +114,7 @@ impl Kernel for ScheduleFinance {
             .charge_work((self.values.len() as u64).saturating_mul(2))?;
         kernel::fvschedule(values.get(0)?, &self.values)
             .map(Number)
-            .map_err(spreadsheet)
+            .map_err(Into::into)
     }
 }
 
@@ -178,7 +147,7 @@ impl Kernel for PresentFinance {
             .charge_work((self.flows.len() as u64).saturating_mul(3))?;
         kernel::xnpv(values.get(0)?, &self.flows)
             .map(Number)
-            .map_err(spreadsheet)
+            .map_err(Into::into)
     }
 }
 
@@ -210,7 +179,13 @@ impl Kernel for ReturnFinance {
             context.host.charge_work(work)
         })
         .map(Number)
-        .map_err(|error| numerical(context.host, error))
+        .map_err(|error| {
+            super::dispatch::calculation_error(
+                context.host,
+                error,
+                EvaluationReasonError::FinancialComputationExceedsItsBoundedWorkEnvelope,
+            )
+        })
     }
 }
 
@@ -264,15 +239,15 @@ impl Kernel for NumericFinance {
         let host = &mut *context.host;
         let n = |index| values.get(index);
         let value = match function {
-            Effect => kernel::effect(n(0)?, n(1)?).map_err(spreadsheet)?,
-            Nominal => kernel::nominal(n(0)?, n(1)?).map_err(spreadsheet)?,
-            Pduration => kernel::pduration(n(0)?, n(1)?, n(2)?).map_err(spreadsheet)?,
-            Rri => kernel::rri(n(0)?, n(1)?, n(2)?).map_err(spreadsheet)?,
-            Sln => kernel::sln(n(0)?, n(1)?, n(2)?).map_err(spreadsheet)?,
-            Syd => kernel::syd(n(0)?, n(1)?, n(2)?, n(3)?).map_err(spreadsheet)?,
-            Ispmt => kernel::ispmt(n(0)?, n(1)?, n(2)?, n(3)?).map_err(spreadsheet)?,
-            Db => kernel::db(n(0)?, n(1)?, n(2)?, n(3)?, n(4)?).map_err(spreadsheet)?,
-            Ddb => kernel::ddb(n(0)?, n(1)?, n(2)?, n(3)?, n(4)?).map_err(spreadsheet)?,
+            Effect => kernel::effect(n(0)?, n(1)?)?,
+            Nominal => kernel::nominal(n(0)?, n(1)?)?,
+            Pduration => kernel::pduration(n(0)?, n(1)?, n(2)?)?,
+            Rri => kernel::rri(n(0)?, n(1)?, n(2)?)?,
+            Sln => kernel::sln(n(0)?, n(1)?, n(2)?)?,
+            Syd => kernel::syd(n(0)?, n(1)?, n(2)?, n(3)?)?,
+            Ispmt => kernel::ispmt(n(0)?, n(1)?, n(2)?, n(3)?)?,
+            Db => kernel::db(n(0)?, n(1)?, n(2)?, n(3)?, n(4)?)?,
+            Ddb => kernel::ddb(n(0)?, n(1)?, n(2)?, n(3)?, n(4)?)?,
             Cumipmt | Cumprinc => kernel::cumulative(
                 if function == Cumipmt {
                     LoanComponent::Interest
@@ -285,8 +260,7 @@ impl Kernel for NumericFinance {
                 n(3)?,
                 n(4)?,
                 n(5)?,
-            )
-            .map_err(spreadsheet)?,
+            )?,
             Vdb => {
                 let (cost, salvage, life, start, end, factor) =
                     (n(0)?, n(1)?, n(2)?, n(3)?, n(4)?, n(5)?);
@@ -303,7 +277,13 @@ impl Kernel for NumericFinance {
                     no_switch,
                     |work| host.charge_work(work),
                 )
-                .map_err(|error| numerical(host, error))?
+                .map_err(|error| {
+                    super::dispatch::calculation_error(
+                        host,
+                        error,
+                        EvaluationReasonError::FinancialComputationExceedsItsBoundedWorkEnvelope,
+                    )
+                })?
             }
             _ => return Err(VALUE_ERROR.into()),
         };
@@ -313,35 +293,20 @@ impl Kernel for NumericFinance {
 
 /// Evaluate documented financial functions without changing pinned helper behavior.
 pub(super) fn execute(
-    session: &mut Session<'_>,
-    sheet: usize,
+    host: &mut CallHost<'_, '_>,
     address: CellAddress,
     function: FinancialFunction,
-    args: ArgumentsRef<'_>,
-) -> EvalResult<Value> {
-    if !FunctionId::Financial(function)
-        .descriptor()
-        .arity
-        .accepts(args.len())
-    {
-        return Ok(err(VALUE_ERROR));
-    }
-    let mut host = CallHost::new_array(session, sheet, address, args, args.len());
-    let result = match function {
+) -> FunctionResult<Value> {
+    match function {
         FinancialFunction::Fvschedule => {
-            elementwise::execute(&mut host, address, ScheduleFinance { values: Vec::new() })
+            elementwise::execute(host, address, ScheduleFinance { values: Vec::new() })
         }
         FinancialFunction::Xnpv => {
-            elementwise::execute(&mut host, address, PresentFinance { flows: Vec::new() })
+            elementwise::execute(host, address, PresentFinance { flows: Vec::new() })
         }
         FinancialFunction::Xirr => {
-            elementwise::execute(&mut host, address, ReturnFinance { flows: Vec::new() })
+            elementwise::execute(host, address, ReturnFinance { flows: Vec::new() })
         }
-        _ => elementwise::execute(&mut host, address, NumericFinance(function)),
-    };
-    match result {
-        Ok(value) => Ok(value),
-        Err(FunctionError::Spreadsheet(error)) => Ok(err(error)),
-        Err(error) => Err(operational_only(error)),
+        _ => elementwise::execute(host, address, NumericFinance(function)),
     }
 }

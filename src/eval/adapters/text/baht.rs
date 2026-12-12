@@ -2,6 +2,7 @@ use crate::eval::adapters::elementwise::{self, Broadcast, Kernel, MemberContext,
 use crate::eval::functions::registry::{FunctionId, TextFunction};
 use crate::eval::host::CallHost;
 use crate::eval::limits::{CapabilityId, EvalResult};
+use crate::eval::values::function_value;
 use crate::eval::values::{FunctionResult, VALUE_ERROR, Value, err};
 use crate::model::{CellAddress, CellError, CellValue};
 
@@ -67,5 +68,5 @@ pub(in crate::eval) fn execute(
     {
         return Ok(err(VALUE_ERROR));
     }
-    super::outcome::finish(elementwise::execute(&mut host, at, BahtKernel))
+    function_value(elementwise::execute(&mut host, at, BahtKernel))
 }

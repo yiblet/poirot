@@ -3,7 +3,7 @@
 use super::function_result::FunctionResult;
 use super::value::{Value, err};
 use crate::eval::limits::{CapabilityId, EvalResult, EvaluationError};
-use crate::model::{CellError, CellValue};
+use crate::model::CellError;
 
 /// Convert an unsupported identifier comparison into an operational capability failure.
 pub(in crate::eval) fn identifier_failure(
@@ -27,6 +27,17 @@ pub(in crate::eval) enum FunctionError {
     Operational(#[source] EvaluationError),
 }
 
+impl From<poirot_functions::financial::FinancialError> for FunctionError {
+    fn from(error: poirot_functions::financial::FinancialError) -> Self {
+        use poirot_functions::financial::FinancialError;
+        Self::Spreadsheet(match error {
+            FinancialError::Num => CellError::Num,
+            FinancialError::DivZero => CellError::Div0,
+            FinancialError::Value => CellError::Value,
+        })
+    }
+}
+
 impl From<CellError> for FunctionError {
     fn from(error: CellError) -> Self {
         Self::Spreadsheet(error)
@@ -40,7 +51,9 @@ impl From<EvaluationError> for FunctionError {
 }
 
 /// Restore spreadsheet failures as values while propagating operational aborts.
-pub(in crate::eval) fn function_value(result: FunctionResult<CellValue>) -> EvalResult<Value> {
+pub(in crate::eval) fn function_value(
+    result: FunctionResult<impl Into<Value>>,
+) -> EvalResult<Value> {
     match result {
         Ok(value) => Ok(value.into()),
         Err(FunctionError::Spreadsheet(error)) => Ok(err(error)),

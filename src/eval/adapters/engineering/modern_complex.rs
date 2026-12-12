@@ -4,10 +4,8 @@ use crate::eval::adapters::elementwise::{
 };
 use crate::eval::functions::registry::EngineeringFunction;
 use crate::eval::host::{ArgumentCoercion, CallHost, ScalarOperand};
-use crate::eval::limits::{CapabilityId, EvalResult};
-use crate::eval::session::Session;
+use crate::eval::limits::CapabilityId;
 use crate::eval::values::{FunctionResult, VALUE_ERROR, Value};
-use crate::eval::vm::ArgumentsRef;
 use crate::model::CellError::Num;
 use crate::model::CellValue::{Blank, Boolean, Error, Number, Text};
 use crate::model::{CellAddress, CellValue};
@@ -244,35 +242,23 @@ impl Kernel for Complex {
 
 /// Execute complex operations using the shared typed executor.
 pub(super) fn execute(
-    session: &mut Session<'_>,
-    sheet: usize,
+    host: &mut CallHost<'_, '_>,
     address: CellAddress,
     function: EngineeringFunction,
-    arguments: ArgumentsRef<'_>,
-) -> EvalResult<Value> {
+) -> FunctionResult<Value> {
     if matches!(
         function,
         EngineeringFunction::Imsum | EngineeringFunction::Improduct
     ) {
-        super::dispatch::run(
-            session,
-            sheet,
+        crate::eval::adapters::elementwise::execute(
+            host,
             address,
-            function,
-            arguments,
             Reduction {
                 product: function == EngineeringFunction::Improduct,
                 result: None,
             },
         )
     } else {
-        super::dispatch::run(
-            session,
-            sheet,
-            address,
-            function,
-            arguments,
-            Complex(function),
-        )
+        crate::eval::adapters::elementwise::execute(host, address, Complex(function))
     }
 }

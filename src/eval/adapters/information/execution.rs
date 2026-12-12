@@ -6,6 +6,7 @@ use crate::eval::functions::registry::{FunctionId, InformationFunction};
 use crate::eval::host::{CallHost, FormulaMetadata, OperandKind};
 use crate::eval::limits::{EvalResult, EvaluationError};
 use crate::eval::session::Session;
+use crate::eval::values::function_value;
 use crate::eval::values::{FunctionError, FunctionResult, VALUE_ERROR, Value, err};
 use crate::eval::vm::ArgumentsRef;
 use crate::model::CellError::NA;
@@ -167,9 +168,5 @@ pub(in crate::eval) fn execute(
     } else {
         execute_kernel(&mut host, at, Information(function))
     };
-    match result {
-        Ok(value) => Ok(value),
-        Err(FunctionError::Spreadsheet(error)) => Ok(err(error)),
-        Err(FunctionError::Operational(error)) => Err(error),
-    }
+    function_value(result)
 }

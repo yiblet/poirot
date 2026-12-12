@@ -10,8 +10,6 @@ mod baht;
 /// Evaluator-owned text builtin dispatch.
 pub(in crate::eval) mod execution;
 mod modern;
-/// Conversion of text family results into evaluator results.
-mod outcome;
 mod regex;
 /// Text family tests.
 #[cfg(test)]

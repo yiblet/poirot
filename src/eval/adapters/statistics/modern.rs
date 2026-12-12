@@ -1,17 +1,14 @@
 //! Scalar parameter lifting for documented modern distributions.
-use crate::eval::adapters::{
-    elementwise::{self, Broadcast, Kernel, MemberContext, NumericParameter, Variadic},
-    operational_only::operational_only,
+use crate::eval::adapters::elementwise::{
+    Broadcast, Kernel, MemberContext, NumericParameter, Variadic,
 };
-use crate::eval::functions::registry::{FunctionId, StatisticsFunction};
+use crate::eval::functions::registry::StatisticsFunction;
 use crate::eval::host::CallHost;
-use crate::eval::limits::{CapabilityId, EvalResult};
-use crate::eval::session::Session;
-use crate::eval::values::{FunctionError, FunctionResult, VALUE_ERROR, Value, err};
-use crate::eval::vm::ArgumentsRef;
+use crate::eval::limits::CapabilityId;
+use crate::eval::values::{FunctionError, FunctionResult, VALUE_ERROR};
 use crate::model::CellError::{NA, Num};
 use crate::model::CellValue::Number;
-use crate::model::{CellAddress, CellError, CellValue};
+use crate::model::{CellError, CellValue};
 use poirot_functions::statistics::modern::{self as kernel, DistributionKind as Kind};
 use poirot_functions::statistics::{modern_inverse as inverse, modern_tails::Tail};
 
@@ -116,7 +113,7 @@ fn failure<E: Into<FunctionError>>(
 
 /// Adapts modern probability functions to broadcast traversal and declared numeric conversion rules.
 /// Each output calls an independent distribution algorithm with evaluator work metering.
-struct Distribution(StatisticsFunction);
+pub(super) struct Distribution(pub(super) StatisticsFunction);
 
 impl Kernel for Distribution {
     type Signature = Variadic<Broadcast>;
@@ -371,30 +368,6 @@ impl Kernel for Distribution {
         }
         .map_err(|e| failure(function, host, e))?;
         Ok(Number(value))
-    }
-}
-
-/// Execute modern distribution contracts without altering pinned statistical helpers.
-pub(super) fn execute(
-    session: &mut Session<'_>,
-    sheet: usize,
-    address: CellAddress,
-    function: StatisticsFunction,
-    args: ArgumentsRef<'_>,
-) -> EvalResult<Value> {
-    if !FunctionId::Statistics(function)
-        .descriptor()
-        .arity
-        .accepts(args.len())
-    {
-        return Ok(err(VALUE_ERROR));
-    }
-    let mut host = CallHost::new_array(session, sheet, address, args, args.len());
-    let result = elementwise::execute(&mut host, address, Distribution(function));
-    match result {
-        Ok(value) => Ok(value),
-        Err(FunctionError::Spreadsheet(error)) => Ok(err(error)),
-        Err(error) => Err(operational_only(error)),
     }
 }
 

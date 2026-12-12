@@ -8,7 +8,8 @@ use crate::eval::functions::registry::{FunctionId, ReferenceFunction};
 use crate::eval::host::{CallHost, ContextReads};
 use crate::eval::limits::EvalResult;
 use crate::eval::session::Session;
-use crate::eval::values::{FunctionError, FunctionResult, VALUE_ERROR, Value, err};
+use crate::eval::values::function_value;
+use crate::eval::values::{FunctionResult, VALUE_ERROR, Value, err};
 use crate::model::CellError::Ref;
 use crate::model::{CellAddress, CellError, MAX_COLUMNS, MAX_ROWS};
 
@@ -39,11 +40,7 @@ pub(in crate::eval) fn execute(
         ReferenceFunction::AnchorArray => source::execute(host, (), Spill),
         _ => return Ok(err(VALUE_ERROR)),
     };
-    match result {
-        Ok(value) => Ok(value),
-        Err(FunctionError::Spreadsheet(error)) => Ok(err(error)),
-        Err(FunctionError::Operational(error)) => Err(error),
-    }
+    function_value(result)
 }
 
 /// Apply modern implicit intersection to an already evaluated unary-operator source.
@@ -55,16 +52,12 @@ pub(in crate::eval) fn intersect(
 ) -> EvalResult<Value> {
     let arguments: &[compile::bytecode::Compiled] = &[];
     let mut host = CallHost::new(session, sheet, at, arguments);
-    match source::project(
+    function_value(source::project(
         &mut host,
         Prepared::<SourceIdentity>::new(value),
         (),
         Intersection,
-    ) {
-        Ok(value) => Ok(value),
-        Err(FunctionError::Spreadsheet(error)) => Ok(err(error)),
-        Err(FunctionError::Operational(error)) => Err(error),
-    }
+    ))
 }
 
 /// Translates INDEX controls into a rectangle within the selected source area.

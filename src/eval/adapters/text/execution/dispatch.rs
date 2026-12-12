@@ -7,6 +7,7 @@ use crate::eval::functions::registry::{FunctionId, TextFunction};
 use crate::eval::host::CallHost;
 use crate::eval::limits::EvalResult;
 use crate::eval::session::Session;
+use crate::eval::values::function_value;
 use crate::eval::values::{VALUE_ERROR, Value, err};
 use crate::eval::vm::ArgumentsRef;
 use crate::model::CellAddress;
@@ -78,15 +79,15 @@ pub(in crate::eval) fn execute(
     }
 
     if name == TextFunction::TextJoin {
-        return super::super::outcome::finish(collections::execute(&mut host, at, JoinKernel));
+        return function_value(collections::execute(&mut host, at, JoinKernel));
     }
     if !FunctionId::Text(name).descriptor().arity.accepts(length) {
         return Ok(err(VALUE_ERROR));
     }
     if name == TextFunction::NumberValue {
-        return super::super::outcome::finish(elementwise::execute(&mut host, at, NumberKernel));
+        return function_value(elementwise::execute(&mut host, at, NumberKernel));
     }
-    super::super::outcome::finish(elementwise::execute(&mut host, at, ScalarKernel(name)))
+    function_value(elementwise::execute(&mut host, at, ScalarKernel(name)))
 }
 
 /// Prepare the text family's argument demand before executing its handler.

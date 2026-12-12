@@ -659,10 +659,12 @@ fn formatter_reservations_and_unsupported_capabilities_are_operational() {
         reason: crate::eval::limits::budget::evaluation_reason_error::EvaluationReasonError::NumericDateDefaultYearOutsideSupportedCalendar,
     };
     assert!(unsupported.budget().is_none());
-    let result = function_value(Err(FunctionError::Operational(unsupported.clone())));
+    let result = function_value(Err::<Value, _>(FunctionError::Operational(
+        unsupported.clone(),
+    )));
     assert!(matches!(result, Err(EvaluationError::UnsupportedCapability { capability: CapabilityId::NumericConversion, target: Some(_), reason: super::evaluation_reason_error::EvaluationReasonError::NumericDateDefaultYearOutsideSupportedCalendar })));
     assert!(matches!(
-        function_value(Err(FunctionError::Spreadsheet(CellError::Num))),
+        function_value(Err::<Value, _>(FunctionError::Spreadsheet(CellError::Num))),
         Ok(Value::Scalar(CellValue::Error(CellError::Num)))
     ));
 }

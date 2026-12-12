@@ -1,17 +1,11 @@
 //! Whole cash-flow admission through shared typed collection traversal.
-use crate::eval::adapters::{
-    elementwise::{
-        self, Broadcast, BroadcastCollections, Kernel, MemberContext, NumericParameter,
-        NumericSignature, Optional, WholeCollection, collections,
-    },
-    operational_only::operational_only,
+use crate::eval::adapters::elementwise::{
+    self, Broadcast, BroadcastCollections, Kernel, MemberContext, NumericParameter,
+    NumericSignature, Optional, WholeCollection, collections,
 };
-use crate::eval::functions::registry::{FinancialFunction, FunctionId};
+use crate::eval::functions::registry::FinancialFunction;
 use crate::eval::host::{ArgumentCoercion, CallHost};
-use crate::eval::limits::EvalResult;
-use crate::eval::session::Session;
-use crate::eval::values::{FunctionError, FunctionResult, OperandOrigin, VALUE_ERROR, Value, err};
-use crate::eval::vm::ArgumentsRef;
+use crate::eval::values::{FunctionError, FunctionResult, OperandOrigin, VALUE_ERROR, Value};
 use crate::model::CellValue::Number;
 use crate::model::{CellAddress, CellValue};
 use poirot_functions::financial as domain;
@@ -78,9 +72,7 @@ impl Kernel for PresentFlows {
             .get(0)?;
         let values = flows(context.host, arguments.collections.iter())?;
         context.host.charge_work(values.len() as u64)?;
-        domain::npv(rate, &values)
-            .map(Number)
-            .map_err(super::modern::spreadsheet)
+        domain::npv(rate, &values).map(Number).map_err(Into::into)
     }
 }
 
@@ -114,9 +106,7 @@ impl Kernel for ReturnFlows {
                 .saturating_mul(3038)
                 .saturating_add(4096),
         )?;
-        domain::irr(&self.0, guess)
-            .map(Number)
-            .map_err(super::modern::spreadsheet)
+        domain::irr(&self.0, guess).map(Number).map_err(Into::into)
     }
 }
 
@@ -145,37 +135,20 @@ impl Kernel for ModifiedFlows {
         context.host.charge_work(self.0.len() as u64)?;
         domain::mirr(&self.0, values.get(0)?, values.get(1)?)
             .map(Number)
-            .map_err(super::modern::spreadsheet)
+            .map_err(Into::into)
     }
 }
 
 /// Execute cash-flow functions through shared whole-collection and broadcast admission.
 pub(super) fn execute(
-    session: &mut Session<'_>,
-    sheet: usize,
+    host: &mut CallHost<'_, '_>,
     address: CellAddress,
     function: FinancialFunction,
-    args: ArgumentsRef<'_>,
-) -> EvalResult<Value> {
-    if !FunctionId::Financial(function)
-        .descriptor()
-        .arity
-        .accepts(args.len())
-    {
-        return Ok(err(VALUE_ERROR));
-    }
-    let mut host = CallHost::new_array(session, sheet, address, args, args.len());
-    let result = match function {
-        FinancialFunction::Npv => elementwise::execute(&mut host, address, PresentFlows),
-        FinancialFunction::Irr => elementwise::execute(&mut host, address, ReturnFlows(Vec::new())),
-        FinancialFunction::Mirr => {
-            elementwise::execute(&mut host, address, ModifiedFlows(Vec::new()))
-        }
-        _ => return Ok(err(VALUE_ERROR)),
-    };
-    match result {
-        Ok(value) => Ok(value),
-        Err(FunctionError::Spreadsheet(error)) => Ok(err(error)),
-        Err(error) => Err(operational_only(error)),
+) -> FunctionResult<Value> {
+    match function {
+        FinancialFunction::Npv => elementwise::execute(host, address, PresentFlows),
+        FinancialFunction::Irr => elementwise::execute(host, address, ReturnFlows(Vec::new())),
+        FinancialFunction::Mirr => elementwise::execute(host, address, ModifiedFlows(Vec::new())),
+        _ => Err(VALUE_ERROR.into()),
     }
 }

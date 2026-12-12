@@ -61,6 +61,17 @@ impl<'h, 'call, 'workbook> ContextReads<'h, 'call, 'workbook> {
         self.host.session.sources.workbook.date_system
     }
 
+    /// Read and record the workbook epoch for date-aware kernels.
+    pub(in crate::eval) fn calendar_epoch(
+        &mut self,
+    ) -> poirot_functions::coercion::date_time::CalendarEpoch {
+        use poirot_functions::coercion::date_time::CalendarEpoch;
+        match self.selected_date_system() {
+            crate::model::DateSystem::Excel1900 => CalendarEpoch::Excel1900,
+            crate::model::DateSystem::Excel1904 => CalendarEpoch::Excel1904,
+        }
+    }
+
     /// Convert the captured clock through the date family's existing serial rule.
     pub(in crate::eval) fn clock_serial(&mut self) -> Result<f64, CellError> {
         ReadRecorder::new(self.host.session).read(DependencyRead::ContextField(ContextRead::AsOf));

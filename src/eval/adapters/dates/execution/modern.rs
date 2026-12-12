@@ -12,7 +12,8 @@ use crate::eval::config::calendar::{calendar_date, max_serial, serial};
 use crate::eval::functions::registry::{DateFunction, FunctionId};
 use crate::eval::host::{ArgumentCoercion, CallHost, ContextReads, SelectionAccess};
 use crate::eval::limits::{EvalResult, EvaluationError, WorkKind};
-use crate::eval::values::{FunctionError, FunctionResult, OperandOrigin, VALUE_ERROR, Value, err};
+use crate::eval::values::function_value;
+use crate::eval::values::{FunctionResult, OperandOrigin, VALUE_ERROR, Value, err};
 use crate::model::CellError::Num;
 use crate::model::CellValue::{Blank, Number};
 use crate::model::{CellError, CellValue};
@@ -481,9 +482,5 @@ pub(super) fn execute(host: &mut CallHost<'_, '_>, function: DateFunction) -> Ev
         ),
         _ => execute_kernel(host, at, NumericDate { function, system }),
     };
-    match result {
-        Ok(value) => Ok(value),
-        Err(FunctionError::Spreadsheet(error)) => Ok(err(error)),
-        Err(FunctionError::Operational(error)) => Err(error),
-    }
+    function_value(result)
 }

@@ -10,6 +10,7 @@ use crate::eval::host::{
     ArgumentCoercion, CallHost, OperandDescription, OperandReader, ScalarOperand,
 };
 use crate::eval::limits::{EvalResult, EvaluationError};
+use crate::eval::values::function_value;
 use crate::eval::values::{FunctionError, FunctionResult, Value, core_projection, err};
 use crate::model::CellValue::{Error, Number};
 use crate::model::{CellAddress, CellError, CellValue, ExcelText};
@@ -456,11 +457,7 @@ pub(in crate::eval) fn execute(
         TextFunction::ArrayToText => collections::execute(&mut host, address, ArrayKernel),
         _ => Err(CellError::Value.into()),
     };
-    match result {
-        Ok(value) => Ok(value),
-        Err(FunctionError::Spreadsheet(error)) => Ok(err(error)),
-        Err(FunctionError::Operational(error)) => Err(error),
-    }
+    function_value(result)
 }
 
 #[cfg(test)]

@@ -1,58 +1,18 @@
 //! Date-aware rectangular operands for irregular coupons and French depreciation.
-use crate::eval::adapters::{
-    elementwise::{
-        self, Broadcast, Kernel, MemberContext, NumericParameter, NumericSignature, Variadic,
-    },
-    operational_only::operational_only,
+use crate::eval::adapters::elementwise::{
+    self, Broadcast, Kernel, MemberContext, NumericParameter, NumericSignature, Variadic,
 };
-use crate::eval::functions::registry::{FinancialFunction, FunctionId};
+use crate::eval::functions::registry::FinancialFunction;
 use crate::eval::host::CallHost;
-use crate::eval::limits::{CapabilityId, EvalResult};
-use crate::eval::ports::DependencyRead;
-use crate::eval::session::{ReadRecorder, Session};
-use crate::eval::values::{FunctionError, FunctionResult, VALUE_ERROR, Value, err};
-use crate::eval::vm::ArgumentsRef;
-use crate::model::CellError::{Div0, Num};
+use crate::eval::limits::EvaluationReasonError::IrregularFinancialCalculationExceedsItsWorkEnvelope as IRREGULAR_LIMIT;
+use crate::eval::values::{FunctionResult, Value};
 use crate::model::CellValue::Number;
 use crate::model::{CellAddress, CellValue};
 use poirot_functions::coercion::date_time::CalendarEpoch;
 use poirot_functions::financial::{
-    FinancialCalculationError, FinancialError,
     odd::{self as kernel, Amortization, OddFirst, OddLast},
     securities::{Basis, Day, Frequency},
 };
-
-fn spreadsheet(error: FinancialError) -> FunctionError {
-    match error {
-        FinancialError::Num => Num,
-        FinancialError::Value => VALUE_ERROR,
-        FinancialError::DivZero => Div0,
-    }
-    .into()
-}
-
-fn failure<E: Into<FunctionError>>(
-    host: &CallHost<'_, '_>,
-    error: FinancialCalculationError<E>,
-) -> FunctionError {
-    match error {
-        FinancialCalculationError::Spreadsheet(e) => spreadsheet(e),
-        FinancialCalculationError::Operational(e) => e.into(),
-        FinancialCalculationError::ComputationalLimit => host.unsupported(
-            CapabilityId::FunctionAdapter,
-            crate::eval::limits::EvaluationReasonError::IrregularFinancialCalculationExceedsItsWorkEnvelope,
-        ),
-    }
-}
-
-/// Identify the six date-aware irregular financial operations.
-pub(super) fn handles(function: FinancialFunction) -> bool {
-    use FinancialFunction::{Amordegrc, Amorlinc, Oddfprice, Oddfyield, Oddlprice, Oddlyield};
-    matches!(
-        function,
-        Amordegrc | Amorlinc | Oddfprice | Oddfyield | Oddlprice | Oddlyield
-    )
-}
 
 /// Adapts irregular-coupon and amortization functions to broadcast execution.
 /// It converts date and numeric parameters under the workbook epoch before calling independent financial algorithms.
@@ -124,7 +84,9 @@ impl Kernel for OddKernel {
             arguments.numbers(context, parameters)?
         };
         let host = &mut *context.host;
-        let date = |index| Day::from_serial(values.get(index)?, epoch).map_err(spreadsheet);
+        let date = |index| -> FunctionResult<Day> {
+            Day::from_serial(values.get(index)?, epoch).map_err(Into::into)
+        };
         let value = if matches!(function, Amordegrc | Amorlinc) {
             let purchased = date(0)?;
             let first = date(1)?;
@@ -132,7 +94,7 @@ impl Kernel for OddKernel {
             let salvage = values.get(3)?;
             let period = values.get(4)?;
             let rate = values.get(5)?;
-            let basis = Basis::from_number(values.get(6)?).map_err(spreadsheet)?;
+            let basis = Basis::from_number(values.get(6)?)?;
             kernel::amortization(
                 cost,
                 purchased,
@@ -148,7 +110,7 @@ impl Kernel for OddKernel {
                 },
                 |work| host.charge_work(work),
             )
-            .map_err(|e| failure(host, e))?
+            .map_err(|e| super::dispatch::calculation_error(host, e, IRREGULAR_LIMIT))?
         } else {
             let settlement = date(0)?;
             let maturity = date(1)?;
@@ -162,8 +124,8 @@ impl Kernel for OddKernel {
             let rate = values.get(start)?;
             let value = values.get(start + 1)?;
             let redemption = values.get(start + 2)?;
-            let frequency = Frequency::from_number(values.get(start + 3)?).map_err(spreadsheet)?;
-            let basis = Basis::from_number(values.get(start + 4)?).map_err(spreadsheet)?;
+            let frequency = Frequency::from_number(values.get(start + 3)?)?;
+            let basis = Basis::from_number(values.get(start + 4)?)?;
             if let Some(first) = first {
                 let bond = OddFirst::new(
                     settlement,
@@ -176,12 +138,12 @@ impl Kernel for OddKernel {
                     basis,
                     |work| host.charge_work(work),
                 )
-                .map_err(|e| failure(host, e))?;
+                .map_err(|e| super::dispatch::calculation_error(host, e, IRREGULAR_LIMIT))?;
                 if function == Oddfprice {
-                    bond.price(value).map_err(spreadsheet)?
+                    bond.price(value)?
                 } else {
                     bond.yield_rate(value, |work| host.charge_work(work))
-                        .map_err(|e| failure(host, e))?
+                        .map_err(|e| super::dispatch::calculation_error(host, e, IRREGULAR_LIMIT))?
                 }
             } else {
                 let bond = OddLast::new(
@@ -194,11 +156,11 @@ impl Kernel for OddKernel {
                     basis,
                     |work| host.charge_work(work),
                 )
-                .map_err(|e| failure(host, e))?;
+                .map_err(|e| super::dispatch::calculation_error(host, e, IRREGULAR_LIMIT))?;
                 if function == Oddlprice {
-                    bond.price(value).map_err(spreadsheet)?
+                    bond.price(value)?
                 } else {
-                    bond.yield_rate(value).map_err(spreadsheet)?
+                    bond.yield_rate(value)?
                 }
             }
         };
@@ -208,31 +170,10 @@ impl Kernel for OddKernel {
 
 /// Coerce rectangular inputs, retain date context reads, and publish lifted numerical results.
 pub(super) fn execute(
-    session: &mut Session<'_>,
-    sheet: usize,
+    host: &mut CallHost<'_, '_>,
     address: CellAddress,
     function: FinancialFunction,
-    args: ArgumentsRef<'_>,
-) -> EvalResult<Value> {
-    if !FunctionId::Financial(function)
-        .descriptor()
-        .arity
-        .accepts(args.len())
-    {
-        return Ok(err(VALUE_ERROR));
-    }
-    ReadRecorder::new(session).read(DependencyRead::ContextField(
-        crate::eval::ports::ContextRead::DateSystem,
-    ));
-    let epoch = match session.sources.workbook.date_system {
-        crate::model::DateSystem::Excel1900 => CalendarEpoch::Excel1900,
-        crate::model::DateSystem::Excel1904 => CalendarEpoch::Excel1904,
-    };
-    let mut host = CallHost::new_array(session, sheet, address, args, args.len());
-    let result = elementwise::execute(&mut host, address, OddKernel { function, epoch });
-    match result {
-        Ok(value) => Ok(value),
-        Err(FunctionError::Spreadsheet(e)) => Ok(err(e)),
-        Err(e) => Err(operational_only(e)),
-    }
+) -> FunctionResult<Value> {
+    let epoch = crate::eval::host::ContextReads::new(host).calendar_epoch();
+    elementwise::execute(host, address, OddKernel { function, epoch })
 }

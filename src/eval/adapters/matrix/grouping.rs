@@ -15,6 +15,7 @@ use crate::eval::host::{
 };
 use crate::eval::limits::{CapabilityId, EvalResult, EvaluationError};
 use crate::eval::session::Session;
+use crate::eval::values::function_value;
 use crate::eval::values::{
     FunctionError, FunctionResult, OperandOrigin, Value, err, numeric_outcome,
 };
@@ -834,13 +835,9 @@ pub(in crate::eval) fn execute(
         return Ok(err(CellError::Value));
     }
     let mut host = CallHost::new_array_slots(session, sheet, address, args, &[0, 1, 5, 6]);
-    match if function == MatrixFunction::Percentof {
+    function_value(if function == MatrixFunction::Percentof {
         percentof(&mut host)
     } else {
         groupby(&mut host, address)
-    } {
-        Ok(value) => Ok(value),
-        Err(FunctionError::Spreadsheet(error)) => Ok(err(error)),
-        Err(FunctionError::Operational(error)) => Err(error),
-    }
+    })
 }

@@ -4,7 +4,8 @@ use crate::eval::functions::registry::{FunctionId, ReferenceFunction};
 use crate::eval::host::{CallHost, ContextReads};
 use crate::eval::limits::EvalResult;
 use crate::eval::session::Session;
-use crate::eval::values::{FunctionError, VALUE_ERROR, Value, err};
+use crate::eval::values::function_value;
+use crate::eval::values::{VALUE_ERROR, Value, err};
 use crate::eval::vm::ArgumentsRef;
 use crate::model::CellAddress;
 
@@ -39,11 +40,7 @@ pub(in crate::eval) fn execute(
         }
         let mut host = CallHost::new(session, sheet, address, arguments);
 
-        return match metadata::execute(&mut host, function) {
-            Ok(value) => Ok(value),
-            Err(FunctionError::Spreadsheet(error)) => Ok(err(error)),
-            Err(FunctionError::Operational(failure)) => Err(failure),
-        };
+        return function_value(metadata::execute(&mut host, function));
     }
     if let Some(helper) = function.helper() {
         let mut host = CallHost::new(session, sheet, address, arguments);

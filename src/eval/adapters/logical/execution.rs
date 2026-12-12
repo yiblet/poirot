@@ -3,7 +3,7 @@ use crate::eval::functions::registry::{FunctionId, LogicalFunction};
 use crate::eval::host::CallHost;
 use crate::eval::limits::EvalResult;
 use crate::eval::session::Session;
-use crate::eval::values::core_projection::semantic;
+use crate::eval::values::function_value;
 use crate::eval::values::{VALUE_ERROR, Value, err};
 use crate::eval::vm::ArgumentsRef;
 use crate::model::CellAddress;
@@ -30,10 +30,7 @@ pub(in crate::eval) fn execute(
         And | Or | Xor => super::aggregate::execute(session, sheet, at, function, args),
         _ => {
             let mut host = CallHost::new_inheriting(session, sheet, at, args);
-            match semantic(super::modern::execute(&mut host, at, function))? {
-                Ok(value) => Ok(value),
-                Err(error) => Ok(err(error)),
-            }
+            function_value(super::modern::execute(&mut host, at, function))
         }
     }
 }

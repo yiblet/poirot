@@ -1,20 +1,12 @@
 //! Shared timeline admission and scalar-slot lifting for additive ETS functions.
-use crate::eval::adapters::{
-    elementwise::{
-        self, Broadcast, Kernel, MemberContext, NumericParameter, NumericSignature, Optional,
-        WholeCollection, collections,
-    },
-    operational_only::operational_only,
+use crate::eval::adapters::elementwise::{
+    self, Broadcast, Kernel, MemberContext, NumericParameter, NumericSignature, Optional,
+    WholeCollection, collections,
 };
-use crate::eval::functions::registry::{FunctionId, StatisticsFunction};
+use crate::eval::functions::registry::StatisticsFunction;
 use crate::eval::host::CallHost;
-use crate::eval::limits::{CapabilityId, EvalResult, EvaluationError};
-use crate::eval::ports::DependencyRead;
-use crate::eval::session::{ReadRecorder, Session};
-use crate::eval::values::{
-    FunctionError, FunctionResult, VALUE_ERROR, Value, err, numeric_outcome,
-};
-use crate::eval::vm::ArgumentsRef;
+use crate::eval::limits::{CapabilityId, EvaluationError};
+use crate::eval::values::{FunctionError, FunctionResult, VALUE_ERROR, Value, numeric_outcome};
 use crate::model::CellError::Num;
 use crate::model::CellValue::Number;
 use crate::model::{CellAddress, CellValue};
@@ -180,30 +172,14 @@ ets_kernel!((WholeCollection, WholeCollection, Broadcast, Optional<Broadcast>, O
 
 /// Prepare and fit a genuine AAA model for each lifted scalar setting combination.
 pub(super) fn execute(
-    session: &mut Session<'_>,
-    sheet: usize,
+    host: &mut CallHost<'_, '_>,
     address: CellAddress,
     function: StatisticsFunction,
-    args: ArgumentsRef<'_>,
-) -> EvalResult<Value> {
-    if !FunctionId::Statistics(function)
-        .descriptor()
-        .arity
-        .accepts(args.len())
-    {
-        return Ok(err(VALUE_ERROR));
-    }
-    ReadRecorder::new(session).read(DependencyRead::ContextField(
-        crate::eval::ports::ContextRead::DateSystem,
-    ));
-    let epoch = match session.sources.workbook.date_system {
-        crate::model::DateSystem::Excel1900 => CalendarEpoch::Excel1900,
-        crate::model::DateSystem::Excel1904 => CalendarEpoch::Excel1904,
-    };
-    let mut host = CallHost::new_array(session, sheet, address, args, args.len());
-    let result = match function {
+) -> FunctionResult<Value> {
+    let epoch = crate::eval::host::ContextReads::new(host).calendar_epoch();
+    match function {
         StatisticsFunction::ForecastEts => elementwise::execute(
-            &mut host,
+            host,
             address,
             Ets::<(
                 Broadcast,
@@ -215,7 +191,7 @@ pub(super) fn execute(
             )>::new(function, epoch),
         ),
         StatisticsFunction::ForecastEtsConfint => elementwise::execute(
-            &mut host,
+            host,
             address,
             Ets::<(
                 Broadcast,
@@ -228,7 +204,7 @@ pub(super) fn execute(
             )>::new(function, epoch),
         ),
         StatisticsFunction::ForecastEtsSeasonality => elementwise::execute(
-            &mut host,
+            host,
             address,
             Ets::<(
                 WholeCollection,
@@ -238,7 +214,7 @@ pub(super) fn execute(
             )>::new(function, epoch),
         ),
         StatisticsFunction::ForecastEtsStat => elementwise::execute(
-            &mut host,
+            host,
             address,
             Ets::<(
                 WholeCollection,
@@ -250,10 +226,5 @@ pub(super) fn execute(
             )>::new(function, epoch),
         ),
         _ => Err(VALUE_ERROR.into()),
-    };
-    match result {
-        Ok(value) => Ok(value),
-        Err(FunctionError::Spreadsheet(error)) => Ok(err(error)),
-        Err(error) => Err(operational_only(error)),
     }
 }
