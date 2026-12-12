@@ -55,6 +55,7 @@ pub struct Worksheet {
     pub(super) auto_filter: Option<WorksheetAutoFilter>,
     pub(crate) tables: Vec<super::WorksheetTable>,
     pub(super) layout: Option<Arc<WorksheetLayout>>,
+    pub(super) rules: Option<Arc<poirot_io::WorksheetRules>>,
     pub(super) cells: cell_pages::CellStore,
     pub(super) rows: std::collections::BTreeSet<u32>,
     pub(super) visibility: BTreeMap<u32, RowVisibility>,
@@ -79,6 +80,7 @@ impl Worksheet {
             auto_filter: None,
             tables: Vec::new(),
             layout: None,
+            rules: None,
             cells: cell_pages::CellStore::default(),
             rows: std::collections::BTreeSet::new(),
             visibility: BTreeMap::new(),
@@ -160,6 +162,19 @@ impl Worksheet {
     /// Borrow frozen panes, explicit dimensions and merged ranges when present.
     pub fn layout(&self) -> Option<&WorksheetLayout> {
         self.layout.as_deref()
+    }
+
+    /// Borrow saved worksheet validation and conditional-format rules.
+    pub fn rules(&self) -> Option<&poirot_io::WorksheetRules> {
+        self.rules.as_deref()
+    }
+
+    /// Replace saved worksheet rules after validating their targets.
+    pub fn set_rules(&mut self, rules: poirot_io::WorksheetRules) -> Result<(), ModelError> {
+        rules.validate()?;
+        self.rules = (!rules.validations.is_empty() || !rules.conditional_formats.is_empty())
+            .then(|| Arc::new(rules));
+        Ok(())
     }
 
     /// Replace sparse layout. Rows with explicit heights acquire row presence.

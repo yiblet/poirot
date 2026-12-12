@@ -72,6 +72,7 @@ impl SnapshotV17 {
                         },
                     )),
                     auto_filter: sheet.auto_filter.map(|filter| Cow::Owned(filter.into())),
+                    rules: None,
                     tables: Cow::Owned(sheet.tables.into_iter().map(Into::into).collect()),
                     rows: sheet.rows,
                     visibility: sheet.visibility,

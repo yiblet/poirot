@@ -11,6 +11,7 @@ mod row_attributes;
 mod shared;
 mod shared_import;
 mod shared_translation;
+mod validation;
 mod worksheet_export;
 mod worksheet_import;
 mod worksheet_layout;

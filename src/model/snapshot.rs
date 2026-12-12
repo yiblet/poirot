@@ -51,6 +51,8 @@ mod snapshot_v14;
 mod snapshot_v17;
 #[path = "snapshot_v18.rs"]
 mod snapshot_v18;
+#[path = "snapshot_v19.rs"]
+mod snapshot_v19;
 #[path = "snapshot_v8.rs"]
 mod snapshot_v8;
 #[path = "snapshot_v9.rs"]
@@ -63,6 +65,7 @@ pub(crate) use snapshot_v13::SnapshotV13;
 pub(crate) use snapshot_v14::SnapshotV14;
 pub(crate) use snapshot_v17::SnapshotV17;
 pub(crate) use snapshot_v18::SnapshotV18;
+pub(crate) use snapshot_v19::SnapshotV19;
 
 use crate::model::snapshot_collection::SnapshotCollection;
 use crate::model::{
@@ -78,7 +81,7 @@ use std::sync::Arc;
 /// Source snapshot wire revision, checked by the public artifact envelope before decoding.
 /// Bump whenever the serialized source layout changes; provide an explicit migration or
 /// reject older revisions. Prepared engine compatibility is versioned separately.
-pub const SCHEMA_VERSION: u16 = 19;
+pub const SCHEMA_VERSION: u16 = 20;
 
 /// Borrowed-or-owned Serde transport for source state, separate from runtime workbook types.
 /// See the [module example](crate::model::snapshot) for capturing an owned copy before editing the source.
@@ -113,6 +116,7 @@ struct Sheet<'a> {
     cells: Vec<SnapshotCell<'a>>,
     spill_cache: Vec<(CellAddress, CellAddress, Option<Cow<'a, Cell>>)>,
     spill_extents: Vec<(CellAddress, SavedSpillExtent)>,
+    rules: Option<Cow<'a, poirot_io::WorksheetRules>>,
 }
 pub use poirot_io::value_wire::{Value, value_serde};
 
@@ -167,6 +171,7 @@ impl<'a> Snapshot<'a> {
                     && a.auto_filter == b.auto_filter
                     && a.tables == b.tables
                     && a.layout == b.layout
+                    && a.rules == b.rules
                     && a.rows == b.rows
                     && a.visibility == b.visibility
                     && a.cells == b.cells
@@ -204,6 +209,7 @@ impl<'a> Snapshot<'a> {
                     auto_filter: s.auto_filter().map(Cow::Borrowed),
                     tables: Cow::Borrowed(s.tables()),
                     layout: s.layout().map(Cow::Borrowed),
+                    rules: s.rules().map(Cow::Borrowed),
                     rows: s.row_indices().collect(),
                     visibility: s.row_visibility_entries().collect(),
                     spill_extents: s
@@ -268,6 +274,7 @@ impl<'a> Snapshot<'a> {
                     auto_filter: s.auto_filter.map(|filter| Cow::Owned(filter.into_owned())),
                     tables: Cow::Owned(s.tables.into_owned()),
                     layout: s.layout.map(|layout| Cow::Owned(layout.into_owned())),
+                    rules: s.rules.map(|rules| Cow::Owned(rules.into_owned())),
                     rows: s.rows,
                     visibility: s.visibility,
                     spill_extents: s.spill_extents,
@@ -386,6 +393,9 @@ impl<'a> Snapshot<'a> {
             sheet.set_presentation(s.presentation);
             if let Some(layout) = s.layout {
                 sheet.set_layout(layout.into_owned())?;
+            }
+            if let Some(rules) = s.rules {
+                sheet.set_rules(rules.into_owned())?;
             }
             for row in s.rows {
                 sheet.create_row(row)?;
@@ -541,6 +551,7 @@ mod tests {
                 auto_filter: None,
                 tables: Cow::Borrowed(&[]),
                 layout: None,
+                rules: None,
                 rows: vec![],
                 visibility: vec![],
                 cells: vec![],

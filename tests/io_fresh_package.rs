@@ -64,6 +64,96 @@ fn fixture(sheet: &str) -> Vec<u8> {
     }
     pack(package)
 }
+
+#[test]
+fn input_validation_survives_xlsx_and_snapshot_roundtrips() {
+    use poirot_io::{ValidationErrorStyle, ValidationKind, ValidationOperator};
+
+    // CT_DataValidation: <https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.spreadsheet.datavalidation>
+    let sheet = concat!(
+        r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/>"#,
+        r#"<dataValidations count="2"><dataValidation type="list" showErrorMessage="1" errorStyle="stop" sqref="A1"><formula1>Choices</formula1></dataValidation>"#,
+        r#"<dataValidation type="whole" operator="between" allowBlank="0" showErrorMessage="1" errorStyle="stop" sqref="B1:B2"><formula1>1</formula1><formula2>10</formula2></dataValidation></dataValidations></worksheet>"#,
+    );
+    let mut package = parts(&fixture(sheet));
+    let workbook_xml = String::from_utf8(package["xl/workbook.xml"].clone()).unwrap();
+    package.insert("xl/workbook.xml".into(), workbook_xml.replace("<calcPr", r#"<definedNames><definedName name="Choices" localSheetId="0">Data!$C$1:$C$2</definedName></definedNames><calcPr"#).into_bytes());
+    let source = pack(package);
+    let book = read_workbook_bytes::<Workbook>(&source).unwrap();
+    assert!(
+        book.named_ranges
+            .iter()
+            .any(|name| name.name == "Choices" && name.sheet_scope == Some(0))
+    );
+    let rules = book.sheet(0).unwrap().rules().unwrap();
+    assert_eq!(rules.validations.len(), 2);
+    assert_eq!(rules.validations[0].kind, Some(ValidationKind::List));
+    assert_eq!(rules.validations[0].formula1.as_deref(), Some("Choices"));
+    assert_eq!(rules.validations[1].kind, Some(ValidationKind::Whole));
+    assert_eq!(
+        rules.validations[1].operator,
+        Some(ValidationOperator::Between)
+    );
+    assert_eq!(
+        rules.validations[1].error_style,
+        Some(ValidationErrorStyle::Stop)
+    );
+    assert_eq!(rules.validations[1].show_error_message, Some(true));
+    let output = write_xlsx_to_buffer(&book).unwrap();
+    let xml = String::from_utf8(parts(&output)["xl/worksheets/sheet1.xml"].clone()).unwrap();
+    assert!(xml.contains(r#"type="list""#));
+    assert!(xml.contains(r#"sqref="B1:B2""#));
+    assert!(xml.contains("<formula1>1</formula1><formula2>10</formula2>"));
+    let reopened = read_workbook_bytes::<Workbook>(&output).unwrap();
+    assert_eq!(reopened.sheet(0).unwrap().rules(), Some(rules));
+    assert!(
+        reopened
+            .named_ranges
+            .iter()
+            .any(|name| name.name == "Choices" && name.sheet_scope == Some(0))
+    );
+    let snapshot = book.save_snapshot().to_buffer().unwrap();
+    let restored = Workbook::restore_snapshot()
+        .from_bytes(&snapshot)
+        .unwrap()
+        .into_evaluation(Default::default())
+        .unwrap()
+        .evaluation
+        .into_workbook();
+    assert_eq!(restored.sheet(0).unwrap().rules(), Some(rules));
+    let mut invalid_book = book.clone();
+    let mut invalid_rules = rules.clone();
+    invalid_rules.validations[0].formula1 = Some("bad\0formula".into());
+    assert!(
+        invalid_book
+            .sheet_mut(0)
+            .unwrap()
+            .set_rules(invalid_rules)
+            .is_err()
+    );
+    assert_eq!(invalid_book, book);
+}
+
+#[test]
+fn unsupported_validation_is_diagnosed_and_not_partially_exported() {
+    let sheet = concat!(
+        r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/>"#,
+        r#"<dataValidations count="1"><dataValidation type="list" imeMode="off" sqref="A1"><formula1>Choices</formula1></dataValidation></dataValidations></worksheet>"#,
+    );
+    let book = read_workbook_bytes::<Workbook>(&fixture(sheet)).unwrap();
+    assert!(book.sheet(0).unwrap().rules().is_none());
+    assert!(
+        book.file_metadata
+            .as_ref()
+            .unwrap()
+            .import_warnings
+            .iter()
+            .any(|warning| warning.detail.contains("Unsupported XLSX data validation"))
+    );
+    let bytes = write_xlsx_to_buffer(&book).unwrap();
+    let xml = String::from_utf8(parts(&bytes)["xl/worksheets/sheet1.xml"].clone()).unwrap();
+    assert!(!xml.contains("dataValidation"));
+}
 const SHEET: &str = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:x="urn:unknown"><dimension ref="A1:C2"/><sheetData><row r="1" ht="31" customHeight="1" x:flag="row"><c r="A1" x:flag="cell"><v>1</v><extLst><x:extra/></extLst></c><c r="B1" t="inlineStr"><is><r><rPr><b/></rPr><t>Rich</t></r><r><t> text</t></r></is></c><c r="C1"><f>1+2</f><v>3</v></c></row><row r="2"><c r="A2"><v>2</v></c></row></sheetData><drawing xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="drawing"/><extLst><x:preserve/></extLst></worksheet>"#;
 
 #[test]

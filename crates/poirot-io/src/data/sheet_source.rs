@@ -31,6 +31,10 @@ pub trait SheetSource {
     fn layout(&self) -> Option<&WorksheetLayout> {
         None
     }
+    /// Borrow worksheet validation and conditional-format rules.
+    fn rules(&self) -> Option<&crate::WorksheetRules> {
+        None
+    }
     /// Borrow the worksheet-level filter settings.
     fn auto_filter(&self) -> Option<&WorksheetAutoFilter> {
         None

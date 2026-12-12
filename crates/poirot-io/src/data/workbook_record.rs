@@ -29,6 +29,8 @@ pub enum WorkbookRecord {
     },
     /// Nonempty sparse layout belonging to the current sheet.
     Layout(WorksheetLayout),
+    /// Worksheet input validation and conditional-format rules.
+    Rules(crate::WorksheetRules),
     /// Worksheet-level filter settings, delivered before rows and cells.
     AutoFilter(WorksheetAutoFilter),
     /// A worksheet table definition, delivered before rows and cells.

@@ -142,6 +142,36 @@ pub fn plan_xlsx_export<W: WorkbookSource>(
     }
     let mut table_identities = WorkbookTables::default();
     for sheet in workbook.sheets() {
+        if let Some(rules) = sheet.rules() {
+            rules.validate()?;
+            if !rules.conditional_formats.is_empty() {
+                return Err(crate::ModelError::InvalidWorksheetRule.into());
+            }
+            for rule in &rules.validations {
+                charge(std::mem::size_of::<crate::DataValidation>())?;
+                charge(
+                    rule.ranges
+                        .len()
+                        .checked_mul(std::mem::size_of::<crate::WorksheetRange>())
+                        .ok_or(IoError::Limit(
+                            crate::ExportLimitError::ExportSourceSizeOverflow,
+                        ))?,
+                )?;
+                for text in [
+                    &rule.prompt_title,
+                    &rule.prompt,
+                    &rule.error_title,
+                    &rule.error,
+                    &rule.formula1,
+                    &rule.formula2,
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    charge(text.len())?;
+                }
+            }
+        }
         if let Some(filter) = sheet.auto_filter() {
             charge(std::mem::size_of::<crate::WorksheetAutoFilter>())?;
             charge_filter_columns(&filter.columns, &mut charge)?;
