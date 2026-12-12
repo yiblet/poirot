@@ -427,21 +427,22 @@ impl<'h, 'call, 'workbook> PivotExecutor<'h, 'call, 'workbook> {
         &mut self,
         rows: &PivotAxis,
         columns: &PivotAxis,
-        row_count: usize,
-        column_count: usize,
+        visible: (usize, usize),
         measures: usize,
         show_headers: bool,
         aggregators: &Aggregators,
     ) -> FunctionResult<(usize, usize, usize)> {
         let vertical = aggregators.rows > 1;
         let horizontal = aggregators.columns > 1;
-        let output_rows = row_count
+        let output_rows = visible
+            .0
             .checked_mul(aggregators.rows)
             .and_then(|n| n.checked_add(columns.keys.cols()))
             .and_then(|n| n.checked_add(usize::from(horizontal)))
             .and_then(|n| n.checked_add(if show_headers { 2 } else { 0 }))
             .ok_or_else(|| self.host.size_overflow())?;
-        let output_columns = column_count
+        let output_columns = visible
+            .1
             .checked_mul(measures)
             .and_then(|n| n.checked_mul(aggregators.columns))
             .and_then(|n| n.checked_add(rows.keys.cols()))
@@ -529,8 +530,10 @@ impl<'h, 'call, 'workbook> PivotExecutor<'h, 'call, 'workbook> {
         let (output_rows, output_cols, count) = self.output_shape(
             &rows,
             &columns,
-            visible(&rows, row_controls.0),
-            visible(&columns, col_controls.0),
+            (
+                visible(&rows, row_controls.0),
+                visible(&columns, col_controls.0),
+            ),
             measures,
             show_headers,
             &aggregators,
