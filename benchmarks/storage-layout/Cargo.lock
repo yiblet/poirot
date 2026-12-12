@@ -266,7 +266,7 @@ checksum = "f658886ed52e196e850cfbbfddab9eaa7f6d90dd0929e264c31e5cec07e09e57"
 
 [[package]]
 name = "poirot"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "crc32fast",
  "foldhash",
@@ -285,7 +285,7 @@ dependencies = [
 
 [[package]]
 name = "poirot-functions"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bigdecimal",
  "libm",
@@ -305,7 +305,7 @@ dependencies = [
 
 [[package]]
 name = "poirot-io"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "poirot-functions",
  "poirot-parsing",
@@ -318,7 +318,7 @@ dependencies = [
 
 [[package]]
 name = "poirot-parsing"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "nom",
  "num-bigint 0.5.1",
